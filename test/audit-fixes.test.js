@@ -1,3 +1,4 @@
+import { mockExperience, startLogin } from '../test-support/experience.js';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -31,7 +32,9 @@ async function setupEnv(t, { allowSandboxSettle = true, lagoHandler = null } = {
   let attempt;
   let issuer;
 
+  const experience = mockExperience((url) => { attempt = url; }, 'valid');
   const oidcSrv = createServer(async (request, response) => {
+    if (await experience(request, response)) return;
     const send = (status, value) => {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
@@ -105,11 +108,10 @@ async function setupEnv(t, { allowSandboxSettle = true, lagoHandler = null } = {
 
   async function signIn(sub) {
     subject = sub;
-    const login = await app.inject('/login');
-    attempt = new URL(login.headers.location);
+    const login = await startLogin(app, '/login');
     const loginCookie = login.cookies[0];
     const cb = await app.inject({
-      url: `/auth/callback?code=valid&state=${encodeURIComponent(attempt.searchParams.get('state'))}`,
+      url: login.headers.location,
       cookies: { [loginCookie.name]: loginCookie.value },
     });
     const sessionCookie = cb.cookies[0];

@@ -1,3 +1,4 @@
+import { mockExperience, startLogin } from '../test-support/experience.js';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -28,7 +29,9 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   let attempt;
   let issuer;
   let subject = 'operator';
+  const experience = mockExperience((url) => { attempt = url; }, 'valid-code');
   const provider = createServer(async (request, response) => {
+    if (await experience(request, response)) return;
     const send = (status, value) => {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
@@ -99,12 +102,10 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   // 3. Sign in as operator vs normal user -> verify /api/session & /api/apps/public white-label boundary
   async function signIn(userSubject, portal = '') {
     subject = userSubject;
-    const loginRes = await app.inject('/login?portal=' + encodeURIComponent(portal));
-    attempt = new URL(loginRes.headers.location);
-    const state = attempt.searchParams.get('state');
+    const loginRes = await startLogin(app, '/login?portal=' + encodeURIComponent(portal));
     const loginCookie = loginRes.cookies[0];
     const cbRes = await app.inject({
-      url: `/auth/callback?code=valid-code&state=${encodeURIComponent(state)}`,
+      url: loginRes.headers.location,
       cookies: { [loginCookie.name]: loginCookie.value },
     });
     const sessionCookie = cbRes.cookies[0];
