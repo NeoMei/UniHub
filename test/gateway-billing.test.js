@@ -381,16 +381,16 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
   const mKey = (await ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'MemberKey' })).json().plaintextKey;
 
   // Concurrent race on member limit (two 60-credit holds against 100-credit limit -> exactly 1 succeeds, 1 hits 409)
-  // Using volc:seedream-4.0: baseAmount='0.26087' * 1.15 * 200 = ~60.0001 credits
+  // Using volc:doubao-seedream-5-5-261028: baseAmount='0.26087' * 1.15 * 200 = ~60.0001 credits
   const [raceA, raceB] = await Promise.all([
     ctx.gw('POST', '/internal/billing/v1/holds', {
-      apiKey: mKey, requestId: 'race-1', routeId: 'volc:seedream-4.0',
-      meterVersion: 'm_volc_seedream_v1', routerRateVersion: 'r_volc_v1',
+      apiKey: mKey, requestId: 'race-1', routeId: 'volc:doubao-seedream-5-5-261028',
+      meterVersion: 'm_volc_seedream_55_v1', routerRateVersion: 'r_volc_v1',
       baseAmount: '0.26', providerCurrency: 'CNY',
     }),
     ctx.gw('POST', '/internal/billing/v1/holds', {
-      apiKey: mKey, requestId: 'race-2', routeId: 'volc:seedream-4.0',
-      meterVersion: 'm_volc_seedream_v1', routerRateVersion: 'r_volc_v1',
+      apiKey: mKey, requestId: 'race-2', routeId: 'volc:doubao-seedream-5-5-261028',
+      meterVersion: 'm_volc_seedream_55_v1', routerRateVersion: 'r_volc_v1',
       baseAmount: '0.26', providerCurrency: 'CNY',
     }),
   ]);
@@ -421,13 +421,13 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
     subscriptionId: entSub.id, userId: member.user.id,
   });
   const hUncommitted = (await ctx.gw('POST', '/internal/billing/v1/holds', {
-    apiKey: mKey, requestId: 'ttl-uncommitted', routeId: 'baidu:paddleocr-vl',
-    meterVersion: 'm_baidu_ocr_vl_v1', routerRateVersion: 'r_baidu_v1',
+    apiKey: mKey, requestId: 'ttl-uncommitted', routeId: 'baidu:PaddleOCR-VL-1.6',
+    meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1',
     baseAmount: '0.03', providerCurrency: 'CNY', ttlSeconds: 60, reconcileTtlSeconds: 600,
   })).json().hold;
   const hLostTask = (await ctx.gw('POST', '/internal/billing/v1/holds', {
-    apiKey: mKey, requestId: 'ttl-lost', routeId: 'baidu:paddleocr-vl',
-    meterVersion: 'm_baidu_ocr_vl_v1', routerRateVersion: 'r_baidu_v1',
+    apiKey: mKey, requestId: 'ttl-lost', routeId: 'baidu:PaddleOCR-VL-1.6',
+    meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1',
     baseAmount: '0.03', providerCurrency: 'CNY', ttlSeconds: 60, reconcileTtlSeconds: 180,
   })).json().hold;
   await ctx.gw('POST', `/internal/billing/v1/holds/${hLostTask.id}/commit`, {

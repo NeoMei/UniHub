@@ -1,7 +1,7 @@
 import { isUuid } from '../database.js';
 import { LEDGER_UNITS_PER_CREDIT, parseEffectiveAt } from './validation.js';
 import { resolveRoutePricingVersion } from './versions.js';
-import { deepSeekProPrices } from './deepseek-pricing.js';
+import { deepSeekPrices } from './deepseek-pricing.js';
 
 function formatCreditsFromUnits(unitsBigInt) {
   const whole = unitsBigInt / LEDGER_UNITS_PER_CREDIT;
@@ -109,7 +109,7 @@ export async function resolveCatalogModels(pool, {
     const pricing = [];
     const unitsByUnit = new Map();
     for (const r of routes) {
-      const componentPrices = deepSeekProPrices(r, pricingVersion);
+      const componentPrices = deepSeekPrices(r, pricingVersion);
       if (componentPrices) {
         pricing.push(...componentPrices);
         continue;

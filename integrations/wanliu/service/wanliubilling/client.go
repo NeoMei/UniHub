@@ -101,19 +101,24 @@ type RouteRateSpec struct {
 func DefaultRouteSpecs(regionCurrency string) map[string]RouteRateSpec {
 	if regionCurrency == "USD" {
 		return map[string]RouteRateSpec{
-			"ali:text-embedding-v4":  {RouteID: "ali:text-embedding-v4", ModelID: "text-embedding-v4", Operation: "embedding", ProviderCurrency: "USD", RateDecimal: "0.00007", IsPer1KTokens: true},
-			"ali:gte-rerank-v2":      {RouteID: "ali:gte-rerank-v2", ModelID: "gte-rerank-v2", Operation: "rerank", ProviderCurrency: "USD", RateDecimal: "0.00014", IsPer1KTokens: true},
-			"volc:seedream-4.0":      {RouteID: "volc:seedream-4.0", ModelID: "seedream-4.0", Operation: "image_generation", ProviderCurrency: "USD", RateDecimal: "0.03", IsPer1KTokens: false},
-			"ali:qwen3-vl-embedding": {RouteID: "ali:qwen3-vl-embedding", ModelID: "qwen3-vl-embedding", Operation: "multimodal_embedding", ProviderCurrency: "USD", RateDecimal: "0.00028", IsPer1KTokens: true},
-			"baidu:paddleocr-vl":     {RouteID: "baidu:paddleocr-vl", ModelID: "paddleocr-vl", Operation: "ocr_parse", ProviderCurrency: "USD", RateDecimal: "0.005", IsPer1KTokens: false},
+			"ali:text-embedding-v4":           {RouteID: "ali:text-embedding-v4", ModelID: "text-embedding-v4", Operation: "embedding", ProviderCurrency: "USD", RateDecimal: "0.00007", IsPer1KTokens: true},
+			"ali:gte-rerank-v2":               {RouteID: "ali:gte-rerank-v2", ModelID: "gte-rerank-v2", Operation: "rerank", ProviderCurrency: "USD", RateDecimal: "0.00014", IsPer1KTokens: true},
+			"volc:seedream-4.0":               {RouteID: "volc:seedream-4.0", ModelID: "seedream-4.0", Operation: "image_generation", ProviderCurrency: "USD", RateDecimal: "0.03", IsPer1KTokens: false},
+			"volc:doubao-seedream-5-5-261028": {RouteID: "volc:doubao-seedream-5-5-261028", ModelID: "doubao-seedream-5-5-261028", Operation: "image_generation", ProviderCurrency: "USD", RateDecimal: "0.03", IsPer1KTokens: false},
+			"ali:qwen3-vl-embedding":          {RouteID: "ali:qwen3-vl-embedding", ModelID: "qwen3-vl-embedding", Operation: "multimodal_embedding", ProviderCurrency: "USD", RateDecimal: "0.00028", IsPer1KTokens: true},
+			"baidu:paddleocr-vl":              {RouteID: "baidu:paddleocr-vl", ModelID: "paddleocr-vl", Operation: "ocr_parse", ProviderCurrency: "USD", RateDecimal: "0.005", IsPer1KTokens: false},
+			"baidu:PaddleOCR-VL-1.6":          {RouteID: "baidu:PaddleOCR-VL-1.6", ModelID: "PaddleOCR-VL-1.6", Operation: "ocr_parse", ProviderCurrency: "USD", RateDecimal: "0.005", IsPer1KTokens: false},
 		}
 	}
 	return map[string]RouteRateSpec{
-		"ali:text-embedding-v4":  {RouteID: "ali:text-embedding-v4", ModelID: "text-embedding-v4", Operation: "embedding", ProviderCurrency: "CNY", RateDecimal: "0.0005", IsPer1KTokens: true},
-		"ali:gte-rerank-v2":      {RouteID: "ali:gte-rerank-v2", ModelID: "gte-rerank-v2", Operation: "rerank", ProviderCurrency: "CNY", RateDecimal: "0.001", IsPer1KTokens: true},
-		"volc:seedream-4.0":      {RouteID: "volc:seedream-4.0", ModelID: "seedream-4.0", Operation: "image_generation", ProviderCurrency: "CNY", RateDecimal: "0.20", IsPer1KTokens: false},
-		"ali:qwen3-vl-embedding": {RouteID: "ali:qwen3-vl-embedding", ModelID: "qwen3-vl-embedding", Operation: "multimodal_embedding", ProviderCurrency: "CNY", RateDecimal: "0.002", IsPer1KTokens: true},
-		"baidu:paddleocr-vl":     {RouteID: "baidu:paddleocr-vl", ModelID: "paddleocr-vl", Operation: "ocr_parse", ProviderCurrency: "CNY", RateDecimal: "0.03", IsPer1KTokens: false},
+		"ali:text-embedding-v4":           {RouteID: "ali:text-embedding-v4", ModelID: "text-embedding-v4", Operation: "embedding", ProviderCurrency: "CNY", RateDecimal: "0.0005", IsPer1KTokens: true},
+		"ali:gte-rerank-v2":               {RouteID: "ali:gte-rerank-v2", ModelID: "gte-rerank-v2", Operation: "rerank", ProviderCurrency: "CNY", RateDecimal: "0.001", IsPer1KTokens: true},
+		"volc:seedream-4.0":               {RouteID: "volc:seedream-4.0", ModelID: "seedream-4.0", Operation: "image_generation", ProviderCurrency: "CNY", RateDecimal: "0.20", IsPer1KTokens: false},
+		"volc:doubao-seedream-5-5-261028": {RouteID: "volc:doubao-seedream-5-5-261028", ModelID: "doubao-seedream-5-5-261028", Operation: "image_generation", ProviderCurrency: "CNY", RateDecimal: "0.20", IsPer1KTokens: false},
+		"ali:qwen3-vl-embedding":          {RouteID: "ali:qwen3-vl-embedding", ModelID: "qwen3-vl-embedding", Operation: "multimodal_embedding", ProviderCurrency: "CNY", RateDecimal: "0.002", IsPer1KTokens: true},
+		"baidu:paddleocr-vl":              {RouteID: "baidu:paddleocr-vl", ModelID: "paddleocr-vl", Operation: "ocr_parse", ProviderCurrency: "CNY", RateDecimal: "0.03", IsPer1KTokens: false},
+		"baidu:PaddleOCR-VL-1.6":          {RouteID: "baidu:PaddleOCR-VL-1.6", ModelID: "PaddleOCR-VL-1.6", Operation: "ocr_parse", ProviderCurrency: "CNY", RateDecimal: "0.03", IsPer1KTokens: false},
+		flashRoute:                        {RouteID: flashRoute, ModelID: deepSeekFlash, Operation: "chat", ProviderCurrency: "CNY", RateDecimal: "0.008", IsPer1KTokens: true},
 		"deepseek:deepseek-v4-flash": {
 			RouteID: "deepseek:deepseek-v4-flash", ModelID: "deepseek-v4-flash", Operation: "chat",
 			ProviderCurrency: "CNY", RateDecimal: "0.002", IsPer1KTokens: true,
@@ -353,7 +358,7 @@ func (c *Client) doInternalJSON(ctx context.Context, method, path string, reqBod
 }
 
 func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (*CatalogResponse, error) {
-	if !bypassCache && c.cfg.UpstreamBaseURL == "" && c.cfg.CatalogCacheTTL > 0 {
+	if !bypassCache && c.cfg.UpstreamSimulator && c.cfg.UpstreamBaseURL == "" && c.cfg.CatalogCacheTTL > 0 {
 		c.mu.RLock()
 		entry, ok := c.cache[apiKey]
 		c.mu.RUnlock()
@@ -364,7 +369,7 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 	payload := map[string]any{
 		"apiKey": apiKey,
 	}
-	if c.cfg.UpstreamBaseURL == "" {
+	if c.cfg.UpstreamSimulator && c.cfg.UpstreamBaseURL == "" {
 		payload["activeRouterRouteIds"] = c.ActiveRouteIDs()
 	}
 	var res CatalogResponse
@@ -372,13 +377,17 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 	if err != nil {
 		return nil, err
 	}
-	if c.cfg.UpstreamBaseURL != "" {
-		enabled, err := c.relayModels(ctx)
-		if err != nil {
-			return nil, err
+	if c.cfg.UpstreamBaseURL != "" || !c.cfg.UpstreamSimulator {
+		enabled := make(map[string]bool)
+		if c.cfg.UpstreamBaseURL != "" {
+			enabled, err = c.relayModels(ctx)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if c.cfg.OCRUpstreamBaseURL != "" && c.cfg.OCRUpstreamAPIKey != "" {
-			enabled["paddleocr-vl"] = true
+			enabled["PaddleOCR-VL-1.6"] = true
+			enabled["paddleocr-vl"] = !c.cfg.usesPaddleJobs()
 		}
 		visible := make([]CatalogModel, 0, len(res.Models))
 		for _, m := range res.Models {
@@ -402,8 +411,6 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 			visible = append(visible, m)
 		}
 		res.Models = visible
-	} else if !c.cfg.UpstreamSimulator {
-		res.Models = []CatalogModel{}
 	} else if c.cfg.CatalogCacheTTL > 0 {
 		c.mu.Lock()
 		c.cache[apiKey] = catalogCacheEntry{resp: &res, expiresAt: time.Now().Add(c.cfg.CatalogCacheTTL)}
@@ -413,19 +420,19 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 }
 
 var productionRouteVersions = map[string][2]string{
-	"ali:text-embedding-v4":  {"m_ali_emb_v4", "r_ali_v1"},
-	"ali:gte-rerank-v2":      {"m_ali_rerank_v2", "r_ali_v1"},
-	"volc:seedream-4.0":      {"m_volc_seedream_v1", "r_volc_v1"},
-	"ali:qwen3-vl-embedding": {"m_ali_vl_emb_v1", "r_ali_v1"},
-	"baidu:paddleocr-vl":     {"m_baidu_ocr_vl_v1", "r_baidu_v1"},
+	"ali:text-embedding-v4":           {"m_ali_emb_v4", "r_ali_v1"},
+	"ali:gte-rerank-v2":               {"m_ali_rerank_v2", "r_ali_v1"},
+	"volc:seedream-4.0":               {"m_volc_seedream_v1", "r_volc_v1"},
+	"volc:doubao-seedream-5-5-261028": {"m_volc_seedream_55_v1", "r_volc_v1"},
+	"ali:qwen3-vl-embedding":          {"m_ali_vl_emb_v1", "r_ali_v1"},
+	"baidu:paddleocr-vl":              {"m_baidu_ocr_vl_v1", "r_baidu_v1"},
+	"baidu:PaddleOCR-VL-1.6":          {"m_baidu_ocr_16_v1", "r_baidu_v1"},
 }
 
 func (c *Client) supportedProductionRoutes(model CatalogModel, catalog CatalogResponse) []CatalogRoute {
 	supported := make([]CatalogRoute, 0, len(model.Routes))
 	for _, route := range model.Routes {
-		if model.ModelID == deepSeekPro && catalog.Region == "cn" && catalog.Currency == "CNY" &&
-			route.RouteID == proRoute && route.Operation == "chat" && route.Unit == "1K tokens" &&
-			route.MeterVersion == proMeter && route.RouterRateVersion == proRate {
+		if tariff, ok := chatTariffs[model.ModelID]; ok && tariff.matches(&route) && catalog.Region == "cn" && catalog.Currency == "CNY" {
 			supported = append(supported, route)
 			continue
 		}

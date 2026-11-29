@@ -49,6 +49,15 @@ func handleProductionRoute(c *gin.Context, client *Client, apiKey string, catalo
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "unbounded_billable_request"})
 		return
 	}
+	paddle := route.Operation == "ocr_parse" && client.cfg.usesPaddleJobs()
+	contentType := "application/json"
+	if paddle {
+		prepared.body, contentType, err = preparePaddleUpload(rawBody, prepared.reservationQty)
+		if err != nil || model.ModelID != paddleModel {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_ocr_document", "detail": "Provide a PDF, PNG or JPEG data URL and its page count."})
+			return
+		}
+	}
 	spec, ok := ResolveRouteSpec(client, catalog, model.ModelID, route)
 	if !ok {
 		c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"error": "router_rate_missing", "routeId": route.RouteID})
@@ -66,7 +75,7 @@ func handleProductionRoute(c *gin.Context, client *Client, apiKey string, catalo
 	c.Header("X-Request-Id", requestID)
 	dispatchRef := randomHexID("up")
 	nativeURL := upstreamBaseURL + prepared.path
-	if c.Request.URL.RawQuery != "" {
+	if !paddle && c.Request.URL.RawQuery != "" {
 		nativeURL += "?" + c.Request.URL.RawQuery
 	}
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, nativeURL, bytes.NewReader(prepared.body))
@@ -74,7 +83,7 @@ func handleProductionRoute(c *gin.Context, client *Client, apiKey string, catalo
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "invalid_native_endpoint"})
 		return
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Authorization", "Bearer "+upstreamAPIKey)
 	req.Header.Set("X-Request-Id", dispatchRef)
 
@@ -107,7 +116,12 @@ func handleProductionRoute(c *gin.Context, client *Client, apiKey string, catalo
 	}
 
 	start := time.Now()
-	resp, err := client.upstreamClient.Do(req)
+	var resp *http.Response
+	if paddle {
+		resp, err = client.runPaddleJob(req, prepared.reservationQty, holdID, dispatchRef)
+	} else {
+		resp, err = client.upstreamClient.Do(req)
+	}
 	if err != nil {
 		pendingMeter(c, holdID, dispatchRef, "native_transport_unconfirmed")
 		return

@@ -69,12 +69,12 @@ func productionRouteFixtures() []productionRouteFixture {
 			settledAmount:            "0.00008",
 		},
 		{
-			name: "image_generation", path: "/v1/images/generations", model: "seedream-4.0", operation: "image_generation",
-			unit: "张", routeID: "volc:seedream-4.0", meterVersion: "m_volc_seedream_v1", routerRateVersion: "r_volc_v1",
-			request:          `{"model":"seedream-4.0","prompt":"two flowers","n":2}`,
-			successBody:      `{"model":"seedream-4.0","data":[{"url":"https://example.invalid/1.png"},{"url":"https://example.invalid/2.png"}],"usage":{"generated_images":2,"output_tokens":100,"total_tokens":100}}`,
-			missingUsageBody: `{"model":"seedream-4.0","data":[{"url":"https://example.invalid/1.png"},{"url":"https://example.invalid/2.png"}]}`,
-			conflictBody:     `{"model":"seedream-4.0","data":[{"url":"https://example.invalid/1.png"},{"url":"https://example.invalid/2.png"}],"usage":{"generated_images":1}}`,
+			name: "image_generation", path: "/v1/images/generations", model: "doubao-seedream-5-5-261028", operation: "image_generation",
+			unit: "张", routeID: "volc:doubao-seedream-5-5-261028", meterVersion: "m_volc_seedream_55_v1", routerRateVersion: "r_volc_v1",
+			request:          `{"model":"doubao-seedream-5-5-261028","prompt":"two flowers","n":2}`,
+			successBody:      `{"model":"doubao-seedream-5-5-261028","data":[{"url":"https://example.invalid/1.png"},{"url":"https://example.invalid/2.png"}],"usage":{"generated_images":2,"output_tokens":100,"total_tokens":100}}`,
+			missingUsageBody: `{"model":"doubao-seedream-5-5-261028","data":[{"url":"https://example.invalid/1.png"},{"url":"https://example.invalid/2.png"}]}`,
+			conflictBody:     `{"model":"doubao-seedream-5-5-261028","data":[{"url":"https://example.invalid/1.png"},{"url":"https://example.invalid/2.png"}],"usage":{"generated_images":1}}`,
 			actualQty:        2,
 			settledAmount:    "0.4",
 		},
@@ -94,12 +94,12 @@ func productionRouteFixtures() []productionRouteFixture {
 			settledAmount:            "0.00016",
 		},
 		{
-			name: "ocr_parse", path: "/v1/ocr/parse", model: "paddleocr-vl", operation: "ocr_parse",
-			unit: "页", routeID: "baidu:paddleocr-vl", meterVersion: "m_baidu_ocr_vl_v1", routerRateVersion: "r_baidu_v1",
-			request:          `{"model":"paddleocr-vl","document":"https://example.invalid/document.pdf","pages":3}`,
-			successBody:      `{"model":"paddleocr-vl","pages":3,"markdown":"parsed","usage":{"pages":3}}`,
-			missingUsageBody: `{"model":"paddleocr-vl","pages":3,"markdown":"parsed"}`,
-			conflictBody:     `{"model":"paddleocr-vl","pages":3,"markdown":"parsed","usage":{"pages":2}}`,
+			name: "ocr_parse", path: "/v1/ocr/parse", model: "PaddleOCR-VL-1.6", operation: "ocr_parse",
+			unit: "页", routeID: "baidu:PaddleOCR-VL-1.6", meterVersion: "m_baidu_ocr_16_v1", routerRateVersion: "r_baidu_v1",
+			request:          `{"model":"PaddleOCR-VL-1.6","document":"https://example.invalid/document.pdf","pages":3}`,
+			successBody:      `{"model":"PaddleOCR-VL-1.6","pages":3,"markdown":"parsed","usage":{"pages":3}}`,
+			missingUsageBody: `{"model":"PaddleOCR-VL-1.6","pages":3,"markdown":"parsed"}`,
+			conflictBody:     `{"model":"PaddleOCR-VL-1.6","pages":3,"markdown":"parsed","usage":{"pages":2}}`,
 			actualQty:        3,
 			settledAmount:    "0.09",
 		},
@@ -329,9 +329,9 @@ func TestProductionRejectsUnboundedRequestsBeforeHoldAndUpstream(t *testing.T) {
 	invalidBodies := map[string]string{
 		"embedding":            `{"model":"text-embedding-v4","input":[1,2,3]}`,
 		"rerank":               `{"model":"gte-rerank-v2","query":"hello","documents":[{"text":"world"}]}`,
-		"image_generation":     `{"model":"seedream-4.0","prompt":"flowers","n":9}`,
+		"image_generation":     `{"model":"doubao-seedream-5-5-261028","prompt":"flowers","n":9}`,
 		"multimodal_embedding": `{"model":"qwen3-vl-embedding","input":["hello",{"type":"image_url","image_url":{"url":"https://example.invalid/image.png"}}]}`,
-		"ocr_parse":            `{"model":"paddleocr-vl","document":"https://example.invalid/document.pdf"}`,
+		"ocr_parse":            `{"model":"PaddleOCR-VL-1.6","document":"https://example.invalid/document.pdf"}`,
 	}
 	for _, fixture := range productionRouteFixtures() {
 		t.Run(fixture.name, func(t *testing.T) {
@@ -446,7 +446,7 @@ func TestNativeRelayKeyDoesNotEnterUniHubOnlyOCRHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	Register(router, NewClient(Config{Enabled: true, InternalURL: "http://127.0.0.1:1"}))
-	req := httptest.NewRequest(http.MethodPost, "/v1/ocr/parse", bytes.NewBufferString(`{"model":"paddleocr-vl","pages":1}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/ocr/parse", bytes.NewBufferString(`{"model":"PaddleOCR-VL-1.6","pages":1}`))
 	req.Header.Set("Authorization", "Bearer sk-native-relay")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, req)
@@ -455,8 +455,8 @@ func TestNativeRelayKeyDoesNotEnterUniHubOnlyOCRHandler(t *testing.T) {
 }
 
 func TestProductionImageDeliveredDataEvidenceIsStrict(t *testing.T) {
-	valid := `{"model":"doubao-seedream-4-0-250828","data":[{"url":"https://example.invalid/1.png"},{"b64_json":"aGVsbG8="}]}`
-	evidence, err := parseNativeUsage("image_generation", "seedream-4.0", "native-image", []byte(valid))
+	valid := `{"model":"doubao-seedream-5-5-261028","data":[{"url":"https://example.invalid/1.png"},{"b64_json":"aGVsbG8="}]}`
+	evidence, err := parseNativeUsage("image_generation", "doubao-seedream-5-5-261028", "native-image", []byte(valid))
 	require.NoError(t, err)
 	require.Equal(t, int64(2), evidence.qty)
 	for _, body := range []string{
@@ -466,9 +466,9 @@ func TestProductionImageDeliveredDataEvidenceIsStrict(t *testing.T) {
 		`{"data":[{"b64_json":"not-base64!"}]}`,
 		`{"data":[{"url":"https://example.invalid/1.png"},{"url":"https://example.invalid/1.png"}]}`,
 	} {
-		_, err = parseNativeUsage("image_generation", "seedream-4.0", "native-image", []byte(body))
+		_, err = parseNativeUsage("image_generation", "doubao-seedream-5-5-261028", "native-image", []byte(body))
 		require.Error(t, err, body)
 	}
-	_, err = parseNativeUsage("image_generation", "seedream-4.0", "native-image", []byte(`{"model":"unapproved-model","data":[{"url":"https://example.invalid/1.png"}]}`))
+	_, err = parseNativeUsage("image_generation", "doubao-seedream-5-5-261028", "native-image", []byte(`{"model":"unapproved-model","data":[{"url":"https://example.invalid/1.png"}]}`))
 	require.Error(t, err)
 }

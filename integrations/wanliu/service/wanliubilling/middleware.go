@@ -27,18 +27,18 @@ type routeMapping struct {
 }
 
 var pathMappings = map[string]routeMapping{
-	"/v1/chat/completions":           {DefaultModel: "deepseek-v4-flash", Operation: "chat"},
+	"/v1/chat/completions":           {DefaultModel: deepSeekFlash, Operation: "chat"},
 	"/v1/completions":                {DefaultModel: "deepseek-v4-flash", Operation: "chat"},
 	"/v1/responses":                  {DefaultModel: "deepseek-v4-flash", Operation: "responses"},
 	"/v1/embeddings":                 {DefaultModel: "text-embedding-v4", Operation: "embedding"},
 	"/compatible-mode/v1/embeddings": {DefaultModel: "text-embedding-v4", Operation: "embedding"},
 	"/v1/rerank":                     {DefaultModel: "gte-rerank-v2", Operation: "rerank"},
 	"/api/v1/services/rerank/text-rerank/text-rerank":                       {DefaultModel: "gte-rerank-v2", Operation: "rerank"},
-	"/v1/images/generations":                                                {DefaultModel: "seedream-4.0", Operation: "image_generation"},
+	"/v1/images/generations":                                                {DefaultModel: "doubao-seedream-5-5-261028", Operation: "image_generation"},
 	"/v1/multimodal/embeddings":                                             {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
 	"/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding": {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
-	"/v1/ocr/parse": {DefaultModel: "paddleocr-vl", Operation: "ocr_parse"},
-	"/v1/ocr":       {DefaultModel: "paddleocr-vl", Operation: "ocr_parse"},
+	"/v1/ocr/parse": {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+	"/v1/ocr":       {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
 }
 
 func Register(engine *gin.Engine, client *Client) {
@@ -352,16 +352,29 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_request_body"})
 		return
 	}
-	var bodyMap map[string]any
-	if len(rawBody) > 0 {
-		if err := common.Unmarshal(rawBody, &bodyMap); err != nil {
+	var fields map[string]json.RawMessage
+	if common.Unmarshal(rawBody, &fields) != nil || fields == nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_json"})
+		return
+	}
+	var requestedModel string
+	if data, supplied := fields["model"]; supplied {
+		if common.Unmarshal(data, &requestedModel) != nil || requestedModel == "" {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_model"})
+			return
+		}
+	} else if mapping.Operation == "chat" || mapping.Operation == "ocr_parse" || mapping.Operation == "image_generation" {
+		requestedModel = mapping.DefaultModel
+		fields["model"], _ = common.Marshal(requestedModel)
+		rawBody, err = common.Marshal(fields)
+		if err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_json"})
 			return
 		}
 	}
-	requestedModel, _ := bodyMap["model"].(string)
+	_, supportedChat := chatTariffs[requestedModel]
 	if !client.cfg.UpstreamSimulator && (mapping.Operation == "chat" || mapping.Operation == "responses") &&
-		(c.Request.URL.Path != "/v1/chat/completions" || requestedModel != deepSeekPro) {
+		(c.Request.URL.Path != "/v1/chat/completions" || !supportedChat) {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "unsupported_billable_route"})
 		return
 	}
@@ -382,7 +395,7 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 	}
 	if !client.cfg.UpstreamSimulator {
 		if mapping.Operation == "chat" {
-			handleDeepSeekChat(c, client, apiKey, catalog, route, rawBody)
+			handleDeepSeekChat(c, client, apiKey, catalog, modelEntry.ModelID, route, rawBody)
 		} else {
 			handleProductionRoute(c, client, apiKey, catalog, modelEntry, route, rawBody)
 		}
