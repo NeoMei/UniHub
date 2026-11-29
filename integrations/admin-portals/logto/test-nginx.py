@@ -60,6 +60,8 @@ def main():
             data = data.replace('127.0.0.1:14000', f'127.0.0.1:{unihub}')
             (conf / name).write_text(data)
         (directory / 'nginx.conf').write_text('''
+pid logs/nginx.pid;
+error_log logs/error.log;
 events {}
 http {
     access_log off;
