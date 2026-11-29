@@ -148,6 +148,7 @@ test('normalizeIdentifier 规范化邮箱、中/美区手机号与用户名', ()
 
   assert.deepEqual(normalizeIdentifier('phone', '138 0013-8000', 'cn'), { ok: true, value: '8613800138000' });
   assert.deepEqual(normalizeIdentifier('phone', '+86 13800138000', 'cn'), { ok: true, value: '8613800138000' });
+  assert.deepEqual(normalizeIdentifier('phone', '+1 415 555 0100', 'cn'), { ok: true, value: '14155550100' });
   assert.deepEqual(normalizeIdentifier('phone', '(415) 555-0100', 'us'), { ok: true, value: '14155550100' });
   assert.equal(normalizeIdentifier('phone', '123', 'cn').ok, false);
 
@@ -454,6 +455,9 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   let issuer;
   let lastAuth;
   let lastEvent = '';
+  let passwordStaged = false;
+  let consumed = false;
+  let identified = false;
   let idTokenClaims = { username: 'alice_cn' };
 
   const provider = createServer(async (req, res) => {
@@ -512,6 +516,9 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
       const body = await readJson();
       if (url.pathname === '/api/experience') {
         lastEvent = body.interactionEvent;
+        passwordStaged = false;
+        consumed = false;
+        identified = false;
         return send(204);
       }
       if (url.pathname === '/api/experience/verification/new-password-identity') {
@@ -522,11 +529,27 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
       }
       if (url.pathname === '/api/experience/verification/verification-code/verify') {
         if (body.code !== '123456') return send(400, { code: 'verification_code.code_mismatch' });
+        if (consumed) return send(400, { code: 'verification_code.not_found' });
+        consumed = true;
         return send(200, { verificationId: 'v-code-ok' });
       }
-      if (url.pathname === '/api/experience/identification') return send(204);
-      if (url.pathname === '/api/experience/profile') return send(204);
-      if (url.pathname === '/api/experience/profile/password') return send(204);
+      if (url.pathname === '/api/experience/identification') {
+        if (lastEvent === 'Register' && body.verificationId === 'v-code-ok' && !passwordStaged) {
+          return send(422, { code: 'user.missing_profile' });
+        }
+        assert.equal(identified, false);
+        identified = true;
+        return send(204);
+      }
+      if (url.pathname === '/api/experience/profile') {
+        passwordStaged = body.type === 'password' && Boolean(body.value);
+        return send(204);
+      }
+      if (url.pathname === '/api/experience/profile/password') {
+        assert.ok(identified);
+        if (body.password === 'weak-password') return send(422, { code: 'password_rejected.pwned' });
+        return send(204);
+      }
       if (url.pathname === '/api/experience/submit') {
         if (lastEvent === 'ForgotPassword') return send(204);
         return send(200, { redirectTo: new URL('/oidc/auth/resume', url).href });
@@ -641,10 +664,18 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
     payload: { csrf: csrfOf(forgot), intent: 'forgot_password', identifierType: 'email', identifier: 'alice@example.com' },
   });
   assert.equal(forgotSend.statusCode, 200);
+  const weak = await app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: cookieOf(forgotSend),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(forgotSend), code: '123456', password: 'weak-password', confirmPassword: 'weak-password' },
+  });
+  assert.equal(weak.statusCode, 422);
+  assert.match(weak.body, /已验证邮箱/);
+  assert.doesNotMatch(weak.body, /name="code"|action="\/auth\/code\/resend"/);
   const forgotDone = await app.inject({
     method: 'POST', url: '/auth/code/verify', cookies: cookieOf(forgotSend),
     headers: { origin: origin.origin },
-    payload: { csrf: csrfOf(forgotSend), code: '123456', password: 'NewPassword123!', confirmPassword: 'NewPassword123!' },
+    payload: { csrf: csrfOf(weak), password: 'NewPassword123!', confirmPassword: 'NewPassword123!' },
   });
   assert.equal(forgotDone.statusCode, 303);
   assert.equal(forgotDone.headers.location, '/login?portal=llmrouter&reset=1');

@@ -308,6 +308,7 @@ export function renderCodeVerifyForm({
   intent,
   identifierType,
   identifierValue,
+  verified = false,
   requirePassword = false,
   passwordPolicy,
   returnPath = '/login',
@@ -331,17 +332,17 @@ export function renderCodeVerifyForm({
   return renderIdentityShell({
     title,
     heading,
-    bodyHtml: `<p class="verify-target">验证码已发送至${escape(targetLabel)}：<strong>${escape(identifierValue)}</strong></p>
+    bodyHtml: `<p class="verify-target">${verified ? '已验证' : '验证码已发送至'}${escape(targetLabel)}：<strong>${escape(identifierValue)}</strong></p>
 ${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}
 <form method="post" action="/auth/code/verify">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
-<label for="verify-code">验证码</label>
-<input id="verify-code" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>
+${verified ? '' : `<label for="verify-code">验证码</label>
+<input id="verify-code" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>`}
 ${passwordFields}
 <button type="submit">${submitLabel}</button></form>
-<form method="post" action="/auth/code/resend">
+${verified ? '' : `<form method="post" action="/auth/code/resend">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
-<button type="submit" class="button-secondary">重新发送验证码</button></form>
+<button type="submit" class="button-secondary">重新发送验证码</button></form>`}
 <p><a href="${escape(returnPath)}">返回修改账号</a></p>`,
   });
 }

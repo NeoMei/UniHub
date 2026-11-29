@@ -157,8 +157,9 @@ export function normalizeIdentifier(type, rawValue, region = 'cn') {
   }
   if (type === 'phone') {
     let digits = trimmed.replace(/[\s\-()]+/g, '');
-    if (digits.startsWith('+')) digits = digits.slice(1);
-    if (region === 'cn' && /^1[3-9]\d{9}$/.test(digits)) {
+    if (digits.startsWith('+')) {
+      digits = digits.slice(1);
+    } else if (region === 'cn' && /^1[3-9]\d{9}$/.test(digits)) {
       digits = `86${digits}`;
     } else if (region === 'us' && /^\d{10}$/.test(digits)) {
       digits = `1${digits}`;
@@ -404,29 +405,33 @@ export async function completeVerificationCodeFlow({
   verificationId,
   code,
   password,
+  progress = {},
 }) {
-  if (typeof code !== 'string' || !code.trim()) {
-    throw new ExperienceError(422, '请输入验证码。');
-  }
   const context = { event: interactionEvent, identifierType };
   const { send, api, endpoint } = createClient(issuer, jar);
-  const verified = await api('POST', '/verification/verification-code/verify', {
-    identifier: { type: identifierType, value: identifierValue },
-    verificationId,
-    code: code.trim(),
-  }, context);
-  const verifiedPayload = await verified.json().catch(() => ({}));
-  const verifiedId = verifiedPayload?.verificationId || verificationId;
-  await api('POST', '/identification', { verificationId: verifiedId }, context);
+  if (!progress.verifiedId) {
+    if (typeof code !== 'string' || !code.trim()) throw new ExperienceError(422, '请输入验证码。');
+    const verified = await api('POST', '/verification/verification-code/verify', {
+      identifier: { type: identifierType, value: identifierValue },
+      verificationId,
+      code: code.trim(),
+    }, context);
+    const payload = await verified.json();
+    if (!payload?.verificationId || typeof payload.verificationId !== 'string') throw upstreamError();
+    progress.verifiedId = payload.verificationId;
+  }
+  if (!progress.identified) {
+    if (interactionEvent === 'Register' && password) {
+      await api('POST', '/profile', { type: 'password', value: password }, context);
+    }
+    await api('POST', '/identification', { verificationId: progress.verifiedId }, context);
+    progress.identified = true;
+  }
 
   if (interactionEvent === 'ForgotPassword') {
     await api('PUT', '/profile/password', { password }, context);
     await api('POST', '/submit', undefined, context);
     return { resetComplete: true };
-  }
-
-  if (interactionEvent === 'Register' && typeof password === 'string' && password.length > 0) {
-    await api('POST', '/profile', { type: 'password', value: password }, context);
   }
 
   const submitted = await send(new URL(endpoint.href + '/submit'), 'POST');

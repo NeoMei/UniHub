@@ -515,6 +515,7 @@ export async function buildApp({
       state,
       nonce,
       verificationId: flow.verificationId,
+      progress: {},
       interactionEvent,
       intent,
       identifierType,
@@ -556,6 +557,7 @@ export async function buildApp({
     const renderVerify = (status, message = '', notice = '') => reply.code(status).type('text/html; charset=utf-8')
       .send(renderCodeVerifyForm({
         csrf: sessionVerify.csrf,
+        verified: Boolean(pending.progress.verifiedId),
         intent: pending.intent,
         identifierType: pending.identifierType,
         identifierValue: pending.displayIdentifier,
@@ -564,9 +566,11 @@ export async function buildApp({
         returnPath: pending.returnPath,
       }, message, notice));
 
+    if (pending.progress.verifiedId || pending.busy) return renderVerify(409, '验证码已确认或正在处理，请继续当前流程。');
     if (Date.now() - pending.sentAt < codeResendCooldownMs) {
       return renderVerify(429, '验证码刚刚已发送，请稍候再重新获取。');
     }
+    pending.busy = true;
     try {
       const resent = await resendVerificationCode({
         issuer,
@@ -580,6 +584,8 @@ export async function buildApp({
     } catch (error) {
       return error instanceof ExperienceError ? renderVerify(error.status, error.message)
         : renderVerify(502, '暂时无法连接认证服务，请稍后重试。');
+    } finally {
+      pending.busy = false;
     }
     return renderVerify(200, '', '新的验证码已发送，请注意查收。');
   });
@@ -599,6 +605,7 @@ export async function buildApp({
     const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
       .send(renderCodeVerifyForm({
         csrf: sessionVerify.csrf,
+        verified: Boolean(pending.progress.verifiedId),
         intent: pending.intent,
         identifierType: pending.identifierType,
         identifierValue: pending.displayIdentifier,
@@ -609,19 +616,21 @@ export async function buildApp({
 
     const code = request.body?.code;
     const password = request.body?.password;
-    if (typeof code !== 'string' || !code.trim()) {
+    if (pending.busy) return renderError(409, '请求正在处理，请稍候。');
+    if (!pending.progress.verifiedId && (typeof code !== 'string' || !code.trim())) {
       return renderError(422, '请输入验证码。');
     }
     if (pending.requirePassword) {
       if (typeof password !== 'string' || !password) {
         return renderError(422, pending.intent === 'forgot_password' ? '请输入新密码。' : '请设置登录密码。');
       }
-      if (Object.hasOwn(request.body, 'confirmPassword') && request.body.confirmPassword !== password) {
+      if (request.body.confirmPassword !== password) {
         return renderError(422, '两次输入的密码不一致，请重新输入。');
       }
     }
 
     let result;
+    pending.busy = true;
     try {
       result = await completeVerificationCodeFlow({
         issuer,
@@ -632,12 +641,15 @@ export async function buildApp({
         identifierType: pending.identifierType,
         identifierValue: pending.identifierValue,
         verificationId: pending.verificationId,
+        progress: pending.progress,
         code,
         password: pending.requirePassword ? password : undefined,
       });
     } catch (error) {
       return error instanceof ExperienceError ? renderError(error.status, error.message)
         : renderError(502, '暂时无法连接认证服务，请稍后重试。');
+    } finally {
+      pending.busy = false;
     }
 
     pendingVerification.delete(sessionVerify.verifyId);
