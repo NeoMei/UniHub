@@ -42,6 +42,7 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
     for await (const chunk of request) chunks.push(chunk);
     const raw = Buffer.concat(chunks).toString('utf8');
     if (request.url === '/v3/pay/transactions/native' && request.method === 'POST') {
+      assert.match(JSON.parse(raw).out_trade_no, /^[a-f0-9]{32}$/);
       wxAuthSeen = request.headers.authorization ?? '';
       const respBody = JSON.stringify({ code_url: 'weixin://wxpay/bizpayurl?pr=mockcode123' });
       const ts = String(Math.floor(Date.now() / 1000));
@@ -182,7 +183,7 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   // WeChat outbound checkout returns real codeUrl & signs header cleanly
   const wxRes = await app.inject({
     method: 'POST', url: '/api/wallet/recharges', cookies, headers: { 'x-csrf-token': session.csrf },
-    payload: { provider: 'wechat', merchantId: 'wxmch1', amountMinor: 9900 },
+    payload: { provider: 'wechat', amountMinor: 9900 },
   });
   assert.equal(wxRes.statusCode, 201, wxRes.body);
   assert.equal(wxRes.json().checkoutSession.codeUrl, 'weixin://wxpay/bizpayurl?pr=mockcode123');
@@ -192,13 +193,15 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   // unrelated recharge. The original amount, provider and purchase context win.
   const pendingCheckout = { appId: '5a32c981-e4c7-4706-b650-e74b1b3d5c0c', tierId: 'pro_monthly' };
   const original = wxRes.json().paymentOrder;
-  await pool.query('UPDATE payment_orders SET pending_checkout_json = $2 WHERE id = $1', [original.id, pendingCheckout]);
+  assert.equal(original.merchantId, 'wxmch1');
+  await pool.query('UPDATE payment_orders SET pending_checkout_json = $2, merchant_id = $3 WHERE id = $1', [original.id, pendingCheckout, 'cn-default-merchant']);
   const resumed = await app.inject({
     method: 'POST', url: '/api/wallet/recharges', cookies, headers: { 'x-csrf-token': session.csrf },
     payload: { paymentOrderId: original.id, provider: 'alipay', amountMinor: 10000 },
   });
   assert.equal(resumed.statusCode, 200, resumed.body);
   assert.equal(resumed.json().paymentOrder.id, original.id);
+  assert.equal(resumed.json().paymentOrder.merchantId, 'wxmch1');
   assert.equal(resumed.json().paymentOrder.provider, 'wechat');
   assert.equal(resumed.json().paymentOrder.amountMinor, '9900');
   assert.deepEqual(resumed.json().paymentOrder.pendingCheckout, pendingCheckout);

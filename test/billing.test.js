@@ -222,6 +222,15 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
   let alipayRefundCalls = 0;
   const alipayGateway = createServer(async (request, response) => {
     const raw = await readRequestBody(request);
+    if (request.method === 'POST' && request.url === '/gateway.do?charset=utf-8') {
+      const params = new URLSearchParams(raw);
+      assert.equal(params.get('method'), 'alipay.trade.precreate');
+      const biz = JSON.parse(params.get('biz_content'));
+      assert.equal(biz.seller_id, 'ali-mch-01');
+      return sendAlipayGatewayJson(response, 'alipay_trade_precreate_response', {
+        code: '10000', out_trade_no: biz.out_trade_no, qr_code: 'https://qr.alipay.com/test-order',
+      }, alipayKeys.privateKey);
+    }
     if (request.method !== 'POST' || request.url !== '/gateway.do') {
       response.writeHead(404);
       return response.end();
@@ -254,7 +263,7 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
       },
       alipay: {
         alipayPublicKey: alipayKeys.publicKey.export({ type: 'spki', format: 'pem' }),
-        appId: 'aliapp1',
+        appId: 'aliapp1', sellerId: 'ali-mch-01',
         privateKey: alipayKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }),
         notifyUrl: 'https://hub.example.test/api/webhooks/payments/alipay',
         returnUrl: 'https://hub.example.test/console/wallet',
@@ -302,7 +311,8 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
 
   // 3. Reject cross-region / wrong currency (USD on CN server) cleanly with 400 and zero ledger mutation
   const wrongCurrencySigned = buildWechatSignedRequest({
-    out_trade_no: paymentOrderId,
+    out_trade_no: paymentOrderId.replaceAll('-', ''),
+    trade_state: 'SUCCESS',
     mchid: 'mch-cn-01',
     transaction_id: 'wx-trade-wrong-currency',
     amount: { total: 9900, currency: 'USD' },
@@ -315,7 +325,8 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
 
   // 4. Signed WeChat v3 AEAD webhook replayed 3 times -> settles payment and credits wallet ONCE
   const wxSigned = buildWechatSignedRequest({
-    out_trade_no: paymentOrderId,
+    out_trade_no: paymentOrderId.replaceAll('-', ''),
+    trade_state: 'SUCCESS',
     mchid: 'mch-cn-01',
     transaction_id: 'wx-trade-9900-1',
     amount: { total: 9900, currency: 'CNY' },
@@ -337,13 +348,16 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
 
   // 6. Alipay RSA2 recharge + partial refund + chargeback arrears freeze + recharge repayment
   const aliOrderRes = await cnCtx.req(user, 'POST', '/api/wallet/recharges', {
-    provider: 'alipay', merchantId: 'ali-mch-01', amountMinor: 10000,
+    provider: 'alipay', amountMinor: 10000,
   });
   assert.equal(aliOrderRes.statusCode, 201);
+  assert.equal(aliOrderRes.json().checkoutSession.codeUrl, 'https://qr.alipay.com/test-order');
+  assert.equal(aliOrderRes.json().paymentOrder.merchantId, 'ali-mch-01');
   const aliPaymentId = aliOrderRes.json().paymentOrder.id;
   const aliParams = {
     out_trade_no: aliPaymentId,
     seller_id: 'ali-mch-01',
+    app_id: 'aliapp1',
     trade_no: 'ali-trade-001',
     total_amount: '100.00',
     trade_status: 'TRADE_SUCCESS',
@@ -357,11 +371,12 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
 
   const aliCb = await cnCtx.app.inject({
     method: 'POST', url: '/api/webhooks/payments/alipay',
-    headers: { 'content-type': 'application/json' },
-    payload: JSON.stringify(aliParams),
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams(aliParams).toString(),
   });
   assert.equal(aliCb.statusCode, 200, aliCb.body);
-  assert.equal(aliCb.json().wallet.availableMinor, '10000');
+  assert.equal(aliCb.body, 'success');
+  assert.equal((await cnCtx.req(user, 'GET', '/api/wallet')).json().wallet.availableMinor, '10000');
 
   // Operator refunds 30.00 CNY back to original channel (idempotent)
   const ref1 = await cnCtx.req(operator, 'POST', `/api/admin/billing/payments/${aliPaymentId}/refund`, {

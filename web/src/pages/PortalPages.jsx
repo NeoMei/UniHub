@@ -18,11 +18,12 @@ function StatusAlert({ message, tone = 'info', onClose }) {
   );
 }
 
-function WechatPaymentQr({ value }) {
+function PaymentQr({ value, provider }) {
+  const label = provider === 'alipay' ? '支付宝' : '微信';
   return (
     <div className="space-y-2">
-      <QRCodeSVG value={value} size={192} level="M" marginSize={4} role="img" aria-label="微信支付二维码" className="rounded-lg bg-white" />
-      <p className="text-xs text-[#142B35]/70">请使用微信扫码完成支付</p>
+      <QRCodeSVG value={value} size={192} level="M" marginSize={4} role="img" aria-label={label + '扫码支付二维码'} className="rounded-lg bg-white" />
+      <p className="text-xs text-[#142B35]/70">请使用{label}扫码完成支付</p>
     </div>
   );
 }
@@ -175,8 +176,39 @@ export function WalletPage({ session, onNavigate, handoff }) {
     refresh().catch((err) => setStatusMsg({ tone: 'error', text: err.message }));
   }, [session.activeAccountId]);
 
+  useEffect(() => {
+    if (!checkoutSession?.codeUrl) return;
+    let stopped = false;
+    let timer;
+    async function checkPayment() {
+      try {
+        const { data } = await apiRequest(`/api/wallet/payment-orders/${checkoutSession.orderId}`);
+        if (stopped) return;
+        if (data.paymentOrder.status === 'succeeded') {
+          await refresh();
+          if (stopped) return;
+          setCheckoutSession(null);
+          setStatusMsg({ tone: 'info', text: '支付成功，钱包余额已更新。' });
+          return;
+        }
+      } catch {
+        // A transient read error leaves the payment pending at the provider.
+      }
+      if (stopped) return;
+      if (Date.now() >= Date.parse(checkoutSession.expiresAt)) {
+        setCheckoutSession(null);
+        setStatusMsg({ tone: 'info', text: '二维码已过期。若已付款，请刷新查看钱包到账记录。' });
+        return;
+      }
+      timer = setTimeout(checkPayment, 3500);
+    }
+    timer = setTimeout(checkPayment, 3500);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [checkoutSession, session.activeAccountId]);
+
   async function createRecharge(e) {
     e.preventDefault();
+    setCheckoutSession(null);
     const numericYuan = Number(amountYuan);
     if (!Number.isFinite(numericYuan) || numericYuan <= 0) {
       return setStatusMsg({ tone: 'error', text: '请输入大于 0 的有效充值金额。' });
@@ -190,11 +222,15 @@ export function WalletPage({ session, onNavigate, handoff }) {
           ? { paymentOrderId: resumableOrder.id }
           : { provider, amountMinor },
       });
-      setCheckoutSession(res.data.checkoutSession ?? null);
+      setCheckoutSession(res.data.checkoutSession ? { ...res.data.checkoutSession, orderId: res.data.paymentOrder.id } : null);
       setStatusMsg({ tone: 'info', text: '充值订单已生成，请使用下方渠道收银台完成支付并等待回调确认。' });
       await refresh();
     } catch (err) {
-      setStatusMsg({ tone: 'error', text: err.message });
+      const paymentErrors = {
+        payment_provider_unconfigured: '该支付渠道暂不可用，请选择其他渠道。',
+        payment_provider_checkout_failed: '支付渠道未返回收款码，请使用原订单重试。',
+      };
+      setStatusMsg({ tone: 'error', text: paymentErrors[err.data?.error] ?? err.message });
       if (err.data?.paymentOrder?.id) {
         const params = new URLSearchParams(window.location.search);
         params.set('paymentOrderId', err.data.paymentOrder.id);
@@ -262,7 +298,7 @@ export function WalletPage({ session, onNavigate, handoff }) {
         <div className="rounded-2xl border border-[#087F8C] bg-white p-5 space-y-2">
           <div className="text-sm font-bold text-[#142B35]">支付收银台会话已创建（{checkoutSession.provider}）</div>
           {checkoutSession.codeUrl && (
-            <WechatPaymentQr value={checkoutSession.codeUrl} />
+            <PaymentQr value={checkoutSession.codeUrl} provider={checkoutSession.provider} />
           )}
           {checkoutSession.redirectUrl && (
             <a href={checkoutSession.redirectUrl} target="_blank" rel="noreferrer" className="inline-block rounded-xl bg-[#087F8C] px-4 py-2 text-xs font-semibold text-white">
