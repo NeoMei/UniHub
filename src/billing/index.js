@@ -1,3 +1,4 @@
+import { configuredMerchant } from '../payments/providers.js';
 import { isUuid } from '../database.js';
 import { BillingError, sendBillingError } from './errors.js';
 import {
@@ -73,13 +74,14 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
     }
     const body = request.body ?? {};
     const { createPaymentOrder } = await import('./wallet.js');
+    const provider = body.provider ?? (region === 'us' ? 'stripe' : 'wechat');
     const payment = await createPaymentOrder(pool, {
       accountId: account.id,
       initiatorUserId: request.auth.userId,
       region,
       currency,
-      provider: body.provider ?? (region === 'us' ? 'stripe' : 'wechat'),
-      merchant: body.merchantId ?? `${region}-default-merchant`,
+      provider,
+      merchant: configuredMerchant(provider, paymentConfig) ?? body.merchantId ?? `${region}-default-merchant`,
       amountMinor: body.rechargeAmountMinor ?? error.details.amountMinor,
       pendingCheckout: pending,
       returnUrl: body.returnUrl ?? null,

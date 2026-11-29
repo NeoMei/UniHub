@@ -36,8 +36,8 @@ export async function createWechatNativeCheckout({
     appid: config.appId,
     mchid: config.merchantId,
     description,
-    out_trade_no: orderId,
-    time_expire: expiresAt.toISOString(),
+    out_trade_no: orderId.replaceAll('-', ''),
+    time_expire: expiresAt.toISOString().replace(/\.\d{3}Z$/, '+00:00'),
     notify_url: config.notifyUrl,
     amount: { total: Number(amountMinor), currency: 'CNY' },
   };
@@ -77,8 +77,52 @@ export async function createWechatNativeCheckout({
   }
 
   const json = JSON.parse(rawBody);
-  if (!json.code_url) throw new Error('WeChat Native response missing code_url');
+  if (typeof json.code_url !== 'string' || !/^weixin:\/\/wxpay\/bizpayurl\?pr=[^\s#]+$/.test(json.code_url)) {
+    throw new Error('WeChat Native response missing payment QR');
+  }
   return { kind: 'qrcode', provider: 'wechat', codeUrl: json.code_url, expiresAt: expiresAt.toISOString() };
+}
+
+async function createAlipayScanCheckout({ config, orderId, amountMinor, description, expiresAt = new Date(Date.now() + 15 * 60_000) }) {
+  const gateway = new URL(config.gatewayUrl ?? 'https://openapi.alipay.com/gateway.do');
+  gateway.searchParams.set('charset', 'utf-8');
+  const params = {
+    app_id: config.appId,
+    method: 'alipay.trade.precreate',
+    format: 'JSON',
+    charset: 'utf-8',
+    sign_type: 'RSA2',
+    timestamp: formatChinaTime(new Date()),
+    version: '1.0',
+    notify_url: config.notifyUrl,
+    biz_content: JSON.stringify({
+      out_trade_no: orderId, seller_id: config.sellerId, subject: description,
+      total_amount: formatMinorToDecimal(amountMinor), time_expire: formatChinaTime(expiresAt),
+    }),
+  };
+  const canonical = Object.keys(params).sort().map(key => `${key}=${params[key]}`).join('&');
+  params.sign = signRsaSha256(config.privateKey, canonical);
+  const response = await fetch(gateway, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
+    headers: { 'content-type': 'application/x-www-form-urlencoded;charset=utf-8' },
+    body: new URLSearchParams(params),
+  });
+  if (!response.ok) throw new Error('Alipay precreate request failed');
+  const rawBody = await response.text();
+  const json = JSON.parse(rawBody);
+  const responseKey = 'alipay_trade_precreate_response';
+  const verified = verifyAlipayApiResponse({
+    rawBody, responseKey, signature: json.sign, alipayPublicKey: config.alipayPublicKey,
+  });
+  const result = json[responseKey];
+  if (!verified.valid || result?.code !== '10000' || result.out_trade_no !== orderId) {
+    throw new Error('Alipay precreate response invalid');
+  }
+  const qr = new URL(result.qr_code);
+  if (qr.origin !== 'https://qr.alipay.com' || qr.username || qr.password || qr.pathname === '/') {
+    throw new Error('Alipay precreate QR invalid');
+  }
+  return { kind: 'qrcode', provider: 'alipay', codeUrl: qr.href, expiresAt: expiresAt.toISOString() };
 }
 
 export function createAlipayPageCheckout({
@@ -549,6 +593,11 @@ export function refundProviderConfigured(provider, paymentConfig) {
   return false;
 }
 
+export function configuredMerchant(provider, paymentConfig) {
+  if (provider === 'wechat') return paymentConfig?.wechat?.merchantId;
+  if (provider === 'alipay') return paymentConfig?.alipay?.sellerId;
+}
+
 export function providerCheckoutConfigured(provider, paymentConfig, params) {
   const cfg = paymentConfig?.[provider];
   if (!cfg) return false;
@@ -556,7 +605,7 @@ export function providerCheckoutConfigured(provider, paymentConfig, params) {
     return Boolean(cfg.appId && cfg.merchantId && cfg.certificateSerial && cfg.privateKey && cfg.notifyUrl);
   }
   if (provider === 'alipay') {
-    return Boolean(cfg.appId && cfg.privateKey && cfg.notifyUrl && (params.returnUrl || cfg.returnUrl));
+    return Boolean(cfg.appId && cfg.privateKey && cfg.notifyUrl && (cfg.sellerId ? cfg.alipayPublicKey : (params.returnUrl || cfg.returnUrl)));
   }
   if (provider === 'stripe') return Boolean(cfg.secretKey && (params.returnUrl || cfg.successUrl));
   return false;
@@ -566,6 +615,7 @@ export async function createProviderCheckoutSession(provider, paymentConfig, par
   if (!providerCheckoutConfigured(provider, paymentConfig, params)) return null;
   const config = paymentConfig[provider];
   if (provider === 'wechat') return createWechatNativeCheckout({ config, ...params });
+  if (provider === 'alipay' && config.sellerId) return createAlipayScanCheckout({ config, ...params });
   if (provider === 'alipay') return createAlipayPageCheckout({ config, ...params });
   return createStripeCheckoutSession({ config, ...params });
 }

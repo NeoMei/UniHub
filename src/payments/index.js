@@ -15,7 +15,7 @@ import {
   verifyStripeWebhook,
   verifyWechatV3,
 } from './verifiers.js';
-import { createProviderCheckoutSession, providerCheckoutConfigured } from './providers.js';
+import { configuredMerchant, createProviderCheckoutSession, providerCheckoutConfigured } from './providers.js';
 
 async function activeAccount(pool, session) {
   const { rows: [account] } = await pool.query(`
@@ -43,8 +43,12 @@ function parseYuanToMinor(value) {
 function normalizeWebhookSettlement(provider, body, decrypted, region, currency) {
   if (provider === 'wechat') {
     const src = decrypted ?? body ?? {};
+    const tradeNumber = src.out_trade_no;
+    const internalId = /^[a-f0-9]{32}$/i.test(tradeNumber)
+      ? tradeNumber.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+      : tradeNumber;
     return {
-      paymentOrderId: src.out_trade_no ?? src.paymentOrderId ?? body?.paymentOrderId,
+      paymentOrderId: internalId ?? src.paymentOrderId ?? body?.paymentOrderId,
       merchant: src.mchid ?? src.merchantId ?? body?.merchantId,
       providerTradeNo: src.transaction_id ?? src.providerTradeNo ?? body?.providerTradeNo,
       amountMinor: src.amount?.total ?? src.amountMinor ?? body?.amountMinor,
@@ -114,7 +118,18 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
         if (existing.region !== region || existing.currency !== currency) {
           throw new BillingError('region_currency_mismatch', 400);
         }
-        payment = mapPayment(existing);
+        const merchant = configuredMerchant(existing.provider, paymentConfig);
+        if (merchant && existing.merchant_id !== merchant) {
+          if (existing.merchant_id !== `${region}-default-merchant`) throw new BillingError('payment_callback_mismatch', 409);
+          const updated = await pool.query(
+            "UPDATE payment_orders SET merchant_id = $2 WHERE id = $1 AND status = 'pending' AND merchant_id IN ($2, $3) RETURNING *",
+            [existing.id, merchant, existing.merchant_id],
+          );
+          if (!updated.rowCount) throw new BillingError('payment_not_pending', 409);
+          payment = mapPayment(updated.rows[0]);
+        } else {
+          payment = mapPayment(existing);
+        }
         status = 200;
         if (production && !providerCheckoutConfigured(payment.provider, paymentConfig, {
           returnUrl: payment.returnUrl ?? body.returnUrl ?? null,
@@ -133,7 +148,7 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
           region,
           currency,
           provider,
-          merchant: body.merchantId ?? `${region}-default-merchant`,
+          merchant: configuredMerchant(provider, paymentConfig) ?? body.merchantId ?? `${region}-default-merchant`,
           amountMinor: body.amountMinor,
           pendingCheckout: body.pendingCheckout ?? null,
           returnUrl,
@@ -313,11 +328,24 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
         return reply.code(503).send({ error: 'payment_provider_unconfigured' });
       }
 
+      if (providerConfig && provider === 'wechat' && (
+        request.body?.event_type !== 'TRANSACTION.SUCCESS' || decrypted?.trade_state !== 'SUCCESS'
+        || (providerConfig.appId && decrypted.appid !== providerConfig.appId)
+        || (providerConfig.merchantId && decrypted.mchid !== providerConfig.merchantId)
+      )) return reply.code(400).send({ error: 'payment_callback_mismatch' });
+      if (providerConfig && provider === 'alipay' && (
+        !['TRADE_SUCCESS', 'TRADE_FINISHED'].includes(request.body?.trade_status)
+        || (providerConfig.appId && request.body.app_id !== providerConfig.appId)
+        || (providerConfig.sellerId && request.body.seller_id !== providerConfig.sellerId)
+      )) return reply.code(400).send({ error: 'payment_callback_mismatch' });
       const normalized = normalizeWebhookSettlement(provider, request.body, decrypted, region, currency);
       const result = await settlePayment(pool, {
         ...normalized,
         provider,
       });
+      if (provider === 'alipay' && request.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) {
+        return reply.type('text/plain').send('success');
+      }
       return { paymentOrder: serializePayment(result.payment), wallet: serializeWallet(result.wallet), duplicate: result.duplicate };
     } catch (error) {
       return sendBillingError(reply, error);

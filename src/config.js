@@ -60,6 +60,7 @@ function readPaymentConfig(env) {
     paymentConfig.alipay = {
       alipayPublicKey: aliPublic,
       appId: env.ALIPAY_APP_ID || undefined,
+      sellerId: env.ALIPAY_SELLER_ID || undefined,
       privateKey: normalizePem(env.ALIPAY_PRIVATE_KEY) || undefined,
       notifyUrl: env.ALIPAY_NOTIFY_URL || undefined,
       returnUrl: env.ALIPAY_RETURN_URL || undefined,
