@@ -246,6 +246,10 @@ function mapExperienceError(status, payload, { event = 'SignIn', identifierType 
   if (code === 'verification_code.code_mismatch' || code === 'verification_code.exceed_max_try') {
     return new ExperienceError(422, '验证码不正确或尝试次数过多，请核对后重试。', code);
   }
+  if (code === 'session.invalid_credentials' && event === 'SignIn') {
+    const label = identifierType === 'email' ? '邮箱' : identifierType === 'phone' ? '手机号' : '用户名';
+    return new ExperienceError(422, `${label}或密码不匹配，请核对后重试。`, code);
+  }
   if (code === 'user.user_not_exist' && event === 'ForgotPassword') {
     return new ExperienceError(422, '未找到该账号，请确认输入是否正确或先注册新账号。', code);
   }
