@@ -32,6 +32,7 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
 
   // Mock WeChat v3 + Stripe servers
   let stripeFormSeen = null;
+  let stripeIdempotencySeen = '';
   let wxAuthSeen = '';
   const payMock = createServer(async (request, response) => {
     const chunks = [];
@@ -56,6 +57,7 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
     }
     if (request.url === '/v1/checkout/sessions' && request.method === 'POST') {
       stripeFormSeen = new URLSearchParams(raw);
+      stripeIdempotencySeen = request.headers['idempotency-key'] ?? '';
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(JSON.stringify({ id: 'cs_live_test_1', url: 'https://checkout.stripe.test/pay/cs_live_test_1' }));
     }
@@ -169,6 +171,24 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   assert.equal(wxRes.json().checkoutSession.codeUrl, 'weixin://wxpay/bizpayurl?pr=mockcode123');
   assert.match(wxAuthSeen, /WECHATPAY2-SHA256-RSA2048/);
 
+  // A preserved checkout resumes the same payment order instead of creating an
+  // unrelated recharge. The original amount, provider and purchase context win.
+  const pendingCheckout = { appId: '5a32c981-e4c7-4706-b650-e74b1b3d5c0c', tierId: 'pro_monthly' };
+  const original = wxRes.json().paymentOrder;
+  await pool.query('UPDATE payment_orders SET pending_checkout_json = $2 WHERE id = $1', [original.id, pendingCheckout]);
+  const resumed = await app.inject({
+    method: 'POST', url: '/api/wallet/recharges', cookies, headers: { 'x-csrf-token': session.csrf },
+    payload: { paymentOrderId: original.id, provider: 'alipay', amountMinor: 10000 },
+  });
+  assert.equal(resumed.statusCode, 200, resumed.body);
+  assert.equal(resumed.json().paymentOrder.id, original.id);
+  assert.equal(resumed.json().paymentOrder.provider, 'wechat');
+  assert.equal(resumed.json().paymentOrder.amountMinor, '9900');
+  assert.deepEqual(resumed.json().paymentOrder.pendingCheckout, pendingCheckout);
+  assert.equal(resumed.json().checkoutSession.codeUrl, 'weixin://wxpay/bizpayurl?pr=mockcode123');
+  const { rows: [paymentCount] } = await pool.query('SELECT count(*)::int AS count FROM payment_orders');
+  assert.equal(paymentCount.count, 1);
+
   // sandbox-settle is blocked in production mode (allowSandboxSettle: false)
   const sbBlocked = await app.inject({
     method: 'POST',
@@ -248,6 +268,17 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   });
   assert.equal(stRes.statusCode, 201, stRes.body);
   assert.equal(stRes.json().checkoutSession.redirectUrl, 'https://checkout.stripe.test/pay/cs_live_test_1');
+  const stripeOrderId = stRes.json().paymentOrder.id;
+  assert.equal(stripeIdempotencySeen, `unihub:${stripeOrderId}`);
+  const stResumed = await usApp.inject({
+    method: 'POST', url: '/api/wallet/recharges', cookies: usCookies, headers: { 'x-csrf-token': usSess.csrf },
+    payload: { paymentOrderId: stripeOrderId, description: 'changed retry description' },
+  });
+  assert.equal(stResumed.statusCode, 200, stResumed.body);
+  assert.equal(stResumed.json().paymentOrder.id, stripeOrderId);
+  assert.equal(stResumed.json().checkoutSession.providerSessionId, 'cs_live_test_1');
+  assert.equal(stripeIdempotencySeen, `unihub:${stripeOrderId}`);
+  assert.equal(stripeFormSeen.get('line_items[0][price_data][product_data][name]'), 'UniHub Wallet Recharge');
   assert.equal(stripeFormSeen.get('line_items[0][price_data][currency]'), 'usd');
   assert.equal(stripeFormSeen.get('line_items[0][price_data][unit_amount]'), '2500');
 });

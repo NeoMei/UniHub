@@ -22,6 +22,7 @@ import { InviteClaimPage } from './pages/FocusPages.jsx';
 
 export default function App() {
   const [route, setRoute] = useState(() => window.location.pathname || '/');
+  const [locationSearch, setLocationSearch] = useState(() => window.location.search);
   const [session, setSession] = useState(null);
   const [publicApps, setPublicApps] = useState([]);
   const [regionInfo, setRegionInfo] = useState({ region: 'cn', currency: 'CNY' });
@@ -41,7 +42,13 @@ export default function App() {
 
   function syncHandoff(search) {
     const params = new URLSearchParams(search);
+    const handoffKeys = ['app_id', 'redirect_uri', 'action', 'state', 'sku_id', 'tier_id'];
     const hasHandoff = ['app_id', 'redirect_uri', 'action'].some((key) => params.has(key));
+    const handoffParams = new URLSearchParams();
+    for (const key of handoffKeys) {
+      for (const value of params.getAll(key)) handoffParams.append(key, value);
+    }
+    const handoffSearch = handoffParams.toString();
     const current = handoffRequestRef.current;
     if (!hasHandoff) {
       handoffRequestRef.current = { id: current.id + 1, search: '', promise: null };
@@ -49,25 +56,26 @@ export default function App() {
       setHandoffError(false);
       return Promise.resolve();
     }
-    if (current.search === search && current.promise) return current.promise;
+    if (current.search === handoffSearch && current.promise) return current.promise;
 
     const id = current.id + 1;
     setHandoff(null);
     setHandoffError(false);
-    const promise = apiRequest(`/api/handoff${search}`)
+    const promise = apiRequest(`/api/handoff?${handoffSearch}`)
       .then((res) => {
         if (handoffRequestRef.current.id === id) setHandoff(res.data.handoff);
       })
       .catch(() => {
         if (handoffRequestRef.current.id === id) setHandoffError(true);
       });
-    handoffRequestRef.current = { id, search, promise };
+    handoffRequestRef.current = { id, search: handoffSearch, promise };
     return promise;
   }
 
   useEffect(() => {
     const onPop = () => {
       setRoute(window.location.pathname || '/');
+      setLocationSearch(window.location.search);
       syncHandoff(window.location.search);
     };
     window.addEventListener('popstate', onPop);
@@ -86,6 +94,7 @@ export default function App() {
     const nextUrl = new URL(nextPath, window.location.origin);
     window.history.pushState({}, '', nextPath);
     setRoute(nextUrl.pathname || '/');
+    setLocationSearch(nextUrl.search);
     syncHandoff(nextUrl.search);
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -127,7 +136,7 @@ export default function App() {
 
   if (route.startsWith('/console') && session?.user) {
     const consolePage = (() => {
-      if (route === '/console/wallet') return <WalletPage session={session} onNavigate={navigate} handoff={handoff} />;
+      if (route === '/console/wallet') return <WalletPage key={locationSearch} session={session} onNavigate={navigate} handoff={handoff} />;
       if (route === '/console/store') return <StorePage session={session} publicApps={publicApps} onNavigate={navigate} handoff={handoff} />;
       if (route === '/console/models') return <ModelsPage session={session} publicApps={publicApps} />;
       if (route === '/console/keys') return <KeysPage session={session} publicApps={publicApps} handoff={handoff} />;

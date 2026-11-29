@@ -99,17 +99,50 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
       const account = await activeAccount(pool, request.auth);
       if (account.kind === 'enterprise' && !account.can_recharge) throw new BillingError('recharge_forbidden', 403);
       const body = request.body ?? {};
-      const payment = await createPaymentOrder(pool, {
-        accountId: account.id,
-        initiatorUserId: request.auth.userId,
-        region,
-        currency,
-        provider: body.provider ?? defaultProvider(region),
-        merchant: body.merchantId ?? `${region}-default-merchant`,
-        amountMinor: body.amountMinor,
-        pendingCheckout: body.pendingCheckout ?? null,
-        returnUrl: body.returnUrl ?? null,
-      });
+      let payment;
+      let status = 201;
+      if (body.paymentOrderId !== undefined) {
+        if (!isUuid(body.paymentOrderId)) throw new BillingError('invalid_payment_order', 400);
+        const { rows: [existing] } = await pool.query(
+          'SELECT * FROM payment_orders WHERE id = $1 AND account_id = $2',
+          [body.paymentOrderId, account.id],
+        );
+        if (!existing) throw new BillingError('payment_order_not_found', 404);
+        if (existing.status !== 'pending') throw new BillingError('payment_not_pending', 409);
+        if (existing.region !== region || existing.currency !== currency) {
+          throw new BillingError('region_currency_mismatch', 400);
+        }
+        payment = {
+          id: existing.id,
+          accountId: existing.account_id,
+          initiatorUserId: existing.initiator_user_id,
+          region: existing.region,
+          currency: existing.currency,
+          provider: existing.provider,
+          merchantId: existing.merchant_id,
+          providerTradeNo: existing.provider_trade_no,
+          amountMinor: BigInt(existing.amount_minor),
+          refundableMinor: BigInt(existing.refundable_minor),
+          status: existing.status,
+          pendingCheckout: existing.pending_checkout_json,
+          returnUrl: existing.return_url,
+          paidAt: existing.paid_at,
+          createdAt: existing.created_at,
+        };
+        status = 200;
+      } else {
+        payment = await createPaymentOrder(pool, {
+          accountId: account.id,
+          initiatorUserId: request.auth.userId,
+          region,
+          currency,
+          provider: body.provider ?? defaultProvider(region),
+          merchant: body.merchantId ?? `${region}-default-merchant`,
+          amountMinor: body.amountMinor,
+          pendingCheckout: body.pendingCheckout ?? null,
+          returnUrl: body.returnUrl ?? null,
+        });
+      }
       const checkoutSession = await createProviderCheckoutSession(
         payment.provider,
         paymentConfig,
@@ -117,11 +150,11 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
           orderId: payment.id,
           amountMinor: payment.amountMinor,
           currency,
-          description: body.description ?? 'UniHub Wallet Recharge',
-          returnUrl: body.returnUrl ?? null,
+          description: 'UniHub Wallet Recharge',
+          returnUrl: payment.returnUrl ?? body.returnUrl ?? null,
         },
       );
-      return reply.code(201).send({
+      return reply.code(status).send({
         paymentOrder: serializePayment(payment),
         ...(checkoutSession ? { checkoutSession } : {}),
       });

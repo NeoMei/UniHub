@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import { AlertTriangle, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, Sparkles, Trash2, Wallet } from 'lucide-react';
 import { apiRequest, formatCredits, formatDateTime, formatMoney, ROLE_LABELS } from '../lib/api.js';
 import { NavLink } from '../components/Layout.jsx';
@@ -15,6 +16,21 @@ function StatusAlert({ message, tone = 'info', onClose }) {
       {onClose && <button type="button" onClick={onClose} className="text-xs font-semibold underline">关闭</button>}
     </div>
   );
+}
+
+function WechatPaymentQr({ value }) {
+  return (
+    <div className="space-y-2">
+      <QRCodeSVG value={value} size={192} level="M" marginSize={4} role="img" aria-label="微信支付二维码" className="rounded-lg bg-white" />
+      <p className="text-xs text-[#142B35]/70">请使用微信扫码完成支付</p>
+    </div>
+  );
+}
+
+function walletRecoveryPath(paymentOrderId, handoff) {
+  const params = new URLSearchParams(handoff ? window.location.search : '');
+  params.set('paymentOrderId', paymentOrderId);
+  return `/console/wallet?${params.toString()}`;
 }
 
 export function ConsoleOverview({ session, publicApps, onNavigate }) {
@@ -126,6 +142,8 @@ export function WalletPage({ session, onNavigate, handoff }) {
   const [statusMsg, setStatusMsg] = useState(null);
   const [checkoutSession, setCheckoutSession] = useState(null);
   const [pendingOrder, setPendingOrder] = useState(null);
+  const [resumableOrder, setResumableOrder] = useState(null);
+  const requestedPaymentOrderId = new URLSearchParams(window.location.search).get('paymentOrderId');
 
   const canRecharge = session.activeAccount?.kind !== 'enterprise' || Boolean(session.activeAccount?.canRecharge);
 
@@ -140,9 +158,16 @@ export function WalletPage({ session, onNavigate, handoff }) {
       apiRequest('/api/wallet/ledger'),
     ]);
     setWallet(w.data.wallet);
-    setOrders(po.data.paymentOrders ?? []);
+    const paymentOrders = po.data.paymentOrders ?? [];
+    setOrders(paymentOrders);
     setLedger(l.data.entries ?? []);
-    const withPending = (po.data.paymentOrders ?? []).find((o) => o.pendingCheckout && o.status === 'succeeded');
+    const resumable = paymentOrders.find((o) => o.id === requestedPaymentOrderId && o.pendingCheckout && o.status === 'pending');
+    setResumableOrder(resumable ?? null);
+    if (resumable) {
+      setAmountYuan((Number(resumable.amountMinor) / 100).toFixed(2));
+      setProvider(resumable.provider);
+    }
+    const withPending = paymentOrders.find((o) => o.pendingCheckout && o.status === 'succeeded');
     setPendingOrder(withPending ? { id: withPending.id, pendingCheckout: withPending.pendingCheckout } : null);
   }
 
@@ -161,7 +186,9 @@ export function WalletPage({ session, onNavigate, handoff }) {
       const res = await apiRequest('/api/wallet/recharges', {
         method: 'POST',
         csrf: session.csrf,
-        body: { provider, amountMinor },
+        body: resumableOrder
+          ? { paymentOrderId: resumableOrder.id }
+          : { provider, amountMinor },
       });
       setCheckoutSession(res.data.checkoutSession ?? null);
       setStatusMsg({ tone: 'info', text: '充值订单已生成，请使用下方渠道收银台完成支付并等待回调确认。' });
@@ -230,7 +257,7 @@ export function WalletPage({ session, onNavigate, handoff }) {
         <div className="rounded-2xl border border-[#087F8C] bg-white p-5 space-y-2">
           <div className="text-sm font-bold text-[#142B35]">支付收银台会话已创建（{checkoutSession.provider}）</div>
           {checkoutSession.codeUrl && (
-            <div className="rounded-xl bg-[#F3F8FA] p-3 font-mono text-xs break-all">微信扫码链接：{checkoutSession.codeUrl}</div>
+            <WechatPaymentQr value={checkoutSession.codeUrl} />
           )}
           {checkoutSession.redirectUrl && (
             <a href={checkoutSession.redirectUrl} target="_blank" rel="noreferrer" className="inline-block rounded-xl bg-[#087F8C] px-4 py-2 text-xs font-semibold text-white">
@@ -285,6 +312,11 @@ export function WalletPage({ session, onNavigate, handoff }) {
 
         <form onSubmit={createRecharge} className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
           <div className="text-sm font-bold text-[#142B35]">发起充值</div>
+          {resumableOrder && (
+            <div className="rounded-xl border border-[#087F8C]/30 bg-[#087F8C]/5 p-3 text-xs text-[#142B35]">
+              已恢复原商品「{resumableOrder.pendingCheckout.tierId}」的支付单，支付到账后可继续确认购买。
+            </div>
+          )}
           {!canRecharge && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
               当前企业账户未向您授予现金充值权限，请联系企业所有者或管理员为您授权。
@@ -299,7 +331,7 @@ export function WalletPage({ session, onNavigate, handoff }) {
                 step="0.01"
                 value={amountYuan}
                 onChange={(e) => setAmountYuan(e.target.value)}
-                disabled={!canRecharge}
+                disabled={!canRecharge || Boolean(resumableOrder)}
                 className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm disabled:bg-[#F3F8FA]"
                 required
               />
@@ -309,7 +341,7 @@ export function WalletPage({ session, onNavigate, handoff }) {
               <select
                 value={provider}
                 onChange={(e) => setProvider(e.target.value)}
-                disabled={!canRecharge}
+                disabled={!canRecharge || Boolean(resumableOrder)}
                 className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm disabled:bg-[#F3F8FA]"
               >
                 {providers.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
@@ -321,7 +353,7 @@ export function WalletPage({ session, onNavigate, handoff }) {
             disabled={!canRecharge}
             className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white hover:bg-[#066973] disabled:cursor-not-allowed disabled:bg-[#DEE8EC] disabled:text-[#142B35]/50"
           >
-            创建充值单
+            {resumableOrder ? '继续支付并返回商品' : '创建充值单'}
           </button>
         </form>
       </div>
@@ -543,7 +575,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
             <div>需支付 {formatMoney(lowBalanceInfo.amountMinor, session.currency)}，当前可用 {formatMoney(lowBalanceInfo.availableMinor, session.currency)}。{lowBalanceInfo.canRecharge === false ? '您当前无企业充值权限，请联系管理员充值后再试。' : ''}</div>
           </div>
           {lowBalanceInfo.canRecharge !== false && (
-            <NavLink href={handoff ? `/console/wallet${window.location.search}` : '/console/wallet'} onNavigate={onNavigate} className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
+            <NavLink href={walletRecoveryPath(lowBalanceInfo.paymentOrder.id, handoff)} onNavigate={onNavigate} className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
               前往充值后继续购买
             </NavLink>
           )}
