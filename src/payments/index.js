@@ -4,6 +4,7 @@ import {
   createPaymentOrder,
   listCashLedger,
   listPaymentOrders,
+  mapPayment,
   readWallet,
   serializePayment,
   serializeWallet,
@@ -99,27 +100,44 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
       const account = await activeAccount(pool, request.auth);
       if (account.kind === 'enterprise' && !account.can_recharge) throw new BillingError('recharge_forbidden', 403);
       const body = request.body ?? {};
-      const { payment, checkoutSession } = await transaction(pool, async (connection) => {
-        const created = await createPaymentOrder(pool, {
-          accountId: account.id,
-          initiatorUserId: request.auth.userId,
-          region,
-          currency,
-          provider: body.provider ?? defaultProvider(region),
-          merchant: body.merchantId ?? `${region}-default-merchant`,
-          amountMinor: body.amountMinor,
-          pendingCheckout: body.pendingCheckout ?? null,
-          returnUrl: body.returnUrl ?? null,
-          transactionConnection: connection,
-        });
+      const { payment, checkoutSession, status } = await transaction(pool, async (connection) => {
+        let created;
+        let responseStatus = 201;
+        if (body.paymentOrderId !== undefined) {
+          if (!isUuid(body.paymentOrderId)) throw new BillingError('invalid_payment_order', 400);
+          const { rows: [existing] } = await connection.query(
+            'SELECT * FROM payment_orders WHERE id = $1 AND account_id = $2',
+            [body.paymentOrderId, account.id],
+          );
+          if (!existing) throw new BillingError('payment_order_not_found', 404);
+          if (existing.status !== 'pending') throw new BillingError('payment_not_pending', 409);
+          if (existing.region !== region || existing.currency !== currency) {
+            throw new BillingError('region_currency_mismatch', 400);
+          }
+          created = mapPayment(existing);
+          responseStatus = 200;
+        } else {
+          created = await createPaymentOrder(pool, {
+            accountId: account.id,
+            initiatorUserId: request.auth.userId,
+            region,
+            currency,
+            provider: body.provider ?? defaultProvider(region),
+            merchant: body.merchantId ?? `${region}-default-merchant`,
+            amountMinor: body.amountMinor,
+            pendingCheckout: body.pendingCheckout ?? null,
+            returnUrl: body.returnUrl ?? null,
+            transactionConnection: connection,
+          });
+        }
         let session;
         try {
           session = await createProviderCheckoutSession(created.provider, paymentConfig, {
             orderId: created.id,
             amountMinor: created.amountMinor,
             currency,
-            description: body.description ?? 'UniHub Wallet Recharge',
-            returnUrl: body.returnUrl ?? null,
+            description: 'UniHub Wallet Recharge',
+            returnUrl: created.returnUrl ?? body.returnUrl ?? null,
           });
         } catch (error) {
           if (error instanceof BillingError) throw error;
@@ -128,9 +146,9 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
         if (!session && paymentConfig.allowSandboxSettle === false) {
           throw new BillingError('payment_provider_unconfigured', 503);
         }
-        return { payment: created, checkoutSession: session };
+        return { payment: created, checkoutSession: session, status: responseStatus };
       });
-      return reply.code(201).send({
+      return reply.code(status).send({
         paymentOrder: serializePayment(payment),
         ...(checkoutSession ? { checkoutSession } : {}),
       });

@@ -145,6 +145,7 @@ export async function createStripeCheckoutSession({
     method: 'POST',
     headers: {
       authorization: `Bearer ${config.secretKey}`,
+      'idempotency-key': `unihub:${orderId}`,
       'content-type': 'application/x-www-form-urlencoded',
     },
     body: form.toString(),
