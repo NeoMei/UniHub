@@ -274,7 +274,6 @@ async function createStripeRefund({
   const form = new URLSearchParams({
     [targetField]: providerTradeNo,
     amount: String(amountMinor),
-    currency: currency.toLowerCase(),
     'metadata[paymentOrderId]': paymentOrderId,
     'metadata[refundRequestNo]': requestNo,
   });
@@ -314,17 +313,23 @@ export async function refundProviderPayment(provider, paymentConfig, params) {
   }
 }
 
-export async function createProviderCheckoutSession(provider, paymentConfig, params) {
+export function providerCheckoutConfigured(provider, paymentConfig, params) {
   const cfg = paymentConfig?.[provider];
-  if (!cfg) return null;
-  if (provider === 'wechat' && cfg.appId && cfg.merchantId && cfg.certificateSerial && cfg.privateKey && cfg.notifyUrl) {
-    return createWechatNativeCheckout({ config: cfg, ...params });
+  if (!cfg) return false;
+  if (provider === 'wechat') {
+    return Boolean(cfg.appId && cfg.merchantId && cfg.certificateSerial && cfg.privateKey && cfg.notifyUrl);
   }
-  if (provider === 'alipay' && cfg.appId && cfg.privateKey && cfg.notifyUrl && (params.returnUrl || cfg.returnUrl)) {
-    return createAlipayPageCheckout({ config: cfg, ...params });
+  if (provider === 'alipay') {
+    return Boolean(cfg.appId && cfg.privateKey && cfg.notifyUrl && (params.returnUrl || cfg.returnUrl));
   }
-  if (provider === 'stripe' && cfg.secretKey && (params.returnUrl || cfg.successUrl)) {
-    return createStripeCheckoutSession({ config: cfg, ...params });
-  }
-  return null;
+  if (provider === 'stripe') return Boolean(cfg.secretKey && (params.returnUrl || cfg.successUrl));
+  return false;
+}
+
+export async function createProviderCheckoutSession(provider, paymentConfig, params) {
+  if (!providerCheckoutConfigured(provider, paymentConfig, params)) return null;
+  const config = paymentConfig[provider];
+  if (provider === 'wechat') return createWechatNativeCheckout({ config, ...params });
+  if (provider === 'alipay') return createAlipayPageCheckout({ config, ...params });
+  return createStripeCheckoutSession({ config, ...params });
 }

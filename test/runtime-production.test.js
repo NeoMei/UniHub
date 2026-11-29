@@ -33,6 +33,9 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   // Mock WeChat v3 + Stripe servers
   let stripeFormSeen = null;
   let stripeIdempotencySeen = '';
+  const stripeIdempotencyKeys = [];
+  const stripeCheckoutSessions = new Map();
+  let stripeCheckoutCalls = 0;
   let wxAuthSeen = '';
   const payMock = createServer(async (request, response) => {
     const chunks = [];
@@ -58,8 +61,22 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
     if (request.url === '/v1/checkout/sessions' && request.method === 'POST') {
       stripeFormSeen = new URLSearchParams(raw);
       stripeIdempotencySeen = request.headers['idempotency-key'] ?? '';
+      stripeIdempotencyKeys.push(stripeIdempotencySeen);
+      stripeCheckoutCalls += 1;
+      let checkout = stripeCheckoutSessions.get(stripeIdempotencySeen);
+      if (!checkout) {
+        checkout = {
+          id: `cs_live_test_${stripeCheckoutSessions.size + 1}`,
+          url: `https://checkout.stripe.test/pay/cs_live_test_${stripeCheckoutSessions.size + 1}`,
+        };
+        stripeCheckoutSessions.set(stripeIdempotencySeen, checkout);
+      }
+      if (stripeCheckoutCalls === 1) {
+        request.socket.destroy();
+        return;
+      }
       response.writeHead(200, { 'content-type': 'application/json' });
-      return response.end(JSON.stringify({ id: 'cs_live_test_1', url: 'https://checkout.stripe.test/pay/cs_live_test_1' }));
+      return response.end(JSON.stringify(checkout));
     }
     response.writeHead(404);
     response.end();
@@ -266,9 +283,12 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
     method: 'POST', url: '/api/wallet/recharges', cookies: usCookies, headers: { 'x-csrf-token': usSess.csrf },
     payload: { provider: 'stripe', amountMinor: 2500 },
   });
-  assert.equal(stRes.statusCode, 201, stRes.body);
-  assert.equal(stRes.json().checkoutSession.redirectUrl, 'https://checkout.stripe.test/pay/cs_live_test_1');
-  const stripeOrderId = stRes.json().paymentOrder.id;
+  assert.equal(stRes.statusCode, 502, stRes.body);
+  assert.equal(stRes.json().error, 'payment_provider_checkout_failed');
+  const stripeOrderId = stRes.json().paymentOrderId;
+  assert.equal(typeof stripeOrderId, 'string');
+  const { rows: [pendingStripe] } = await usPool.query('SELECT status FROM payment_orders WHERE id = $1', [stripeOrderId]);
+  assert.equal(pendingStripe.status, 'pending');
   assert.equal(stripeIdempotencySeen, `unihub:${stripeOrderId}`);
   const stResumed = await usApp.inject({
     method: 'POST', url: '/api/wallet/recharges', cookies: usCookies, headers: { 'x-csrf-token': usSess.csrf },
@@ -276,8 +296,12 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   });
   assert.equal(stResumed.statusCode, 200, stResumed.body);
   assert.equal(stResumed.json().paymentOrder.id, stripeOrderId);
+  assert.equal(stResumed.json().checkoutSession.redirectUrl, 'https://checkout.stripe.test/pay/cs_live_test_1');
   assert.equal(stResumed.json().checkoutSession.providerSessionId, 'cs_live_test_1');
   assert.equal(stripeIdempotencySeen, `unihub:${stripeOrderId}`);
+  assert.deepEqual(stripeIdempotencyKeys, [`unihub:${stripeOrderId}`, `unihub:${stripeOrderId}`]);
+  assert.equal(stripeCheckoutSessions.size, 1);
+  assert.equal(stripeCheckoutCalls, 2);
   assert.equal(stripeFormSeen.get('line_items[0][price_data][product_data][name]'), 'UniHub Wallet Recharge');
   assert.equal(stripeFormSeen.get('line_items[0][price_data][currency]'), 'usd');
   assert.equal(stripeFormSeen.get('line_items[0][price_data][unit_amount]'), '2500');

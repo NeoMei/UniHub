@@ -535,12 +535,16 @@ test('Stripe 运营退款使用官方鉴权和幂等键，外部失败不扣内�
     authorization = request.headers.authorization;
     idempotencyKeys.push(request.headers['idempotency-key']);
     refundForms.push(Object.fromEntries(new URLSearchParams(raw)));
+    if (Object.hasOwn(refundForms.at(-1), 'currency')) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: { code: 'parameter_unknown', param: 'currency' } }));
+    }
     response.writeHead(refundForms.length === 1 ? 500 : 200, { 'content-type': 'application/json' });
     if (refundForms.length === 1) return response.end(JSON.stringify({ error: { message: 'temporary failure' } }));
-    if (refundForms.length === 2) await new Promise((resolve) => setTimeout(resolve, 50));
+    if (refundForms.length === 3) await new Promise((resolve) => setTimeout(resolve, 50));
     return response.end(JSON.stringify({
       id: 're_test_1', object: 'refund', amount: 700, balance_transaction: 'txn_test_1',
-      charge: null, created: 1_795_000_000, currency: 'usd', destination_details: null,
+      charge: null, created: 1_795_000_000, currency: refundForms.length === 2 ? 'eur' : 'usd', destination_details: null,
       metadata: {}, payment_intent: 'pi_test_refund', reason: null, receipt_number: null,
       source_transfer_reversal: null, status: 'succeeded', transfer_reversal: null,
     }));
@@ -575,6 +579,11 @@ test('Stripe 运营退款使用官方鉴权和幂等键，外部失败不扣内�
   assert.equal((await ctx.req(user, 'GET', `/api/wallet/payment-orders/${paymentId}`)).json().paymentOrder.refundableMinor, '2500');
   assert.equal((await ctx.pool.query("SELECT 1 FROM cash_ledger_entries WHERE entry_type = 'original_refund'")).rowCount, 0);
 
+  const wrongResponseCurrency = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
+  assert.equal(wrongResponseCurrency.statusCode, 502, wrongResponseCurrency.body);
+  assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.availableMinor, '2500');
+  assert.equal((await ctx.pool.query("SELECT 1 FROM cash_ledger_entries WHERE entry_type = 'original_refund'")).rowCount, 0);
+
   const [refunded, concurrentDuplicate] = await Promise.all([
     ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput),
     ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput),
@@ -586,17 +595,18 @@ test('Stripe 运营退款使用官方鉴权和幂等键，外部失败不扣内�
   assert.equal(refunded.json().paymentOrder.refundableMinor, '1800');
   assert.equal(concurrentDuplicate.json().wallet.availableMinor, '1800');
   assert.equal(authorization, 'Bearer sk_test_local_refund');
-  assert.equal(refundForms[1].payment_intent, 'pi_test_refund');
-  assert.equal(refundForms[1].amount, '700');
-  assert.equal(refundForms[1].currency, 'usd');
-  assert.equal(idempotencyKeys.length, 2);
+  assert.equal(refundForms[2].payment_intent, 'pi_test_refund');
+  assert.equal(refundForms[2].amount, '700');
+  assert.equal(refundForms[2].currency, undefined);
+  assert.equal(idempotencyKeys.length, 3);
   assert.equal(idempotencyKeys[0], idempotencyKeys[1]);
+  assert.equal(idempotencyKeys[1], idempotencyKeys[2]);
   assert.match(idempotencyKeys[0], /^[a-f0-9]{64}$/);
 
   const duplicate = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
   assert.equal(duplicate.json().duplicate, true);
   assert.equal(duplicate.json().wallet.availableMinor, '1800');
-  assert.equal(refundForms.length, 2);
+  assert.equal(refundForms.length, 3);
 });
 
 test('生产充值在渠道配置不足时明确失败且不留 pending 支付单', async (t) => {
@@ -615,11 +625,15 @@ test('生产充值在渠道配置不足时明确失败且不留 pending 支付�
   assert.deepEqual(rows, []);
 });
 
-test('生产充值在渠道下单失败时明确失败且不留 pending 支付单', async (t) => {
+test('生产充值渠道下单结果不明时保留 pending 并返回续付单号', async (t) => {
   const merchantKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  let checkoutCalls = 0;
   const provider = createServer((request, response) => {
-    response.writeHead(500, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ code: 'SYSTEM_ERROR' }));
+    checkoutCalls += 1;
+    response.writeHead(checkoutCalls === 1 ? 500 : 200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(checkoutCalls === 1
+      ? { code: 'SYSTEM_ERROR' }
+      : { code_url: 'weixin://wxpay/bizpayurl?pr=recovered-checkout' }));
   });
   await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => provider.close(resolve)));
@@ -644,8 +658,21 @@ test('生产充值在渠道下单失败时明确失败且不留 pending 支付�
 
   assert.equal(response.statusCode, 502, response.body);
   assert.equal(response.json().error, 'payment_provider_checkout_failed');
+  const paymentOrderId = response.json().paymentOrderId;
+  assert.equal(typeof paymentOrderId, 'string');
+  assert.match(paymentOrderId, /^[0-9a-f-]{36}$/);
   const { rows } = await ctx.pool.query('SELECT id, status FROM payment_orders');
-  assert.deepEqual(rows, []);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, paymentOrderId);
+  assert.equal(rows[0].status, 'pending');
+
+  const resumed = await ctx.req(user, 'POST', '/api/wallet/recharges', { paymentOrderId });
+  assert.equal(resumed.statusCode, 200, resumed.body);
+  assert.equal(resumed.json().paymentOrder.id, paymentOrderId);
+  assert.equal(resumed.json().checkoutSession.codeUrl, 'weixin://wxpay/bizpayurl?pr=recovered-checkout');
+  const { rows: afterResume } = await ctx.pool.query('SELECT id, status FROM payment_orders');
+  assert.equal(afterResume.length, 1);
+  assert.equal(afterResume[0].status, 'pending');
 });
 
 test('Stage 2b (2b-2): 扣款后未发分崩溃恢复(outbox幂等)、账本不可变触发器与资金/积分守恒核对', async (t) => {

@@ -59,7 +59,7 @@ export async function readWallet(pool, accountId) {
 
 export async function createPaymentOrder(pool, {
   accountId, initiatorUserId, region, currency, provider, merchant,
-  amountMinor, pendingCheckout = null, returnUrl = null, transactionConnection = null,
+  amountMinor, pendingCheckout = null, returnUrl = null,
 }) {
   const amount = parseAmountMinor(amountMinor);
   const cleanMerchant = merchantId(merchant);
@@ -73,7 +73,7 @@ export async function createPaymentOrder(pool, {
     throw new BillingError('invalid_return_url', 400);
   }
 
-  const insertOrder = async (connection) => {
+  return transaction(pool, async (connection) => {
     const { rows: [account] } = await connection.query(`
       INSERT INTO wallet_accounts (account_id, region, currency)
       SELECT id, $2, $3 FROM accounts WHERE id = $1
@@ -94,8 +94,7 @@ export async function createPaymentOrder(pool, {
     ]);
     if (!created) throw new BillingError('account_not_found', 404);
     return mapPayment(created);
-  };
-  return transactionConnection ? insertOrder(transactionConnection) : transaction(pool, insertOrder);
+  });
 }
 
 export async function settlePayment(pool, {
