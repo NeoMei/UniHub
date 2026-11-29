@@ -18,13 +18,15 @@ import {
   AdminOperationsPage,
   AdminPricingPage,
 } from './pages/AdminPages.jsx';
-import { HandoffPage, InviteClaimPage } from './pages/FocusPages.jsx';
+import { InviteClaimPage } from './pages/FocusPages.jsx';
 
 export default function App() {
   const [route, setRoute] = useState(() => window.location.pathname || '/');
   const [session, setSession] = useState(null);
   const [publicApps, setPublicApps] = useState([]);
   const [regionInfo, setRegionInfo] = useState({ region: 'cn', currency: 'CNY' });
+  const [handoff, setHandoff] = useState(null);
+  const [handoffError, setHandoffError] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
   async function refreshSession() {
@@ -39,12 +41,21 @@ export default function App() {
   useEffect(() => {
     const onPop = () => setRoute(window.location.pathname || '/');
     window.addEventListener('popstate', onPop);
+    const search = window.location.search;
+    const params = new URLSearchParams(search);
+    const hasHandoff = ['app_id', 'redirect_uri', 'action'].some((key) => params.has(key));
+    const handoffRequest = hasHandoff
+      ? apiRequest(`/api/handoff${search}`)
+        .then((res) => setHandoff(res.data.handoff))
+        .catch(() => setHandoffError(true))
+      : Promise.resolve();
     Promise.all([
       apiRequest('/api/apps/public').then((res) => {
         setPublicApps(res.data.apps ?? []);
         setRegionInfo({ region: res.data.region, currency: res.data.currency });
       }).catch(() => {}),
       refreshSession(),
+      handoffRequest,
     ]).finally(() => setLoaded(true));
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -52,6 +63,10 @@ export default function App() {
   function navigate(nextPath) {
     window.history.pushState({}, '', nextPath);
     setRoute(nextPath.split('?')[0]);
+    if (!nextPath.includes('app_id=')) {
+      setHandoff(null);
+      setHandoffError(false);
+    }
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
@@ -74,7 +89,7 @@ export default function App() {
     return <InviteClaimPage token={token} session={session} onNavigate={navigate} onRefreshSession={refreshSession} />;
   }
 
-  const isConsoleOrAdmin = route.startsWith('/console') || route.startsWith('/admin') || route === '/handoff';
+  const isConsoleOrAdmin = route.startsWith('/console') || route.startsWith('/admin');
   if (isConsoleOrAdmin && !session?.user) {
     return (
       <div className="min-h-screen bg-[#F3F8FA]">
@@ -90,16 +105,12 @@ export default function App() {
     );
   }
 
-  if (route === '/handoff' && session?.user) {
-    return <HandoffPage session={session} onNavigate={navigate} />;
-  }
-
   if (route.startsWith('/console') && session?.user) {
     const consolePage = (() => {
-      if (route === '/console/wallet') return <WalletPage session={session} onNavigate={navigate} />;
-      if (route === '/console/store') return <StorePage session={session} publicApps={publicApps} onNavigate={navigate} />;
+      if (route === '/console/wallet') return <WalletPage session={session} onNavigate={navigate} handoff={handoff} />;
+      if (route === '/console/store') return <StorePage session={session} publicApps={publicApps} onNavigate={navigate} handoff={handoff} />;
       if (route === '/console/models') return <ModelsPage session={session} publicApps={publicApps} />;
-      if (route === '/console/keys') return <KeysPage session={session} publicApps={publicApps} />;
+      if (route === '/console/keys') return <KeysPage session={session} publicApps={publicApps} handoff={handoff} />;
       if (route === '/console/orders') return <OrdersPage session={session} publicApps={publicApps} />;
       if (route === '/console/enterprise') return <EnterprisePage session={session} publicApps={publicApps} onRefreshSession={refreshSession} />;
       if (route === '/console/security') return <SecurityPage session={session} />;
@@ -107,6 +118,11 @@ export default function App() {
     })();
     return (
       <PortalShell route={route} session={session} onNavigate={navigate} onSwitchAccount={switchAccount}>
+        {handoffError && (
+          <div role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            外部应用交接参数无效，请从来源应用重新发起。
+          </div>
+        )}
         {consolePage}
       </PortalShell>
     );

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import pg from 'pg';
@@ -192,6 +192,7 @@ async function createExperienceEnv(t, behavior = {}) {
 
   return {
     app,
+    pool,
     origin,
     clientId,
     callbackHref,
@@ -200,6 +201,31 @@ async function createExperienceEnv(t, behavior = {}) {
     setSubject(next) { subject = next; },
     get tokenExchanges() { return tokenExchanges; },
   };
+}
+
+async function insertHandoffApp(env) {
+  const appId = randomUUID();
+  const redirectUri = 'https://handoff.example.test/callback?tenant=one';
+  await env.pool.query(
+    'INSERT INTO apps (id, name, client_secret_hash, redirect_uris) VALUES ($1, $2, $3, $4)',
+    [appId, '交接应用', createHash('sha256').update('unused-secret').digest(), [redirectUri]],
+  );
+  const handoffUrl = `/handoff?${new URLSearchParams({
+    app_id: appId, redirect_uri: redirectUri, action: 'checkout', state: 'handoff-state',
+    sku_id: 'sku-pro', tier_id: 'pro_monthly',
+  })}`;
+  return { appId, handoffUrl };
+}
+
+async function completeExperienceForm(env, form, mode) {
+  const submit = await env.app.inject({
+    method: 'POST', url: `/${mode}`, cookies: cookiePair(form),
+    payload: { csrf: extractCsrf(form.body), username: `${mode}-user`, password: 'correct-password' },
+  });
+  assert.equal(submit.statusCode, 303);
+  const callback = await env.app.inject({ url: submit.headers.location, cookies: cookiePair(submit) });
+  assert.equal(callback.statusCode, 303);
+  return callback;
 }
 
 test('首次登录完成最小范围 /consent 授权并拒绝越权或异常 consent 响应', async (t) => {
@@ -436,6 +462,40 @@ test('保留运营入口与接入应用在登录、错密码重试及注册切�
   });
   assert.equal(exchange.statusCode, 200);
   assert.ok(exchange.json().userId);
+});
+
+test('未登录 handoff 经登录和注册切换后回到原请求且不提前签发应用登录 code', async (t) => {
+  const env = await createExperienceEnv(t);
+  const { handoffUrl } = await insertHandoffApp(env);
+  env.setSubject('handoff-login');
+
+  const entry = await env.app.inject(handoffUrl);
+  assert.equal(entry.statusCode, 303);
+  assert.equal(entry.headers.location, `/login?return_to=${encodeURIComponent(handoffUrl)}`);
+  const form = await env.app.inject(entry.headers.location);
+  assert.equal(form.statusCode, 200);
+  assert.ok(form.body.includes(`href="/register?return_to=${encodeURIComponent(handoffUrl)}"`));
+
+  const callback = await completeExperienceForm(env, form, 'login');
+  assert.equal(callback.headers.location, handoffUrl);
+  const business = await env.app.inject({ url: callback.headers.location, cookies: cookiePair(callback) });
+  assert.equal(business.statusCode, 303);
+  assert.equal(new URL(business.headers.location, env.origin).pathname, '/console/store');
+  assert.equal((await env.pool.query('SELECT count(*)::int AS count FROM app_login_codes')).rows[0].count, 0);
+});
+
+test('注册入口保留 handoff 返回目标且不经过应用授权码交接', async (t) => {
+  const env = await createExperienceEnv(t);
+  const { handoffUrl } = await insertHandoffApp(env);
+  env.setSubject('handoff-register');
+  const returnTo = encodeURIComponent(handoffUrl);
+
+  const form = await env.app.inject(`/register?return_to=${returnTo}`);
+  assert.equal(form.statusCode, 200);
+  assert.ok(form.body.includes(`href="/login?return_to=${returnTo}"`));
+  const callback = await completeExperienceForm(env, form, 'register');
+  assert.equal(callback.headers.location, handoffUrl);
+  assert.equal((await env.pool.query('SELECT count(*)::int AS count FROM app_login_codes')).rows[0].count, 0);
 });
 
 test('支持保留同一交互 CookieJar 完成 TOTP 与备用码两步验证并拦截异常提交', async (t) => {

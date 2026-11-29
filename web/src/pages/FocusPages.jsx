@@ -2,35 +2,24 @@ import React, { useState } from 'react';
 import { apiRequest } from '../lib/api.js';
 import { NavLink } from '../components/Layout.jsx';
 
-export function HandoffPage({ session, onNavigate }) {
-  const params = new URLSearchParams(window.location.search);
-  const action = params.get('action') || 'wallet';
-  const returnUrl = params.get('returnUrl');
-
+export function HandoffActions({ handoff }) {
+  if (!handoff) return null;
+  const product = [handoff.skuId, handoff.tierId].filter(Boolean).join(' · ');
   return (
-    <div className="mx-auto max-w-xl px-4 py-12">
-      <div className="rounded-3xl border border-[#DEE8EC] bg-white p-8 space-y-5 shadow-xs">
-        <img src="/assets/unihub-logo-v1.png" alt="UniHub" className="h-7 w-auto" />
-        <h1 className="text-xl font-bold text-[#142B35]">外部应用业务聚焦通道</h1>
-        <p className="text-sm text-[#142B35]/75">
-          当前付款账户：<span className="font-semibold">{session.activeAccount?.name}</span> · 请求业务：<span className="font-mono">{action}</span>
-        </p>
-        <div className="flex flex-wrap gap-3">
-          <NavLink
-            href={action === 'keys' ? '/console/keys' : action === 'store' ? '/console/store' : '/console/wallet'}
-            onNavigate={onNavigate}
-            className="rounded-xl bg-[#087F8C] px-4 py-2.5 text-sm font-semibold text-white"
-          >
-            前往对应处理页
-          </NavLink>
-          {returnUrl && /^https?:\/\//i.test(returnUrl) && (
-            <a href={returnUrl} className="rounded-xl border border-[#DEE8EC] px-4 py-2.5 text-sm text-[#142B35]">
-              返回来源应用
-            </a>
-          )}
-        </div>
+    <section aria-label="外部应用交接" className="rounded-2xl border border-[#087F8C] bg-white p-5 space-y-4">
+      <div className="text-sm text-[#142B35]">
+        来源应用：<span className="font-semibold">{handoff.appName}</span>
+        {product && <span className="ml-3 text-xs text-[#142B35]/65">商品上下文：<span className="font-mono">{product}</span></span>}
       </div>
-    </div>
+      <div className="flex flex-wrap gap-3">
+        <a href={handoff.returnUrl} className="rounded-xl bg-[#087F8C] px-4 py-2.5 text-sm font-semibold text-white">
+          完成并返回来源应用
+        </a>
+        <a href={handoff.returnUrl} className="rounded-xl border border-[#DEE8EC] px-4 py-2.5 text-sm text-[#142B35]">
+          取消并返回来源应用
+        </a>
+      </div>
+    </section>
   );
 }
 

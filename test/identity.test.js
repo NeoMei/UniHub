@@ -1,6 +1,6 @@
 import { mockExperience, startLogin } from '../test-support/experience.js';
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import pg from 'pg';
@@ -247,6 +247,75 @@ test('应用登记隔离运营权限，并用注册回调和客户端凭证完�
   assert.ok(finalCode);
   assert.equal((await change(app, member, 'POST', '/logout', { csrf: member.csrf })).statusCode, 303);
   assert.equal((await exchange(a, redirect, finalCode)).statusCode, 400);
+});
+
+test('外部应用 handoff 严格校验登记回调并把三种业务上下文送到对应页面', async (t) => {
+  const context = await fixture(t);
+  const { app, pool } = context;
+  const operator = await signIn(context, 'operator');
+  const member = await signIn(context, 'handoff-member');
+  const redirect = 'https://a.example.test/callback?tenant=one';
+  const created = await change(app, operator, 'POST', '/api/admin/apps', {
+    name: '交接应用', redirectUris: [redirect],
+  });
+  assert.equal(created.statusCode, 201);
+  const registered = created.json().app;
+  const handoffPath = ({ action = 'checkout', appId = registered.id, uri = redirect, ...context } = {}) => (
+    `/handoff?${new URLSearchParams({
+      app_id: appId, redirect_uri: uri, action, state: 'client-state-1',
+      sku_id: 'sku-pro', tier_id: 'pro_monthly', ...context,
+    })}`
+  );
+
+  for (const [action, pathname] of [
+    ['checkout', '/console/store'],
+    ['recharge', '/console/wallet'],
+    ['issue_key', '/console/keys'],
+  ]) {
+    const response = await app.inject({ url: handoffPath({ action }), cookies: member.cookies });
+    assert.equal(response.statusCode, 303);
+    const target = new URL(response.headers.location, 'http://unihub.test');
+    assert.equal(target.origin, 'http://unihub.test');
+    assert.equal(target.pathname, pathname);
+    assert.equal(target.searchParams.get('app_id'), registered.id);
+    assert.equal(target.searchParams.get('redirect_uri'), redirect);
+    assert.equal(target.searchParams.get('action'), action);
+    assert.equal(target.searchParams.get('state'), 'client-state-1');
+    assert.equal(target.searchParams.get('sku_id'), 'sku-pro');
+    assert.equal(target.searchParams.get('tier_id'), 'pro_monthly');
+    assert.equal(target.searchParams.has('code'), false);
+  }
+
+  const resolved = await app.inject(`${handoffPath()}`.replace('/handoff?', '/api/handoff?'));
+  assert.equal(resolved.statusCode, 200);
+  assert.deepEqual(resolved.json().handoff, {
+    appId: registered.id,
+    appName: '交接应用',
+    action: 'checkout',
+    redirectUri: redirect,
+    state: 'client-state-1',
+    skuId: 'sku-pro',
+    tierId: 'pro_monthly',
+    returnUrl: `${redirect}&state=client-state-1`,
+  });
+
+  for (const invalid of [
+    handoffPath({ action: 'wallet' }),
+    handoffPath({ uri: `${redirect}/elsewhere` }),
+    handoffPath({ uri: 'https://evil.example.test/callback' }),
+    handoffPath({ appId: randomUUID() }),
+    `/handoff?${new URLSearchParams({ app_id: registered.id, redirect_uri: redirect, state: 'client-state-1' })}`,
+    `/handoff?${new URLSearchParams({ app_id: registered.id, redirect_uri: redirect, action: 'checkout' })}`,
+  ]) {
+    const response = await app.inject({ url: invalid, cookies: member.cookies });
+    assert.equal(response.statusCode, 400, invalid);
+  }
+
+  assert.equal((await change(app, operator, 'PUT', `/api/admin/apps/${registered.id}`, {
+    name: '交接应用', redirectUris: [redirect], enabled: false,
+  })).statusCode, 200);
+  assert.equal((await app.inject({ url: handoffPath(), cookies: member.cookies })).statusCode, 400);
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM app_login_codes')).rows[0].count, 0);
 });
 
 test('企业撤权立即约束旧会话和付款账户，用户仍可切回个人', async (t) => {

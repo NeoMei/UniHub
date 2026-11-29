@@ -5,7 +5,15 @@ import secureSession from '@fastify/secure-session';
 import fastify from 'fastify';
 import * as oidc from 'openid-client';
 import { accountContext, registerAccountRoutes } from './accounts.js';
-import { issueAppLogin, readAppLogin, registerAppRoutes } from './apps.js';
+import {
+  appHandoffPath,
+  appHandoffTarget,
+  issueAppLogin,
+  readAppHandoff,
+  readAppHandoffReturnTo,
+  readAppLogin,
+  registerAppRoutes,
+} from './apps.js';
 import { registerCommerceRoutes } from './commerce/index.js';
 import { registerBillingRoutes } from './billing/index.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
@@ -149,16 +157,32 @@ export async function buildApp({
   });
 
   app.get('/', serveSpaOrPortal);
-  for (const spaPath of ['/docs', '/about', '/brand', '/handoff', '/invite/:token', '/console', '/console/*', '/admin', '/admin/*']) {
+  for (const spaPath of ['/docs', '/about', '/brand', '/invite/:token', '/console', '/console/*', '/admin', '/admin/*']) {
     app.get(spaPath, serveSpaOrPortal);
   }
+  app.get('/handoff', async (request, reply) => {
+    const handoff = await readAppHandoff(pool, request.query);
+    if (!handoff) return reply.code(400).send({ error: 'invalid_app_handoff' });
+    const session = await readSession(pool, request.session.get('sessionId'));
+    if (!session) {
+      return reply.redirect(`/login?return_to=${encodeURIComponent(appHandoffPath(handoff))}`, 303);
+    }
+    return reply.redirect(appHandoffTarget(handoff), 303);
+  });
   app.get('/portal.css', async (_request, reply) => reply.type('text/css; charset=utf-8').send(stylesheet));
   app.get('/health', async () => ({ status: 'ok', region, currency }));
 
   async function openLogin(request, reply) {
     reply.header('referrer-policy', 'strict-origin');
-    const returnTo = portalDestination(request.query.portal);
     const appParameters = ['app_id', 'redirect_uri', 'state'].some((key) => Object.hasOwn(request.query, key));
+    const hasHandoffReturn = Object.hasOwn(request.query, 'return_to');
+    if (hasHandoffReturn && (appParameters || Object.hasOwn(request.query, 'portal'))) {
+      return reply.code(400).send({ error: 'invalid_request' });
+    }
+    const returnTo = hasHandoffReturn
+      ? await readAppHandoffReturnTo(pool, request.query.return_to)
+      : portalDestination(request.query.portal);
+    if (hasHandoffReturn && !returnTo) return reply.code(400).send({ error: 'invalid_app_handoff' });
     const handoff = appParameters ? await readAppLogin(pool, request.query) : null;
     if (appParameters && !handoff) return reply.code(400).send({ error: 'invalid_app_login' });
 
