@@ -1,3 +1,4 @@
+import { mockExperience, startLogin } from '../test-support/experience.js';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -29,7 +30,9 @@ async function fixture(t) {
   let exchanges = 0;
   let issuer;
   let subject = 'logto-user';
+  const experience = mockExperience((url) => { attempt = url; }, 'valid-code');
   const provider = createServer(async (request, response) => {
+    if (await experience(request, response)) return;
     function send(status, value) {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
@@ -82,15 +85,12 @@ async function fixture(t) {
     get exchangeCount() { return exchanges; },
     async login(user = 'logto-user', loginUrl = '/login') {
       subject = user;
-      const result = await app.inject(loginUrl);
-      assert.equal(result.statusCode, 302);
-      attempt = new URL(result.headers.location);
+      const result = await startLogin(app, loginUrl);
       assert.equal(attempt.pathname, '/oidc/auth');
       assert.equal(attempt.searchParams.get('code_challenge_method'), 'S256');
       assert.ok(attempt.searchParams.get('nonce'));
-      const state = attempt.searchParams.get('state');
       const cookie = result.cookies[0];
-      return { callback: `/auth/callback?code=valid-code&state=${encodeURIComponent(state)}`, cookies: { [cookie.name]: cookie.value } };
+      return { callback: result.headers.location, cookies: { [cookie.name]: cookie.value } };
     },
   };
 }
@@ -132,7 +132,7 @@ test('门户用 OIDC 授权码建立会话，校验退出并清除会话', async
     payload: new URLSearchParams({ csrf: token }).toString(),
   });
   assert.equal(logout.statusCode, 303);
-  assert.ok(logout.headers.location.startsWith(`${issuer}/session/end?`));
+  assert.equal(logout.headers.location, '/');
   assert.equal(logout.cookies[0].value, '');
   assert.equal((await app.inject({ url: '/api/session', cookies })).statusCode, 401);
 });

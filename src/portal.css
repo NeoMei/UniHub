@@ -56,3 +56,18 @@ h1 { margin: 0 0 28px; font-size: clamp(36px, 8vw, 48px); letter-spacing: -0.05e
 
 .action:hover, button:hover { background: #12452f; }
 .action:focus-visible, button:focus-visible { outline: 3px solid #17593d; outline-offset: 4px; }
+
+.identity-page { background: #f3f8fa; color: #142b35; }
+.identity-card { border-color: #dee8ec; }
+.identity-brand img { display: block; height: auto; margin-bottom: 32px; }
+.identity-card h1 { font-size: 28px; letter-spacing: -.03em; }
+.identity-card form { display: grid; gap: 8px; }
+.identity-card input:not([type=hidden]) {
+  box-sizing: border-box; width: 100%; min-height: 44px; margin-bottom: 10px; padding: 10px 12px;
+  border: 1px solid #9ab3ba; border-radius: 8px; background: white; color: inherit; font: inherit;
+}
+.identity-card button { background: #087f8c; font-weight: 600; }
+.identity-card button:hover { background: #066973; }
+.identity-card a { color: #076c77; }
+.identity-card :focus-visible { outline: 3px solid #087f8c; outline-offset: 3px; }
+.identity-card > p:last-child { margin: 24px 0 0; }

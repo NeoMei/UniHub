@@ -1,3 +1,4 @@
+import { mockExperience, startLogin } from '../test-support/experience.js';
 import assert from 'node:assert/strict';
 import { createHash, createSign, createVerify, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -107,7 +108,9 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   const { privateKey: oidcPriv, publicKey: oidcPub } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
   let attempt;
   let issuer;
+  const experience = mockExperience((url) => { attempt = url; }, 'valid');
   const oidcSrv = createServer(async (request, response) => {
+    if (await experience(request, response)) return;
     const send = (status, value) => {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
@@ -146,10 +149,9 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   });
   t.after(() => app.close());
 
-  const loginRes = await app.inject('/login');
-  attempt = new URL(loginRes.headers.location);
+  const loginRes = await startLogin(app, '/login');
   const cbRes = await app.inject({
-    url: `/auth/callback?code=valid&state=${encodeURIComponent(attempt.searchParams.get('state'))}`,
+    url: loginRes.headers.location,
     cookies: { [loginRes.cookies[0].name]: loginRes.cookies[0].value },
   });
   assert.equal(cbRes.headers.location, '/');
@@ -230,10 +232,9 @@ test('Stage 5: readConfig 完整解析生产环境变量、默认关闭测试沙
   });
   const usApp = await buildApp({ ...usCfg, origin: new URL('http://127.0.0.1:14001'), issuer: new URL(issuer), pool: usPool });
   t.after(() => usApp.close());
-  const usLogin = await usApp.inject('/login');
-  attempt = new URL(usLogin.headers.location);
+  const usLogin = await startLogin(usApp, '/login');
   const usCb = await usApp.inject({
-    url: `/auth/callback?code=valid&state=${encodeURIComponent(attempt.searchParams.get('state'))}`,
+    url: usLogin.headers.location,
     cookies: { [usLogin.cookies[0].name]: usLogin.cookies[0].value },
   });
   assert.equal(usCb.headers.location, '/');

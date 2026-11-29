@@ -15,6 +15,7 @@
     "@fastify/secure-session": "8.4.2",
     "fastify": "5.12.8",
     "openid-client": "6.9.1",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "tough-cookie": "6.1.0"
   }
 }

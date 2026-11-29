@@ -1,0 +1,420 @@
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import pg from 'pg';
+import { buildApp } from '../src/app.js';
+
+async function testDatabase(t) {
+  const connectionString = process.env.UNIHUB_TEST_DATABASE_URL;
+  assert.ok(connectionString, 'set UNIHUB_TEST_DATABASE_URL to a dedicated PostgreSQL test database');
+  const control = new pg.Pool({ connectionString });
+  const schema = `unihub_test_${randomBytes(8).toString('hex')}`;
+  await control.query(`CREATE SCHEMA ${schema}`);
+  const pool = new pg.Pool({ connectionString, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await pool.end();
+    try { await control.query(`DROP SCHEMA ${schema} CASCADE`); }
+    finally { await control.end(); }
+  });
+  return pool;
+}
+
+function cookiePair(response) {
+  const cookie = response.cookies[0];
+  return { [cookie.name]: cookie.value };
+}
+
+function extractCsrf(html) {
+  return html.match(/name="csrf" value="([^"]+)"/)[1];
+}
+
+async function createExperienceEnv(t, behavior = {}) {
+  const pool = await testDatabase(t);
+  const clientId = 'unihub-test';
+  const origin = new URL('http://127.0.0.1:14000');
+  const callbackHref = new URL('/auth/callback', origin).href;
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+  let attempt;
+  let issuer;
+  let tokenExchanges = 0;
+  let subject = 'experience-user';
+  const calls = [];
+  const state = { behavior };
+
+  const provider = createServer(async (request, response) => {
+    const url = new URL(request.url, `http://${request.headers.host}`);
+    const send = (status, value, headers = {}) => {
+      response.writeHead(status, { 'content-type': 'application/json', ...headers });
+      response.end(value === undefined ? '' : JSON.stringify(value));
+    };
+    const readJson = async () => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      return chunks.length ? JSON.parse(Buffer.concat(chunks)) : null;
+    };
+
+    if (url.pathname === '/oidc/.well-known/openid-configuration') {
+      return send(200, {
+        issuer, authorization_endpoint: `${issuer}/auth`, token_endpoint: `${issuer}/token`,
+        end_session_endpoint: `${issuer}/session/end`, jwks_uri: `${issuer}/jwks`,
+        id_token_signing_alg_values_supported: ['ES384'], code_challenge_methods_supported: ['S256'],
+      });
+    }
+    if (url.pathname === '/oidc/jwks') {
+      return send(200, { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'fixture', alg: 'ES384' }] });
+    }
+    if (url.pathname === '/oidc/auth') {
+      calls.push(url.pathname);
+      attempt = url;
+      if (state.behavior.startStatus) {
+        return send(state.behavior.startStatus, {}, state.behavior.startLocation ? { location: state.behavior.startLocation } : {});
+      }
+      response.writeHead(303, { location: '/sign-in', 'set-cookie': 'interaction=exp1; Path=/; HttpOnly' }).end();
+      return;
+    }
+    if (url.pathname === '/oidc/auth/resume') {
+      calls.push(url.pathname);
+      assert.equal(request.headers.cookie, 'interaction=exp1');
+      if (state.behavior.needsConsent) {
+        state.behavior.needsConsent = false;
+        const appId = state.behavior.consentRedirectAppId ?? clientId;
+        response.writeHead(303, { location: `/consent?app_id=${encodeURIComponent(appId)}` }).end();
+        return;
+      }
+      if (state.behavior.finalLocation) {
+        response.writeHead(303, { location: state.behavior.finalLocation(attempt) }).end();
+        return;
+      }
+      const target = new URL(attempt.searchParams.get('redirect_uri'));
+      target.search = new URLSearchParams({ state: attempt.searchParams.get('state'), code: 'valid-code' });
+      response.writeHead(303, { location: target.href }).end();
+      return;
+    }
+    if (url.pathname === '/api/interaction/consent') {
+      calls.push(`${request.method} ${url.pathname}`);
+      assert.equal(request.headers.cookie, 'interaction=exp1');
+      if (request.method === 'GET') {
+        if (state.behavior.consentGetStatus) return send(state.behavior.consentGetStatus, {});
+        const payload = state.behavior.consentPayload ?? {
+          application: { id: clientId },
+          redirectUri: callbackHref,
+          missingOIDCScope: ['openid', 'profile', 'email'],
+          missingResourceScopes: [],
+          organizations: [],
+        };
+        return send(200, payload);
+      }
+      if (request.method === 'POST') {
+        return send(200, { redirectTo: new URL('/oidc/auth/resume', url).href });
+      }
+    }
+    if (url.pathname.startsWith('/api/experience')) {
+      calls.push(`${request.method} ${url.pathname}`);
+      assert.equal(request.headers.cookie, 'interaction=exp1');
+      const body = await readJson();
+      if (url.pathname === '/api/experience') {
+        assert.equal(request.method, 'PUT');
+        assert.ok(['Register', 'SignIn'].includes(body.interactionEvent));
+        return send(204);
+      }
+      if (url.pathname === '/api/experience/verification/password' || url.pathname === '/api/experience/verification/new-password-identity') {
+        if (state.behavior.verifyError) {
+          return send(state.behavior.verifyError.status, state.behavior.verifyError.body);
+        }
+        if (body.password !== 'correct-password') {
+          return send(422, { code: 'session.invalid_credentials' });
+        }
+        return send(200, { verificationId: 'vid-1' });
+      }
+      if (url.pathname === '/api/experience/identification') {
+        assert.equal(body.verificationId, 'vid-1');
+        return send(204);
+      }
+      if (url.pathname === '/api/experience/submit') {
+        const redirectTo = state.behavior.submitRedirectTo
+          ? state.behavior.submitRedirectTo(url)
+          : new URL('/oidc/auth/resume', url).href;
+        return send(200, { redirectTo });
+      }
+    }
+    if (url.pathname === '/oidc/token' && request.method === 'POST') {
+      tokenExchanges++;
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = new URLSearchParams(Buffer.concat(chunks).toString());
+      const challenge = createHash('sha256').update(body.get('code_verifier') ?? '').digest('base64url');
+      if (body.get('code') !== 'valid-code' || challenge !== attempt?.searchParams.get('code_challenge')) {
+        return send(400, { error: 'invalid_grant' });
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const header = { alg: 'ES384', kid: 'fixture' };
+      const payload = {
+        iss: issuer, aud: clientId, sub: subject, iat: now, exp: now + 600,
+        nonce: attempt.searchParams.get('nonce'), name: 'Test User', email: 'test@example.test',
+      };
+      const unsigned = [header, payload].map((item) => Buffer.from(JSON.stringify(item)).toString('base64url')).join('.');
+      const signature = sign('sha384', Buffer.from(unsigned), { key: privateKey, dsaEncoding: 'ieee-p1363' });
+      return send(200, { token_type: 'Bearer', access_token: 'tok', id_token: `${unsigned}.${signature.toString('base64url')}` });
+    }
+    return send(404, { error: 'not_found' });
+  });
+
+  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => provider.close(resolve)));
+  issuer = `http://127.0.0.1:${provider.address().port}/oidc`;
+
+  const app = await buildApp({
+    origin, issuer: new URL(issuer), clientId, clientSecret: 'fixture-client-secret',
+    sessionKey: randomBytes(32), pool, region: 'cn', currency: 'CNY',
+    operatorSubjects: new Set(['operator']),
+  });
+  t.after(() => app.close());
+
+  return {
+    app,
+    origin,
+    clientId,
+    callbackHref,
+    calls,
+    setBehavior(next) { state.behavior = next; },
+    setSubject(next) { subject = next; },
+    get tokenExchanges() { return tokenExchanges; },
+  };
+}
+
+test('首次登录完成最小范围 /consent 授权并拒绝越权或异常 consent 响应', async (t) => {
+  const env = await createExperienceEnv(t);
+  env.setBehavior({ needsConsent: true });
+
+  const form = await env.app.inject('/register');
+  assert.equal(form.statusCode, 200);
+  const csrf = extractCsrf(form.body);
+  let cookies = cookiePair(form);
+
+  const submit = await env.app.inject({
+    method: 'POST', url: '/register', cookies,
+    headers: { origin: env.origin.origin },
+    payload: { csrf, username: 'alice', password: 'correct-password' },
+  });
+  assert.equal(submit.statusCode, 303);
+  assert.match(submit.headers.location, /^\/auth\/callback\?/);
+  assert.ok(env.calls.includes('GET /api/interaction/consent'));
+  assert.ok(env.calls.includes('POST /api/interaction/consent'));
+  assert.ok(env.calls.includes('POST /api/experience/verification/new-password-identity'));
+
+  cookies = cookiePair(submit);
+  const cb = await env.app.inject({ url: submit.headers.location, cookies });
+  assert.equal(cb.statusCode, 303);
+  assert.equal(cb.headers.location, '/');
+  const session = await env.app.inject({ url: '/api/session', cookies: cookiePair(cb) });
+  assert.equal(session.statusCode, 200);
+  assert.equal(env.tokenExchanges, 1);
+
+  const badConsents = [
+    { needsConsent: true, consentRedirectAppId: 'other-app' },
+    { needsConsent: true, consentGetStatus: 500 },
+    { needsConsent: true, consentPayload: { application: { id: 'other-app' }, redirectUri: env.callbackHref, missingOIDCScope: ['openid'], missingResourceScopes: [], organizations: [] } },
+    { needsConsent: true, consentPayload: { application: { id: env.clientId }, redirectUri: 'https://evil.example/cb', missingOIDCScope: ['openid'], missingResourceScopes: [], organizations: [] } },
+    { needsConsent: true, consentPayload: { application: { id: env.clientId }, redirectUri: env.callbackHref, missingOIDCScope: ['openid', 'offline_access'], missingResourceScopes: [], organizations: [] } },
+    { needsConsent: true, consentPayload: { application: { id: env.clientId }, redirectUri: env.callbackHref, missingOIDCScope: ['openid'], missingResourceScopes: ['api:read'], organizations: [] } },
+    { needsConsent: true, consentPayload: { application: { id: env.clientId }, redirectUri: env.callbackHref, missingOIDCScope: ['openid'], missingResourceScopes: [], organizations: ['org-1'] } },
+    { needsConsent: true, consentPayload: { application: { id: env.clientId }, redirectUri: env.callbackHref, missingOIDCScope: null, missingResourceScopes: [], organizations: [] } },
+  ];
+
+  for (const bad of badConsents) {
+    env.setBehavior(bad);
+    const nextForm = await env.app.inject('/login');
+    const rejected = await env.app.inject({
+      method: 'POST', url: '/login', cookies: cookiePair(nextForm),
+      payload: { csrf: extractCsrf(nextForm.body), username: 'alice', password: 'correct-password' },
+    });
+    assert.equal(rejected.statusCode, 502);
+    assert.match(rejected.body, /暂时无法连接认证服务/);
+  }
+  assert.equal(env.tokenExchanges, 1);
+});
+
+test('登录注册失败路径与错密码后原表重试', async (t) => {
+  const env = await createExperienceEnv(t);
+  const regForm = await env.app.inject('/register');
+  const regCookies = cookiePair(regForm);
+  const regCsrf = extractCsrf(regForm.body);
+
+  const blank = await env.app.inject({
+    method: 'POST', url: '/register', cookies: regCookies,
+    payload: { csrf: regCsrf, username: '   ', password: 'correct-password' },
+  });
+  assert.equal(blank.statusCode, 422);
+  assert.match(blank.body, /请输入用户名和密码/);
+  assert.equal(env.calls.length, 0);
+
+  env.setBehavior({ verifyError: { status: 422, body: { code: 'user.username_already_in_use' } } });
+  const duplicate = await env.app.inject({
+    method: 'POST', url: '/register', cookies: regCookies,
+    payload: { csrf: regCsrf, username: 'alice', password: 'correct-password' },
+  });
+  assert.equal(duplicate.statusCode, 422);
+  assert.match(duplicate.body, /该用户名已被使用/);
+
+  env.setBehavior({ verifyError: { status: 429, body: { code: 'session.verification_blocked' } } });
+  const blocked = await env.app.inject({
+    method: 'POST', url: '/register', cookies: regCookies,
+    payload: { csrf: regCsrf, username: 'alice', password: 'correct-password' },
+  });
+  assert.equal(blocked.statusCode, 429);
+  assert.match(blocked.body, /尝试次数过多/);
+
+  env.setBehavior({});
+  const loginForm = await env.app.inject('/login');
+  const loginCookies = cookiePair(loginForm);
+  const loginCsrf = extractCsrf(loginForm.body);
+
+  const wrongPass = await env.app.inject({
+    method: 'POST', url: '/login', cookies: loginCookies,
+    payload: { csrf: loginCsrf, username: 'alice', password: 'wrong-password' },
+  });
+  assert.equal(wrongPass.statusCode, 422);
+  assert.match(wrongPass.body, /登录未完成/);
+
+  const retryOk = await env.app.inject({
+    method: 'POST', url: '/login', cookies: loginCookies,
+    payload: { csrf: loginCsrf, username: 'alice', password: 'correct-password' },
+  });
+  assert.equal(retryOk.statusCode, 303);
+  assert.match(retryOk.headers.location, /^\/auth\/callback\?/);
+
+  for (const upstreamBad of [
+    { startStatus: 302, startLocation: 'https://evil.example/sign-in' },
+    { submitRedirectTo: () => 'https://evil.example/oidc/auth/resume' },
+    { submitRedirectTo: (u) => new URL('/wrong-path/resume', u).href },
+    { finalLocation: () => `${env.callbackHref}?state=wrong&code=c` },
+    { finalLocation: (a) => `${env.callbackHref}?state=${encodeURIComponent(a.searchParams.get('state'))}` },
+  ]) {
+    env.setBehavior(upstreamBad);
+    const f = await env.app.inject('/login');
+    const r = await env.app.inject({
+      method: 'POST', url: '/login', cookies: cookiePair(f),
+      payload: { csrf: extractCsrf(f.body), username: 'alice', password: 'correct-password' },
+    });
+    assert.equal(r.statusCode, 502);
+  }
+});
+
+test('登录注册表单校验 CSRF、Origin、跨模式提交与过期状态', async (t) => {
+  const env = await createExperienceEnv(t);
+  const noSession = await env.app.inject({ method: 'POST', url: '/login', payload: { csrf: 'none', username: 'a', password: 'b' } });
+  assert.equal(noSession.statusCode, 303);
+  assert.equal(noSession.headers.location, '/login');
+
+  const noSessionReg = await env.app.inject({ method: 'POST', url: '/register', payload: { csrf: 'none', username: 'a', password: 'b' } });
+  assert.equal(noSessionReg.statusCode, 303);
+  assert.equal(noSessionReg.headers.location, '/register');
+
+  const form = await env.app.inject('/login');
+  const cookies = cookiePair(form);
+  const csrf = extractCsrf(form.body);
+
+  assert.equal((await env.app.inject({
+    method: 'POST', url: '/login', cookies, payload: { csrf: 'wrong', username: 'alice', password: 'correct-password' },
+  })).statusCode, 403);
+
+  assert.equal((await env.app.inject({
+    method: 'POST', url: '/login', cookies, headers: { origin: 'https://evil.example' },
+    payload: { csrf, username: 'alice', password: 'correct-password' },
+  })).statusCode, 403);
+
+  assert.equal((await env.app.inject({
+    method: 'POST', url: '/register', cookies, payload: { csrf, username: 'alice', password: 'correct-password' },
+  })).statusCode, 403);
+
+  const ok = await env.app.inject({
+    method: 'POST', url: '/login', cookies, headers: { origin: env.origin.origin },
+    payload: { csrf, username: 'alice', password: 'correct-password' },
+  });
+  assert.equal(ok.statusCode, 303);
+});
+
+test('保留运营入口与接入应用在登录、错密码重试及注册切换中的返回目标', async (t) => {
+  const env = await createExperienceEnv(t);
+  env.setSubject('operator');
+
+  const opForm = await env.app.inject('/login?portal=llmrouter');
+  assert.match(opForm.body, /href="\/register\?portal=llmrouter"/);
+  const opCookies = cookiePair(opForm);
+  const opCsrf = extractCsrf(opForm.body);
+
+  const opRetry = await env.app.inject({
+    method: 'POST', url: '/login', cookies: opCookies,
+    payload: { csrf: opCsrf, username: 'op', password: 'wrong-password' },
+  });
+  assert.equal(opRetry.statusCode, 422);
+  assert.match(opRetry.body, /href="\/register\?portal=llmrouter"/);
+
+  const opSubmit = await env.app.inject({
+    method: 'POST', url: '/login', cookies: opCookies,
+    payload: { csrf: opCsrf, username: 'op', password: 'correct-password' },
+  });
+  const opCb = await env.app.inject({ url: opSubmit.headers.location, cookies: cookiePair(opSubmit) });
+  assert.equal(opCb.statusCode, 303);
+  assert.equal(opCb.headers.location, '/llmrouter');
+
+  const sessionCookies = cookiePair(opCb);
+  const alreadyPaylab = await env.app.inject({ url: '/login?portal=paylab', cookies: sessionCookies });
+  assert.equal(alreadyPaylab.statusCode, 302);
+  assert.equal(alreadyPaylab.headers.location, '/paylab');
+  const alreadyAuth = await env.app.inject({ url: '/login?portal=auth', cookies: sessionCookies });
+  assert.equal(alreadyAuth.statusCode, 302);
+  assert.equal(alreadyAuth.headers.location, '/auth');
+  const unknownPortal = await env.app.inject({ url: '/login?portal=other', cookies: sessionCookies });
+  assert.equal(unknownPortal.statusCode, 302);
+  assert.equal(unknownPortal.headers.location, '/');
+
+  const sessionRes = await env.app.inject({ url: '/api/session', cookies: sessionCookies });
+  const opSession = sessionRes.json();
+  const redirectUri = 'https://app.example.test/cb';
+  const created = await env.app.inject({
+    method: 'POST', url: '/api/admin/apps', cookies: sessionCookies,
+    headers: { 'x-csrf-token': opSession.csrf },
+    payload: { name: '接入应用', redirectUris: [redirectUri] },
+  });
+  assert.equal(created.statusCode, 201);
+  const { app: registeredApp, clientSecret } = created.json();
+
+  env.setSubject('end-user');
+  const appQuery = new URLSearchParams({ app_id: registeredApp.id, redirect_uri: redirectUri, state: 'client-state-1' }).toString();
+  const appLogin = await env.app.inject(`/login?${appQuery}`);
+  assert.match(appLogin.body, /href="\/register\?app_id=/);
+
+  const appReg = await env.app.inject(`/register?${appQuery}`);
+  assert.match(appReg.body, /href="\/login\?app_id=/);
+  const appCookies = cookiePair(appReg);
+  const appCsrf = extractCsrf(appReg.body);
+
+  const appFail = await env.app.inject({
+    method: 'POST', url: '/register', cookies: appCookies,
+    payload: { csrf: appCsrf, username: 'enduser', password: 'wrong-password' },
+  });
+  assert.equal(appFail.statusCode, 422);
+
+  const appSubmit = await env.app.inject({
+    method: 'POST', url: '/register', cookies: appCookies,
+    payload: { csrf: appCsrf, username: 'enduser', password: 'correct-password' },
+  });
+  assert.equal(appSubmit.statusCode, 303);
+  const appCb = await env.app.inject({ url: appSubmit.headers.location, cookies: cookiePair(appSubmit) });
+  assert.equal(appCb.statusCode, 303);
+  const finalTarget = new URL(appCb.headers.location);
+  assert.equal(finalTarget.origin + finalTarget.pathname, redirectUri);
+  assert.equal(finalTarget.searchParams.get('state'), 'client-state-1');
+  const loginCode = finalTarget.searchParams.get('code');
+  assert.ok(loginCode);
+
+  const exchange = await env.app.inject({
+    method: 'POST', url: '/api/apps/login/exchange',
+    headers: { authorization: `Basic ${Buffer.from(`${registeredApp.id}:${clientSecret}`).toString('base64')}` },
+    payload: { code: loginCode, redirectUri },
+  });
+  assert.equal(exchange.statusCode, 200);
+  assert.ok(exchange.json().userId);
+});

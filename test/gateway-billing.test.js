@@ -1,3 +1,4 @@
+import { mockExperience, startLogin } from '../test-support/experience.js';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -32,7 +33,9 @@ async function fixture(t, {
   let attempt;
   let issuer;
   let subject = 'operator';
+  const experience = mockExperience((url) => { attempt = url; }, 'valid-code');
   const provider = createServer(async (request, response) => {
+    if (await experience(request, response)) return;
     const send = (status, value) => {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
@@ -97,12 +100,10 @@ async function fixture(t, {
 
   async function signIn(userSubject) {
     subject = userSubject;
-    const loginRes = await app.inject('/login');
-    attempt = new URL(loginRes.headers.location);
-    const state = attempt.searchParams.get('state');
+    const loginRes = await startLogin(app, '/login');
     const loginCookie = loginRes.cookies[0];
     const cbRes = await app.inject({
-      url: `/auth/callback?code=valid-code&state=${encodeURIComponent(state)}`,
+      url: loginRes.headers.location,
       cookies: { [loginCookie.name]: loginCookie.value },
     });
     const sessionCookie = cbRes.cookies[0];

@@ -15,7 +15,8 @@ import { registerAdminIntegrationRoutes } from './integrations/admin.js';
 import { registerPaymentRoutes } from './payments/index.js';
 import { migrateDatabase } from './database.js';
 import { createSession, readSession, revokeSession } from './identity.js';
-import { renderPortal, renderPortalMain } from './portal.js';
+import { authenticateWithLogto, ExperienceError } from './logto-experience.js';
+import { renderLoginForm, renderPortal, renderPortalMain } from './portal.js';
 
 const loginLifetime = 10 * 60 * 1000;
 const sessionLifetime = 8 * 60 * 60;
@@ -154,7 +155,8 @@ export async function buildApp({
   app.get('/portal.css', async (_request, reply) => reply.type('text/css; charset=utf-8').send(stylesheet));
   app.get('/health', async () => ({ status: 'ok', region, currency }));
 
-  app.get('/login', async (request, reply) => {
+  async function openLogin(request, reply) {
+    reply.header('referrer-policy', 'strict-origin');
     const returnTo = portalDestination(request.query.portal);
     const appParameters = ['app_id', 'redirect_uri', 'state'].some((key) => Object.hasOwn(request.query, key));
     const handoff = appParameters ? await readAppLogin(pool, request.query) : null;
@@ -167,22 +169,53 @@ export async function buildApp({
       return target ? reply.redirect(target, 303) : reply.code(400).send({ error: 'invalid_app_login' });
     }
 
+    const form = { registering: request.routeOptions.url === '/register', csrf: oidc.randomState(),
+      handoff, returnTo, expiresAt: Date.now() + loginLifetime };
+    request.session.regenerate();
+    request.session.set('form', form);
+    return reply.type('text/html; charset=utf-8').send(renderLoginForm(form));
+  }
+
+  async function submitLogin(request, reply) {
+    reply.header('referrer-policy', 'strict-origin');
+    const form = request.session.get('form');
+    const registering = request.routeOptions.url === '/register';
+    if (!form || form.expiresAt <= Date.now()) {
+      return reply.redirect(registering ? '/register' : '/login', 303);
+    }
+    if (form.registering !== registering || request.body?.csrf !== form.csrf ||
+        (request.headers.origin && request.headers.origin !== origin.origin)) {
+      return reply.code(403).send({ error: 'invalid_request' });
+    }
+    const { username, password } = request.body;
+    const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8').send(renderLoginForm(form, message));
+    if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
+      return renderError(422, '请输入用户名和密码。');
+    }
     const verifier = oidc.randomPKCECodeVerifier();
     const state = oidc.randomState();
     const nonce = oidc.randomNonce();
-    const challenge = await oidc.calculatePKCECodeChallenge(verifier);
     const authorization = oidc.buildAuthorizationUrl(client, {
-      redirect_uri: callback.href,
-      scope: 'openid profile email',
-      code_challenge: challenge,
-      code_challenge_method: 'S256',
-      state,
-      nonce,
+      redirect_uri: callback.href, scope: 'openid profile email', response_mode: 'query',
+      code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
+      code_challenge_method: 'S256', state, nonce,
     });
+    let target;
+    try {
+      target = await authenticateWithLogto({ issuer, authorization, callback, registering, username: username.trim(), password });
+    } catch (error) {
+      return error instanceof ExperienceError ? renderError(error.status, error.message)
+        : renderError(502, '暂时无法连接认证服务，请稍后重试。');
+    }
     request.session.regenerate();
-    request.session.set('login', { verifier, state, nonce, handoff, returnTo, expiresAt: Date.now() + loginLifetime });
-    return reply.redirect(authorization.href);
-  });
+    request.session.set('login', { verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo,
+      expiresAt: Date.now() + loginLifetime });
+    return reply.redirect(target, 303);
+  }
+  for (const path of ['/login', '/register']) {
+    app.get(path, openLogin);
+    app.post(path, submitLogin);
+  }
 
   app.get('/auth/callback', async (request, reply) => {
     const attempt = request.session.get('login');
@@ -230,11 +263,7 @@ export async function buildApp({
 
     await revokeSession(pool, session.id);
     request.session.delete();
-    const signOut = oidc.buildEndSessionUrl(client, {
-      client_id: clientId,
-      post_logout_redirect_uri: new URL('/', origin).href,
-    });
-    return reply.redirect(signOut.href, 303);
+    return reply.redirect('/', 303);
   });
 
   return app;
