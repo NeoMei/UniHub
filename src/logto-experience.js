@@ -11,7 +11,7 @@ function upstreamError() {
   return new ExperienceError(502, '暂时无法连接认证服务，请稍后重试。');
 }
 
-async function checkResult(response, registering) {
+async function checkResult(response, registering, mfa = false) {
   if (response.ok) return;
   const { code } = await response.json().catch(() => ({}));
   if (response.status === 429 || code?.startsWith('session.verification_blocked')) {
@@ -21,14 +21,13 @@ async function checkResult(response, registering) {
     throw new ExperienceError(422, '该用户名已被使用。');
   }
   if (response.status >= 400 && response.status < 500) {
+    if (mfa) throw new ExperienceError(422, '两步验证码或备用码无效，请重试。');
     throw new ExperienceError(422, registering ? '注册未完成，请检查用户名和密码是否符合要求。' : '登录未完成，请检查用户名和密码。');
   }
   throw upstreamError();
 }
 
-// The jar belongs to one form submission. The browser receives only UniHub cookies.
-export async function authenticateWithLogto({ issuer, authorization, callback, registering, username, password }) {
-  const jar = new CookieJar();
+function createClient(issuer, jar) {
   const signal = AbortSignal.timeout(15000);
   const endpoint = new URL('/api/experience', issuer);
   async function send(url, method = 'GET', payload) {
@@ -39,25 +38,15 @@ export async function authenticateWithLogto({ issuer, authorization, callback, r
     for (const cookie of response.headers.getSetCookie()) await jar.setCookie(cookie, url.href);
     return response;
   }
-  async function api(method, path, data) {
+  async function api(method, path, data, registering = false, mfa = false) {
     const response = await send(new URL(endpoint.href + path), method, data);
-    await checkResult(response, registering);
+    await checkResult(response, registering, mfa);
     return response;
   }
+  return { send, api, endpoint };
+}
 
-  const start = await send(authorization);
-  const page = new URL(start.headers.get('location') ?? '', issuer.origin);
-  if (![302, 303].includes(start.status) || page.origin !== issuer.origin || page.pathname !== '/sign-in') {
-    throw upstreamError();
-  }
-  await api('PUT', '', { interactionEvent: registering ? 'Register' : 'SignIn' });
-  const verification = await api('POST', registering ? '/verification/new-password-identity' : '/verification/password', {
-    identifier: { type: 'username', value: username }, password,
-  });
-  const { verificationId } = await verification.json();
-  if (!verificationId || typeof verificationId !== 'string') throw upstreamError();
-  await api('POST', '/identification', { verificationId });
-  const submitted = await api('POST', '/submit');
+async function finishInteraction({ issuer, authorization, callback, send, registering }, submitted) {
   async function resumeAuthorization(response) {
     const { redirectTo } = await response.json();
     const resume = new URL(redirectTo, issuer.origin);
@@ -90,4 +79,50 @@ export async function authenticateWithLogto({ issuer, authorization, callback, r
       target.searchParams.get('state') !== authorization.searchParams.get('state') ||
       target.searchParams.getAll('code').length !== 1 || !target.searchParams.get('code')) throw upstreamError();
   return target.pathname + target.search;
+}
+
+// The jar belongs to one authentication flow. The browser receives only UniHub cookies.
+export async function authenticateWithLogto({ issuer, authorization, callback, registering, username, password }) {
+  const jar = new CookieJar();
+  const { send, api, endpoint } = createClient(issuer, jar);
+
+  const start = await send(authorization);
+  const page = new URL(start.headers.get('location') ?? '', issuer.origin);
+  if (![302, 303].includes(start.status) || page.origin !== issuer.origin || page.pathname !== '/sign-in') {
+    throw upstreamError();
+  }
+  await api('PUT', '', { interactionEvent: registering ? 'Register' : 'SignIn' }, registering);
+  const verification = await api('POST', registering ? '/verification/new-password-identity' : '/verification/password', {
+    identifier: { type: 'username', value: username }, password,
+  }, registering);
+  const { verificationId } = await verification.json();
+  if (!verificationId || typeof verificationId !== 'string') throw upstreamError();
+  await api('POST', '/identification', { verificationId }, registering);
+  const submitted = await send(new URL(endpoint.href + '/submit'), 'POST');
+  if (submitted.status === 403 && !registering) {
+    const body = await submitted.json().catch(() => null);
+    if (body?.code === 'session.mfa.require_mfa_verification') {
+      const factors = Array.isArray(body?.data?.availableFactors) ? body.data.availableFactors : [];
+      return { mfaRequired: { factors, jar } };
+    }
+    throw new ExperienceError(422, '登录未完成，请检查用户名和密码。');
+  }
+  await checkResult(submitted, registering);
+  return { target: await finishInteraction({ issuer, authorization, callback, send, registering }, submitted) };
+}
+
+const mfaRoutes = new Map([
+  ['Totp', '/verification/totp/verify'],
+  ['BackupCode', '/verification/backup-code/verify'],
+]);
+
+export async function verifyMfaWithLogto({ issuer, authorization, callback, jar, factor, code }) {
+  const path = mfaRoutes.get(factor);
+  if (!path || typeof code !== 'string' || !code.trim()) {
+    throw new ExperienceError(422, '请选择两步验证方式并输入验证码。');
+  }
+  const { send, api } = createClient(issuer, jar);
+  await api('POST', path, { code: code.trim() }, false, true);
+  const submitted = await api('POST', '/submit', undefined, false, true);
+  return { target: await finishInteraction({ issuer, authorization, callback, send, registering: false }, submitted) };
 }

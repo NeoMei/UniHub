@@ -15,8 +15,8 @@ import { registerAdminIntegrationRoutes } from './integrations/admin.js';
 import { registerPaymentRoutes } from './payments/index.js';
 import { migrateDatabase } from './database.js';
 import { createSession, readSession, revokeSession } from './identity.js';
-import { authenticateWithLogto, ExperienceError } from './logto-experience.js';
-import { renderLoginForm, renderPortal, renderPortalMain } from './portal.js';
+import { authenticateWithLogto, ExperienceError, verifyMfaWithLogto } from './logto-experience.js';
+import { renderLoginForm, renderMfaForm, renderPortal, renderPortalMain } from './portal.js';
 
 const loginLifetime = 10 * 60 * 1000;
 const sessionLifetime = 8 * 60 * 60;
@@ -176,6 +176,24 @@ export async function buildApp({
     return reply.type('text/html; charset=utf-8').send(renderLoginForm(form));
   }
 
+  const pendingMfa = new Map();
+  app.addHook('onClose', async () => pendingMfa.clear());
+
+  function savePendingMfa(entry) {
+    const now = Date.now();
+    for (const [id, item] of pendingMfa) {
+      if (item.expiresAt <= now) pendingMfa.delete(id);
+    }
+    while (pendingMfa.size >= 5000) {
+      const oldest = pendingMfa.keys().next().value;
+      if (!oldest) break;
+      pendingMfa.delete(oldest);
+    }
+    const mfaId = oidc.randomState();
+    pendingMfa.set(mfaId, entry);
+    return mfaId;
+  }
+
   async function submitLogin(request, reply) {
     reply.header('referrer-policy', 'strict-origin');
     const form = request.session.get('form');
@@ -200,22 +218,76 @@ export async function buildApp({
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
       code_challenge_method: 'S256', state, nonce,
     });
-    let target;
+    let result;
     try {
-      target = await authenticateWithLogto({ issuer, authorization, callback, registering, username: username.trim(), password });
+      result = await authenticateWithLogto({ issuer, authorization, callback, registering, username: username.trim(), password });
     } catch (error) {
       return error instanceof ExperienceError ? renderError(error.status, error.message)
         : renderError(502, '暂时无法连接认证服务，请稍后重试。');
     }
+    if (result.mfaRequired) {
+      const factors = result.mfaRequired.factors.filter((factor) => factor === 'Totp' || factor === 'BackupCode');
+      if (!factors.length) {
+        return renderError(422, '当前账号已启用暂不支持网页验证的两步认证方式，请联系管理员或改用验证器动态码。');
+      }
+      const expiresAt = Date.now() + loginLifetime;
+      const mfaCsrf = oidc.randomState();
+      const mfaId = savePendingMfa({
+        jar: result.mfaRequired.jar, authorization, verifier, state, nonce,
+        handoff: form.handoff, returnTo: form.returnTo, factors, expiresAt,
+      });
+      request.session.regenerate();
+      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors }));
+    }
     request.session.regenerate();
     request.session.set('login', { verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo,
       expiresAt: Date.now() + loginLifetime });
-    return reply.redirect(target, 303);
+    return reply.redirect(result.target, 303);
   }
   for (const path of ['/login', '/register']) {
     app.get(path, openLogin);
     app.post(path, submitLogin);
   }
+
+  app.post('/login/mfa', async (request, reply) => {
+    reply.header('referrer-policy', 'strict-origin');
+    const sessionMfa = request.session.get('mfa');
+    const pending = sessionMfa?.mfaId ? pendingMfa.get(sessionMfa.mfaId) : null;
+    if (!sessionMfa || !pending || pending.expiresAt <= Date.now()) {
+      if (sessionMfa?.mfaId) pendingMfa.delete(sessionMfa.mfaId);
+      return reply.redirect('/login', 303);
+    }
+    if (request.body?.csrf !== sessionMfa.csrf ||
+        (request.headers.origin && request.headers.origin !== origin.origin)) {
+      return reply.code(403).send({ error: 'invalid_request' });
+    }
+    const { factor, code } = request.body;
+    if (!pending.factors.includes(factor)) {
+      return reply.code(403).send({ error: 'invalid_request' });
+    }
+    const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
+      .send(renderMfaForm({ csrf: sessionMfa.csrf, factors: pending.factors }, message));
+    if (typeof code !== 'string' || !code.trim()) {
+      return renderError(422, '请输入两步验证码。');
+    }
+    let result;
+    try {
+      result = await verifyMfaWithLogto({
+        issuer, authorization: pending.authorization, callback, jar: pending.jar, factor, code,
+      });
+    } catch (error) {
+      return error instanceof ExperienceError ? renderError(error.status, error.message)
+        : renderError(502, '暂时无法连接认证服务，请稍后重试。');
+    }
+    pendingMfa.delete(sessionMfa.mfaId);
+    request.session.regenerate();
+    request.session.set('login', {
+      verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
+      handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
+    });
+    return reply.redirect(result.target, 303);
+  });
 
   app.get('/auth/callback', async (request, reply) => {
     const attempt = request.session.get('login');

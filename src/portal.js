@@ -94,3 +94,28 @@ ${message ? '<p role="alert">' + escape(message) + '</p>' : ''}
 <button type="submit">${registering ? '注册' : '登录'}</button></form>
 <p>${registering ? '已有账号？' : '还没有账号？'} <a href="${escape(switchUrl)}">${registering ? '登录' : '注册'}</a></p></main></body></html>`;
 }
+
+const mfaFactorLabels = new Map([
+  ['Totp', '身份验证器动态码'],
+  ['BackupCode', '备用恢复码'],
+]);
+
+export function renderMfaForm({ csrf, factors }, message = '') {
+  const options = factors.map((factor) => `<option value="${escape(factor)}">${escape(mfaFactorLabels.get(factor) ?? factor)}</option>`).join('');
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>两步验证 · UniHub</title><link rel="stylesheet" href="/portal.css"></head>
+<body class="identity-page"><main class="portal identity-card">
+<a class="identity-brand" aria-label="UniHub 首页" href="/"><img alt="UniHub" width="116" src="/assets/unihub-logo-v1.png"></a>
+<h1>两步验证</h1>
+${message ? '<p role="alert">' + escape(message) + '</p>' : ''}
+<form method="post" action="/login/mfa">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+${factors.length > 1
+    ? `<label for="mfa-factor">验证方式</label><select id="mfa-factor" name="factor">${options}</select>`
+    : `<input type="hidden" name="factor" value="${escape(factors[0])}">`}
+<label for="mfa-code">${escape(factors.length === 1 ? (mfaFactorLabels.get(factors[0]) ?? '验证码') : '验证码')}</label>
+<input id="mfa-code" name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>
+<button type="submit">验证并登录</button></form>
+<p><a href="/login">返回重新登录</a></p></main></body></html>`;
+}

@@ -62,7 +62,8 @@ h1 { margin: 0 0 28px; font-size: clamp(36px, 8vw, 48px); letter-spacing: -0.05e
 .identity-brand img { display: block; height: auto; margin-bottom: 32px; }
 .identity-card h1 { font-size: 28px; letter-spacing: -.03em; }
 .identity-card form { display: grid; gap: 8px; }
-.identity-card input:not([type=hidden]) {
+.identity-card input:not([type=hidden]),
+.identity-card select {
   box-sizing: border-box; width: 100%; min-height: 44px; margin-bottom: 10px; padding: 10px 12px;
   border: 1px solid #9ab3ba; border-radius: 8px; background: white; color: inherit; font: inherit;
 }

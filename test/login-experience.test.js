@@ -131,7 +131,26 @@ async function createExperienceEnv(t, behavior = {}) {
         assert.equal(body.verificationId, 'vid-1');
         return send(204);
       }
+      if (url.pathname === '/api/experience/verification/totp/verify') {
+        if (body.code !== '654321') return send(400, { code: 'session.mfa.invalid_totp_code' });
+        state.behavior.mfaRequired = false;
+        return send(200, { verificationId: 'vid-totp' });
+      }
+      if (url.pathname === '/api/experience/verification/backup-code/verify') {
+        if (body.code !== 'BACKUP-1') return send(400, { code: 'session.verification_failed' });
+        state.behavior.mfaRequired = false;
+        return send(200, { verificationId: 'vid-backup' });
+      }
       if (url.pathname === '/api/experience/submit') {
+        if (state.behavior.submit403) {
+          return send(403, state.behavior.submit403);
+        }
+        if (state.behavior.mfaRequired) {
+          return send(403, {
+            code: 'session.mfa.require_mfa_verification',
+            data: { availableFactors: state.behavior.mfaFactors ?? ['Totp', 'BackupCode'] },
+          });
+        }
         const redirectTo = state.behavior.submitRedirectTo
           ? state.behavior.submitRedirectTo(url)
           : new URL('/oidc/auth/resume', url).href;
@@ -417,4 +436,100 @@ test('保留运营入口与接入应用在登录、错密码重试及注册切�
   });
   assert.equal(exchange.statusCode, 200);
   assert.ok(exchange.json().userId);
+});
+
+test('支持保留同一交互 CookieJar 完成 TOTP 与备用码两步验证并拦截异常提交', async (t) => {
+  const env = await createExperienceEnv(t);
+  env.setSubject('operator');
+
+  const noSessionMfa = await env.app.inject({
+    method: 'POST', url: '/login/mfa',
+    payload: { csrf: 'none', factor: 'Totp', code: '654321' },
+  });
+  assert.equal(noSessionMfa.statusCode, 303);
+  assert.equal(noSessionMfa.headers.location, '/login');
+
+  env.setBehavior({ submit403: { code: 'session.forbidden' } });
+  const nonMfaForm = await env.app.inject('/login');
+  const nonMfaSubmit = await env.app.inject({
+    method: 'POST', url: '/login', cookies: cookiePair(nonMfaForm),
+    payload: { csrf: extractCsrf(nonMfaForm.body), username: 'op', password: 'correct-password' },
+  });
+  assert.equal(nonMfaSubmit.statusCode, 422);
+
+  env.setBehavior({ mfaRequired: true, mfaFactors: ['WebAuthn'] });
+  const unsupportedForm = await env.app.inject('/login');
+  const unsupportedSubmit = await env.app.inject({
+    method: 'POST', url: '/login', cookies: cookiePair(unsupportedForm),
+    payload: { csrf: extractCsrf(unsupportedForm.body), username: 'op', password: 'correct-password' },
+  });
+  assert.equal(unsupportedSubmit.statusCode, 422);
+  assert.match(unsupportedSubmit.body, /暂不支持网页验证/);
+
+  env.setBehavior({ mfaRequired: true, mfaFactors: ['Totp', 'BackupCode'] });
+  const form = await env.app.inject('/login?portal=llmrouter');
+  const step1 = await env.app.inject({
+    method: 'POST', url: '/login', cookies: cookiePair(form),
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(form.body), username: 'op', password: 'correct-password' },
+  });
+  assert.equal(step1.statusCode, 200);
+  assert.match(step1.body, /action="\/login\/mfa"/);
+  const mfaCsrf = extractCsrf(step1.body);
+  const mfaCookies = cookiePair(step1);
+
+  assert.equal((await env.app.inject({
+    method: 'POST', url: '/login/mfa', cookies: mfaCookies,
+    payload: { csrf: 'wrong', factor: 'Totp', code: '654321' },
+  })).statusCode, 403);
+  assert.equal((await env.app.inject({
+    method: 'POST', url: '/login/mfa', cookies: mfaCookies,
+    headers: { origin: 'https://evil.example' },
+    payload: { csrf: mfaCsrf, factor: 'Totp', code: '654321' },
+  })).statusCode, 403);
+  assert.equal((await env.app.inject({
+    method: 'POST', url: '/login/mfa', cookies: mfaCookies,
+    payload: { csrf: mfaCsrf, factor: 'WebAuthn', code: '654321' },
+  })).statusCode, 403);
+
+  const badCode = await env.app.inject({
+    method: 'POST', url: '/login/mfa', cookies: mfaCookies,
+    payload: { csrf: mfaCsrf, factor: 'Totp', code: '000000' },
+  });
+  assert.equal(badCode.statusCode, 422);
+  assert.match(badCode.body, /两步验证码或备用码无效/);
+
+  const backupOk = await env.app.inject({
+    method: 'POST', url: '/login/mfa', cookies: mfaCookies,
+    headers: { origin: env.origin.origin },
+    payload: { csrf: mfaCsrf, factor: 'BackupCode', code: 'BACKUP-1' },
+  });
+  assert.equal(backupOk.statusCode, 303);
+  assert.match(backupOk.headers.location, /^\/auth\/callback\?/);
+  assert.ok(env.calls.includes('POST /api/experience/verification/backup-code/verify'));
+
+  const cb = await env.app.inject({ url: backupOk.headers.location, cookies: cookiePair(backupOk) });
+  assert.equal(cb.statusCode, 303);
+  assert.equal(cb.headers.location, '/llmrouter');
+
+  const replayMfa = await env.app.inject({
+    method: 'POST', url: '/login/mfa', cookies: mfaCookies,
+    payload: { csrf: mfaCsrf, factor: 'BackupCode', code: 'BACKUP-1' },
+  });
+  assert.equal(replayMfa.statusCode, 303);
+  assert.equal(replayMfa.headers.location, '/login');
+
+  env.setBehavior({ mfaRequired: true, mfaFactors: ['Totp'] });
+  const totpForm = await env.app.inject('/login');
+  const totpStep1 = await env.app.inject({
+    method: 'POST', url: '/login', cookies: cookiePair(totpForm),
+    payload: { csrf: extractCsrf(totpForm.body), username: 'op', password: 'correct-password' },
+  });
+  assert.equal(totpStep1.statusCode, 200);
+  const totpOk = await env.app.inject({
+    method: 'POST', url: '/login/mfa', cookies: cookiePair(totpStep1),
+    payload: { csrf: extractCsrf(totpStep1.body), factor: 'Totp', code: '654321' },
+  });
+  assert.equal(totpOk.statusCode, 303);
+  assert.ok(env.calls.includes('POST /api/experience/verification/totp/verify'));
 });
