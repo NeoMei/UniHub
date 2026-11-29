@@ -6,10 +6,11 @@ const SIGN_IN_EXP_TTL_MS = 30_000;
 const signInExpCache = new Map();
 
 export class ExperienceError extends Error {
-  constructor(status, message, code = '') {
+  constructor(status, message, code = '', field = '') {
     super(message);
     this.status = status;
     this.code = code;
+    this.field = field;
   }
 }
 
@@ -41,6 +42,8 @@ export function defaultSignInExperience() {
       minLength: 8,
       maxLength: 256,
       characterTypesMin: 1,
+      rejectSequences: true,
+      rejectPwned: true,
     },
     usernamePolicy: {
       minLength: 1,
@@ -99,6 +102,8 @@ export function normalizeSignInExperience(raw) {
       minLength: Number.isInteger(minLen) && minLen > 0 ? minLen : defaults.passwordPolicy.minLength,
       maxLength: Number.isInteger(maxLen) && maxLen > 0 ? maxLen : defaults.passwordPolicy.maxLength,
       characterTypesMin: Number.isInteger(charTypes) && charTypes > 0 ? charTypes : defaults.passwordPolicy.characterTypesMin,
+      rejectSequences: raw.passwordPolicy?.rejects?.repetitionAndSequence !== false,
+      rejectPwned: raw.passwordPolicy?.rejects?.pwned !== false,
     },
     usernamePolicy: {
       minLength: Number.isInteger(uMin) && uMin > 0 ? uMin : defaults.usernamePolicy.minLength,
@@ -172,6 +177,38 @@ export function normalizeIdentifier(type, rawValue, region = 'cn') {
   return { ok: true, value: trimmed };
 }
 
+function passwordIssueMessage(issue) {
+  const { min, max } = issue?.interpolation ?? {};
+  switch (issue?.code) {
+    case 'password_rejected.too_short':
+      return Number.isSafeInteger(min) && min > 0 ? `密码长度不足，至少需要 ${min} 位字符。` : '密码太短，请增加长度。';
+    case 'password_rejected.too_long':
+      return Number.isSafeInteger(max) && max > 0 ? `密码太长，最多可用 ${max} 位字符。` : '密码太长，请缩短后重试。';
+    case 'password_rejected.character_types':
+      return Number.isInteger(min) && min >= 1 && min <= 4
+        ? `密码复杂度不足，请在大写字母、小写字母、数字和符号中至少使用 ${min} 类。`
+        : '密码复杂度不足，请混合使用字母、数字或符号。';
+    case 'password_rejected.unsupported_characters':
+      return '含有不支持的字符，请使用半角英文字母、数字、空格或标点。';
+    case 'password_rejected.pwned':
+      return '这个密码出现在已知泄露密码库中，有泄露风险。请换一个未使用过的密码。';
+    case 'password_rejected.restricted.sequence':
+      return '连续字符过多。请避开连续的字母、数字或相邻键盘按键，例如 abc、123、qwerty。';
+    case 'password_rejected.restricted.repetition':
+      return '重复字符过多，请减少相同字符的连续使用。';
+    case 'password_rejected.restricted.user_info':
+    case 'password_rejected.user_info':
+      return '密码与账号信息过于相似，请避开姓名、邮箱前缀或手机号。';
+    case 'password_rejected.restricted.words':
+      return '密码包含受限词语，请换一组不同的字符。';
+    case 'password_rejected.same_password':
+    case 'user.same_password':
+      return '新密码不能与原密码相同，请更换其他密码。';
+    default:
+      return '';
+  }
+}
+
 function mapExperienceError(status, payload, { event = 'SignIn', identifierType = 'username', mfa = false } = {}) {
   const code = typeof payload?.code === 'string' ? payload.code : '';
   const data = payload?.data;
@@ -197,28 +234,11 @@ function mapExperienceError(status, payload, { event = 'SignIn', identifierType 
   if (code === 'user.invalid_username' || (code === 'guard.invalid_input' && identifierType === 'username' && event === 'Register')) {
     return new ExperienceError(422, '用户名格式不符合要求：仅支持英文字母、数字和下划线（不能使用邮箱或特殊符号）。', code);
   }
-  if (code === 'password_rejected.too_short') {
-    const min = Number(data?.min);
-    const lenText = Number.isInteger(min) && min > 0 ? `${min}` : '8';
-    return new ExperienceError(422, `密码长度不足，至少需要 ${lenText} 位字符。`, code);
-  }
-  if (code === 'password_rejected.too_long') {
-    return new ExperienceError(422, '密码长度超出限制，请缩短后重试。', code);
-  }
-  if (code === 'password_rejected.character_types') {
-    return new ExperienceError(422, '密码复杂度不足，请同时包含多种字符类型（如字母、数字或符号）。', code);
-  }
-  if (code === 'password_rejected.pwned') {
-    return new ExperienceError(422, '该密码过于常见或存在泄露风险，请更换更安全的密码。', code);
-  }
-  if (code.startsWith('password_rejected.restricted') || code === 'password_rejected.user_info') {
-    return new ExperienceError(422, '密码不能包含用户名、邮箱或常见弱口令，请更换密码。', code);
-  }
-  if (code === 'password_rejected.same_password' || code === 'user.same_password') {
-    return new ExperienceError(422, '新密码不能与原密码相同，请更换其他密码。', code);
-  }
-  if (code.startsWith('password_rejected')) {
-    return new ExperienceError(422, '密码不符合安全策略，请至少输入 8 位并组合字母与数字。', code);
+  if (code === 'password.rejected' || code.startsWith('password_rejected.') || code === 'user.same_password') {
+    const issues = code === 'password.rejected' && Array.isArray(data) ? data : [{ code, interpolation: data }];
+    const messages = new Set(issues.map(passwordIssueMessage).filter(Boolean));
+    if (!messages.size) messages.add('密码未通过安全检查，请尝试使用密码管理器生成的新密码。');
+    return new ExperienceError(422, [...messages].join('\n'), code, 'password');
   }
   if (code === 'verification_code.expired' || code === 'verification_code.not_found') {
     return new ExperienceError(422, '验证码已过期或不存在，请重新获取。', code);

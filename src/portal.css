@@ -120,6 +120,9 @@ h1 { margin: 0 0 24px; font-size: clamp(32px, 7vw, 44px); letter-spacing: -0.04e
   box-sizing: border-box; width: 100%; min-height: 44px; margin-bottom: 2px; padding: 10px 12px;
   border: 1px solid #9ab3ba; border-radius: 10px; background: white; color: inherit; font: inherit;
 }
+.identity-card #password-error { margin: 0; }
+.identity-card #password-error ul { margin: 4px 0 0; padding-inline-start: 20px; }
+.identity-card input[aria-invalid="true"] { border-color: #ad3431; }
 .field-hint {
   margin: 0 0 8px;
   color: #556e78;

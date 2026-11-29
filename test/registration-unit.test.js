@@ -286,6 +286,14 @@ test('忘记密码流程通过验证码重置密码并正确映射各类 Logto �
     [{ status: 422, body: { code: 'user.invalid_username' } }, /仅支持英文字母、数字和下划线/],
     [{ status: 422, body: { code: 'user.email_already_in_use' } }, /该邮箱已注册/],
     [{ status: 422, body: { code: 'user.phone_already_in_use' } }, /该手机号已注册/],
+    [{ status: 422, body: { code: 'password.rejected', data: [
+      { code: 'password_rejected.restricted.sequence' }, { code: 'password_rejected.pwned' },
+    ] } }, /连续字符[\s\S]*泄露密码库/],
+    [{ status: 422, body: { code: 'password.rejected', data: [
+      { code: 'password_rejected.too_long', interpolation: { max: 32 } },
+      { code: 'password_rejected.character_types', interpolation: { min: 3 } },
+    ] } }, /最多可用 32 位[\s\S]*至少使用 3 类/],
+    [{ status: 422, body: { code: 'password.rejected', data: [null, { code: 'unexpected' }] } }, /密码未通过安全检查/],
     [{ status: 422, body: { code: 'password_rejected.too_short', data: { min: 10 } } }, /至少需要 10 位/],
     [{ status: 422, body: { code: 'password_rejected.character_types' } }, /密码复杂度不足/],
     [{ status: 422, body: { code: 'password_rejected.pwned' } }, /泄露风险/],
@@ -542,6 +550,9 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
         return send(204);
       }
       if (url.pathname === '/api/experience/profile') {
+        if (body.value === '12345678') return send(422, { code: 'password.rejected', data: [
+          { code: 'password_rejected.restricted.sequence' }, { code: 'password_rejected.pwned' },
+        ] });
         passwordStaged = body.type === 'password' && Boolean(body.value);
         return send(204);
       }
@@ -647,13 +658,33 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   assert.equal(badCode.statusCode, 422);
   assert.match(badCode.body, /验证码不正确/);
 
+  const rejected = await app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendRes),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendRes), code: '123456', password: '12345678', confirmPassword: '12345678' },
+  });
+  assert.equal(rejected.statusCode, 422);
+  assert.match(rejected.body, /id="password-error" role="alert"[\s\S]*<li>连续字符[\s\S]*<li>这个密码出现在已知泄露密码库/);
+  assert.match(rejected.body, /aria-describedby="password-hint password-error" aria-invalid="true" autofocus/);
+  assert.match(rejected.body, /无需重新获取验证码/);
+  assert.doesNotMatch(rejected.body, /name="code"|12345678/);
+
   const goodEmailReg = await app.inject({
     method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendRes),
     headers: { origin: origin.origin },
-    payload: { csrf: csrfOf(sendRes), code: '123456', password: 'Password123!', confirmPassword: 'Password123!' },
+    payload: { csrf: csrfOf(rejected), password: 'Password123!', confirmPassword: 'Password123!' },
   });
   assert.equal(goodEmailReg.statusCode, 303);
   assert.match(goodEmailReg.headers.location, /^\/auth\/callback\?/);
+
+  // An old form after completion no longer has a pending verification entry.
+  const stale = await app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendRes),
+    headers: { origin: origin.origin }, payload: { csrf: csrfOf(sendRes) },
+  });
+  assert.equal(stale.statusCode, 410);
+  assert.match(stale.body, /验证已过期/);
+  assert.match(stale.body, /href="\/register">重新开始注册/);
 
   // 3. Forgot password flow preserves context & redirects to /login?reset=1
   const forgot = await app.inject('/forgot-password?portal=llmrouter');

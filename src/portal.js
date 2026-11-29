@@ -141,13 +141,27 @@ export function renderPortal(context, failed) {
 function passwordHintText(policy) {
   const minLen = policy?.minLength ?? 8;
   const charTypes = policy?.characterTypesMin ?? 1;
-  if (charTypes > 1) {
-    return `至少 ${minLen} 位字符，且包含至少 ${charTypes} 种字符类型（大小写字母、数字、符号）。`;
-  }
-  return `至少 ${minLen} 位字符，建议包含字母与数字。`;
+  const lengthHint = `至少 ${minLen} 位字符。`;
+  const typeHint = charTypes > 1 ? `大写字母、小写字母、数字和符号中至少使用 ${charTypes} 类。` : '';
+  const sequenceHint = policy?.rejectSequences !== false ? '避开连续或重复的字符组合。' : '';
+  const pwnedHint = policy?.rejectPwned !== false ? '已泄露的密码无法使用。' : '';
+  return lengthHint + typeHint + sequenceHint + pwnedHint;
 }
 
-export function renderLoginForm(form, message = '', { notice = '', identifierValue = '' } = {}) {
+function newPasswordFields(label, confirmLabel, policy, error) {
+  const minLength = policy?.minLength ?? 8;
+  const feedback = error ? `<div id="password-error" role="alert">
+<strong>请修改密码</strong>
+<ul>${error.split('\n').map((reason) => `<li>${escape(reason)}</li>`).join('')}</ul></div>` : '';
+  return `<label for="password">${label}</label>
+${feedback}
+<input id="password" name="password" type="password" minlength="${minLength}" autocomplete="new-password" required aria-describedby="password-hint${error ? ' password-error' : ''}"${error ? ' aria-invalid="true" autofocus' : ''}>
+<p id="password-hint" class="field-hint">${escape(passwordHintText(policy))}</p>
+<label for="confirm-password">${confirmLabel}</label>
+<input id="confirm-password" name="confirmPassword" type="password" minlength="${minLength}" autocomplete="new-password" required>`;
+}
+
+export function renderLoginForm(form, message = '', { notice = '', identifierValue = '', field = '' } = {}) {
   const {
     registering,
     csrf,
@@ -200,7 +214,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
   const forgotEnabled = Boolean(capabilities.forgotPassword?.email || capabilities.forgotPassword?.phone);
   const forgotUrl = !registering && forgotEnabled ? buildPageUrl('/forgot-password', form) : '';
 
-  const alertsHtml = `${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}`;
+  const alertsHtml = `${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message && field !== 'password' ? `<p role="alert">${escape(message)}</p>` : ''}`;
   const inputName = identifierType === 'username' ? 'username' : 'identifier';
   const inputPlaceholder = identifierType === 'phone' ? phonePlaceholder : meta.placeholder;
 
@@ -216,18 +230,14 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 <small>继续即表示同意 UniHub 使用你的基本资料和邮箱识别账号。</small>
 <button type="submit">获取验证码</button></form>`;
   } else {
-    const minLen = capabilities.passwordPolicy?.minLength ?? 8;
     formHtml = `<form method="post" action="${currentPath}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <input type="hidden" name="identifierType" value="${escape(identifierType)}">
 <label for="${escape(inputName)}">${escape(meta.label)}</label>
 <input id="${escape(inputName)}" name="${escape(inputName)}" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
 ${registering ? `<p class="field-hint">${escape(meta.hint)}</p>` : ''}
-<label for="password">密码</label>
-<input id="password" name="password" type="password"${registering ? ` minlength="${minLen}"` : ''} autocomplete="${registering ? 'new-password' : 'current-password'}" required>
-${registering ? `<p class="field-hint">${escape(passwordHintText(capabilities.passwordPolicy))}</p>
-<label for="confirm-password">确认密码</label>
-<input id="confirm-password" name="confirmPassword" type="password" minlength="${minLen}" autocomplete="new-password" required>` : ''}
+${registering ? newPasswordFields('设置密码', '确认密码', capabilities.passwordPolicy, field === 'password' ? message : '') : `<label for="password">密码</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>`}
 <small>继续即表示同意 UniHub 使用你的基本资料和邮箱识别账号。</small>
 <button type="submit">${registering ? '注册' : '登录'}</button></form>`;
   }
@@ -303,12 +313,28 @@ export function renderForgotPasswordForm(form, message = '', { notice = '', iden
   });
 }
 
+export function renderExpiredVerification(intent, returnPath) {
+  const restarts = new Map([
+    ['register', ['/register', '重新开始注册']],
+    ['forgot_password', ['/forgot-password', '重新找回密码']],
+    ['login', ['/login', '重新登录']],
+  ]);
+  const links = restarts.has(intent) ? [restarts.get(intent)] : [...restarts.values()];
+  return renderIdentityShell({
+    title: '验证已过期 · UniHub',
+    heading: '验证已过期',
+    bodyHtml: `<p role="alert">当前页面的验证会话已失效，请重新获取验证码后继续。</p>
+<div class="identity-links">${links.map(([path, label]) => `<a href="${escape(returnPath ?? path)}">${label}</a>`).join('')}</div>`,
+  });
+}
+
 export function renderCodeVerifyForm({
   csrf,
   intent,
   identifierType,
   identifierValue,
   verified = false,
+  field = '',
   requirePassword = false,
   passwordPolicy,
   returnPath = '/login',
@@ -318,22 +344,17 @@ export function renderCodeVerifyForm({
   const heading = isForgot ? '验证并重置密码' : isRegister ? '验证并完成注册' : '输入验证码登录';
   const title = `${heading} · UniHub`;
   const targetLabel = identifierType === 'phone' ? '手机号' : '邮箱';
-  const minLen = passwordPolicy?.minLength ?? 8;
   const submitLabel = isForgot ? '重置密码' : isRegister ? '完成注册' : '验证并登录';
 
   const passwordFields = requirePassword
-    ? `<label for="password">${isForgot ? '新密码' : '设置密码'}</label>
-<input id="password" name="password" type="password" minlength="${minLen}" autocomplete="new-password" required>
-<p class="field-hint">${escape(passwordHintText(passwordPolicy))}</p>
-<label for="confirm-password">${isForgot ? '确认新密码' : '确认密码'}</label>
-<input id="confirm-password" name="confirmPassword" type="password" minlength="${minLen}" autocomplete="new-password" required>`
+    ? newPasswordFields(isForgot ? '新密码' : '设置密码', isForgot ? '确认新密码' : '确认密码', passwordPolicy, field === 'password' ? message : '')
     : '';
 
   return renderIdentityShell({
     title,
     heading,
-    bodyHtml: `<p class="verify-target">${verified ? '已验证' : '验证码已发送至'}${escape(targetLabel)}：<strong>${escape(identifierValue)}</strong></p>
-${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}
+    bodyHtml: `<p class="verify-target">${verified ? '已验证' : '验证码已发送至'}${escape(targetLabel)}：<strong>${escape(identifierValue)}</strong>${verified && field === 'password' ? '。可以直接修改密码，无需重新获取验证码。' : ''}</p>
+${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message && field !== 'password' ? `<p role="alert">${escape(message)}</p>` : ''}
 <form method="post" action="/auth/code/verify">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 ${verified ? '' : `<label for="verify-code">验证码</label>

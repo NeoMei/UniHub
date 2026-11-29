@@ -36,6 +36,7 @@ import {
 import {
   renderCodeVerifyForm,
   renderForgotPasswordForm,
+  renderExpiredVerification,
   renderLoginForm,
   renderMfaForm,
   renderPortal,
@@ -361,8 +362,8 @@ export async function buildApp({
     const rawIdentifier = request.body?.identifier ?? request.body?.username;
     const password = request.body?.password;
     const viewModel = { ...form, capabilities, identifierType: requestedType, authMode: 'password', region };
-    const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
-      .send(renderLoginForm(viewModel, message, { identifierValue: typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '' }));
+    const renderError = (status, message, field = '') => reply.code(status).type('text/html; charset=utf-8')
+      .send(renderLoginForm(viewModel, message, { field, identifierValue: typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '' }));
 
     if (registering && !capabilities.registrationEnabled) {
       return renderError(403, '当前站点暂未开放自助注册。');
@@ -394,7 +395,7 @@ export async function buildApp({
       return renderError(422, '请输入密码。');
     }
     if (registering && Object.hasOwn(request.body, 'confirmPassword') && request.body.confirmPassword !== password) {
-      return renderError(422, '两次输入的密码不一致，请重新输入。');
+      return renderError(422, '两次输入的密码不一致，请重新输入。', 'password');
     }
 
     const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
@@ -410,7 +411,7 @@ export async function buildApp({
         password,
       });
     } catch (error) {
-      return error instanceof ExperienceError ? renderError(error.status, error.message)
+      return error instanceof ExperienceError ? renderError(error.status, error.message, registering ? error.field : '')
         : renderError(502, '暂时无法连接认证服务，请稍后重试。');
     }
     if (result.mfaRequired) {
@@ -530,7 +531,7 @@ export async function buildApp({
       sentAt: Date.now(),
     });
     request.session.regenerate();
-    request.session.set('verify', { verifyId, csrf: verifyCsrf, expiresAt });
+    request.session.set('verify', { verifyId, csrf: verifyCsrf, expiresAt, intent });
     return reply.type('text/html; charset=utf-8').send(renderCodeVerifyForm({
       csrf: verifyCsrf,
       intent,
@@ -548,7 +549,8 @@ export async function buildApp({
     const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
     if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
       if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
-      return reply.redirect('/login', 303);
+      return reply.code(410).type('text/html; charset=utf-8')
+        .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent, pending?.returnPath));
     }
     if (request.body?.csrf !== sessionVerify.csrf ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
@@ -596,15 +598,17 @@ export async function buildApp({
     const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
     if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
       if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
-      return reply.redirect('/login', 303);
+      return reply.code(410).type('text/html; charset=utf-8')
+        .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent, pending?.returnPath));
     }
     if (request.body?.csrf !== sessionVerify.csrf ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
       return reply.code(403).send({ error: 'invalid_request' });
     }
-    const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
+    const renderError = (status, message, field = '') => reply.code(status).type('text/html; charset=utf-8')
       .send(renderCodeVerifyForm({
         csrf: sessionVerify.csrf,
+        field: pending.requirePassword ? field : '',
         verified: Boolean(pending.progress.verifiedId),
         intent: pending.intent,
         identifierType: pending.identifierType,
@@ -625,7 +629,7 @@ export async function buildApp({
         return renderError(422, pending.intent === 'forgot_password' ? '请输入新密码。' : '请设置登录密码。');
       }
       if (request.body.confirmPassword !== password) {
-        return renderError(422, '两次输入的密码不一致，请重新输入。');
+        return renderError(422, '两次输入的密码不一致，请重新输入。', 'password');
       }
     }
 
@@ -646,7 +650,7 @@ export async function buildApp({
         password: pending.requirePassword ? password : undefined,
       });
     } catch (error) {
-      return error instanceof ExperienceError ? renderError(error.status, error.message)
+      return error instanceof ExperienceError ? renderError(error.status, error.message, error.field)
         : renderError(502, '暂时无法连接认证服务，请稍后重试。');
     } finally {
       pending.busy = false;
