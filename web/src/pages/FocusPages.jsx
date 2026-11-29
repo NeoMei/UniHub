@@ -47,7 +47,10 @@ export function InviteClaimPage({ token, session, onNavigate, onRefreshSession }
         {!session?.user ? (
           <div className="space-y-4">
             <p className="text-sm text-[#142B35]/75">请先登录您的 UniHub 个人身份后完成企业邀请认领。</p>
-            <a href="/login" className="inline-block rounded-xl bg-[#087F8C] px-5 py-2.5 text-sm font-semibold text-white">登录 UniHub</a>
+            <div className="flex flex-wrap gap-3">
+              <a href="/login" className="inline-block rounded-xl bg-[#087F8C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#066973]">登录 UniHub</a>
+              <a href="/register" className="inline-block rounded-xl border border-[#087F8C] bg-white px-5 py-2.5 text-sm font-semibold text-[#087F8C] hover:bg-[#F3F8FA]">注册新账号</a>
+            </div>
           </div>
         ) : (
           <div className="space-y-4">

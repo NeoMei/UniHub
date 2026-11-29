@@ -23,8 +23,24 @@ import { registerAdminIntegrationRoutes } from './integrations/admin.js';
 import { registerPaymentRoutes } from './payments/index.js';
 import { migrateDatabase } from './database.js';
 import { createSession, readSession, revokeSession } from './identity.js';
-import { authenticateWithLogto, ExperienceError, verifyMfaWithLogto } from './logto-experience.js';
-import { renderLoginForm, renderMfaForm, renderPortal, renderPortalMain } from './portal.js';
+import {
+  authenticateWithLogto,
+  completeVerificationCodeFlow,
+  ExperienceError,
+  fetchSignInExperience,
+  normalizeIdentifier,
+  resendVerificationCode,
+  startVerificationCodeFlow,
+  verifyMfaWithLogto,
+} from './logto-experience.js';
+import {
+  renderCodeVerifyForm,
+  renderForgotPasswordForm,
+  renderLoginForm,
+  renderMfaForm,
+  renderPortal,
+  renderPortalMain,
+} from './portal.js';
 
 const loginLifetime = 10 * 60 * 1000;
 const sessionLifetime = 8 * 60 * 60;
@@ -48,7 +64,7 @@ function renderSsrFallbackShell(context, failed) {
 export async function buildApp({
   origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(),
   paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
-  routerAdminConfig = {},
+  routerAdminConfig = {}, codeResendCooldownMs = 60_000,
 }) {
   await migrateDatabase(pool, region, currency);
   const execution = [oidc.enableNonRepudiationChecks];
@@ -172,19 +188,105 @@ export async function buildApp({
   app.get('/portal.css', async (_request, reply) => reply.type('text/css; charset=utf-8').send(stylesheet));
   app.get('/health', async () => ({ status: 'ok', region, currency }));
 
-  async function openLogin(request, reply) {
-    reply.header('referrer-policy', 'strict-origin');
+  async function resolveAuthContext(request, reply) {
     const appParameters = ['app_id', 'redirect_uri', 'state'].some((key) => Object.hasOwn(request.query, key));
     const hasHandoffReturn = Object.hasOwn(request.query, 'return_to');
     if (hasHandoffReturn && (appParameters || Object.hasOwn(request.query, 'portal'))) {
-      return reply.code(400).send({ error: 'invalid_request' });
+      reply.code(400).send({ error: 'invalid_request' });
+      return null;
     }
     const returnTo = hasHandoffReturn
       ? await readAppHandoffReturnTo(pool, request.query.return_to)
       : portalDestination(request.query.portal);
-    if (hasHandoffReturn && !returnTo) return reply.code(400).send({ error: 'invalid_app_handoff' });
+    if (hasHandoffReturn && !returnTo) {
+      reply.code(400).send({ error: 'invalid_app_handoff' });
+      return null;
+    }
     const handoff = appParameters ? await readAppLogin(pool, request.query) : null;
-    if (appParameters && !handoff) return reply.code(400).send({ error: 'invalid_app_login' });
+    if (appParameters && !handoff) {
+      reply.code(400).send({ error: 'invalid_app_login' });
+      return null;
+    }
+    return { handoff, returnTo };
+  }
+
+  function buildContextUrl(basePath, { handoff, returnTo = '/' }, extra = {}) {
+    const params = handoff
+      ? new URLSearchParams({ app_id: handoff.appId, redirect_uri: handoff.redirectUri, state: handoff.state })
+      : returnTo.startsWith('/handoff?')
+        ? new URLSearchParams({ return_to: returnTo })
+        : new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
+    for (const [key, value] of Object.entries(extra)) {
+      if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+    }
+    return basePath + (params.size ? `?${params}` : '');
+  }
+
+  function pickAuthSelection({ registering, capabilities, query }) {
+    const requestedMethod = typeof query?.method === 'string' ? query.method : '';
+    const requestedMode = typeof query?.mode === 'string' ? query.mode : '';
+    if (registering) {
+      const ids = capabilities.signUp.identifiers;
+      const identifierType = ids.includes(requestedMethod) ? requestedMethod : ids[0];
+      const authMode = (identifierType === 'email' || identifierType === 'phone') && capabilities.signUp.verify
+        ? 'code'
+        : 'password';
+      return { identifierType, authMode };
+    }
+    const methods = capabilities.signIn.methods;
+    const chosen = methods.find((m) => m.identifier === requestedMethod) ?? methods[0];
+    let authMode = chosen.password ? 'password' : 'code';
+    if (requestedMode === 'code' && chosen.verificationCode) authMode = 'code';
+    if (requestedMode === 'password' && chosen.password) authMode = 'password';
+    return { identifierType: chosen.identifier, authMode };
+  }
+
+  async function buildOidcAttempt(capabilities) {
+    const verifier = oidc.randomPKCECodeVerifier();
+    const state = oidc.randomState();
+    const nonce = oidc.randomNonce();
+    const phoneEnabled = capabilities.signUp.identifiers.includes('phone')
+      || capabilities.signIn.methods.some((m) => m.identifier === 'phone')
+      || capabilities.forgotPassword.phone;
+    const authorization = oidc.buildAuthorizationUrl(client, {
+      redirect_uri: callback.href,
+      scope: phoneEnabled ? 'openid profile email phone' : 'openid profile email',
+      response_mode: 'query',
+      code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
+      code_challenge_method: 'S256',
+      state,
+      nonce,
+    });
+    return { verifier, state, nonce, authorization };
+  }
+
+  function saveBoundedEntry(map, entry) {
+    const now = Date.now();
+    for (const [id, item] of map) {
+      if (item.expiresAt <= now) map.delete(id);
+    }
+    while (map.size >= 5000) {
+      const oldest = map.keys().next().value;
+      if (!oldest) break;
+      map.delete(oldest);
+    }
+    const id = oidc.randomState();
+    map.set(id, entry);
+    return id;
+  }
+
+  const pendingMfa = new Map();
+  const pendingVerification = new Map();
+  app.addHook('onClose', async () => {
+    pendingMfa.clear();
+    pendingVerification.clear();
+  });
+
+  async function openLogin(request, reply) {
+    reply.header('referrer-policy', 'strict-origin');
+    const context = await resolveAuthContext(request, reply);
+    if (!context) return;
+    const { handoff, returnTo } = context;
 
     const session = await readSession(pool, request.session.get('sessionId'));
     if (session) {
@@ -193,30 +295,53 @@ export async function buildApp({
       return target ? reply.redirect(target, 303) : reply.code(400).send({ error: 'invalid_app_login' });
     }
 
-    const form = { registering: request.routeOptions.url === '/register', csrf: oidc.randomState(),
-      handoff, returnTo, expiresAt: Date.now() + loginLifetime };
+    const registering = request.routeOptions.url === '/register';
+    const capabilities = await fetchSignInExperience(issuer);
+    const { identifierType, authMode } = pickAuthSelection({ registering, capabilities, query: request.query });
+    const form = {
+      registering,
+      intent: registering ? 'register' : 'login',
+      csrf: oidc.randomState(),
+      handoff,
+      returnTo,
+      identifierType,
+      authMode,
+      expiresAt: Date.now() + loginLifetime,
+    };
     request.session.regenerate();
     request.session.set('form', form);
-    return reply.type('text/html; charset=utf-8').send(renderLoginForm(form));
+    const notice = !registering && request.query?.reset === '1' ? '密码已重置，请使用新密码登录。' : '';
+    return reply.type('text/html; charset=utf-8')
+      .send(renderLoginForm({ ...form, capabilities, region }, '', { notice }));
   }
 
-  const pendingMfa = new Map();
-  app.addHook('onClose', async () => pendingMfa.clear());
+  app.get('/forgot-password', async (request, reply) => {
+    reply.header('referrer-policy', 'strict-origin');
+    const context = await resolveAuthContext(request, reply);
+    if (!context) return;
+    const { handoff, returnTo } = context;
 
-  function savePendingMfa(entry) {
-    const now = Date.now();
-    for (const [id, item] of pendingMfa) {
-      if (item.expiresAt <= now) pendingMfa.delete(id);
-    }
-    while (pendingMfa.size >= 5000) {
-      const oldest = pendingMfa.keys().next().value;
-      if (!oldest) break;
-      pendingMfa.delete(oldest);
-    }
-    const mfaId = oidc.randomState();
-    pendingMfa.set(mfaId, entry);
-    return mfaId;
-  }
+    const capabilities = await fetchSignInExperience(issuer);
+    const enabled = [];
+    if (capabilities.forgotPassword.email) enabled.push('email');
+    if (capabilities.forgotPassword.phone) enabled.push('phone');
+    const requestedMethod = typeof request.query?.method === 'string' ? request.query.method : '';
+    const identifierType = enabled.includes(requestedMethod) ? requestedMethod : (enabled[0] ?? 'email');
+
+    const form = {
+      registering: false,
+      intent: 'forgot_password',
+      csrf: oidc.randomState(),
+      handoff,
+      returnTo,
+      identifierType,
+      expiresAt: Date.now() + loginLifetime,
+    };
+    request.session.regenerate();
+    request.session.set('form', form);
+    return reply.type('text/html; charset=utf-8')
+      .send(renderForgotPasswordForm({ ...form, capabilities, region }));
+  });
 
   async function submitLogin(request, reply) {
     reply.header('referrer-policy', 'strict-origin');
@@ -229,22 +354,61 @@ export async function buildApp({
         (request.headers.origin && request.headers.origin !== origin.origin)) {
       return reply.code(403).send({ error: 'invalid_request' });
     }
-    const { username, password } = request.body;
-    const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8').send(renderLoginForm(form, message));
-    if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
-      return renderError(422, '请输入用户名和密码。');
+    const capabilities = await fetchSignInExperience(issuer);
+    const requestedType = typeof request.body?.identifierType === 'string'
+      ? request.body.identifierType
+      : (form.identifierType ?? 'username');
+    const rawIdentifier = request.body?.identifier ?? request.body?.username;
+    const password = request.body?.password;
+    const viewModel = { ...form, capabilities, identifierType: requestedType, authMode: 'password', region };
+    const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
+      .send(renderLoginForm(viewModel, message, { identifierValue: typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '' }));
+
+    if (registering && !capabilities.registrationEnabled) {
+      return renderError(403, '当前站点暂未开放自助注册。');
     }
-    const verifier = oidc.randomPKCECodeVerifier();
-    const state = oidc.randomState();
-    const nonce = oidc.randomNonce();
-    const authorization = oidc.buildAuthorizationUrl(client, {
-      redirect_uri: callback.href, scope: 'openid profile email', response_mode: 'query',
-      code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
-      code_challenge_method: 'S256', state, nonce,
-    });
+    if (registering) {
+      if (!capabilities.signUp.identifiers.includes(requestedType)) {
+        return renderError(422, '当前未开启该注册方式，请切换其他方式。');
+      }
+      if ((requestedType === 'email' || requestedType === 'phone') && capabilities.signUp.verify) {
+        return renderError(422, '邮箱或手机号注册需先完成验证码校验。');
+      }
+    } else {
+      const signInMethod = capabilities.signIn.methods.find((m) => m.identifier === requestedType && m.password);
+      if (!signInMethod) {
+        return renderError(422, '当前未开启该方式的密码登录，请切换其他登录方式。');
+      }
+    }
+
+    if (requestedType === 'username') {
+      if (typeof rawIdentifier !== 'string' || !rawIdentifier.trim() || typeof password !== 'string' || !password) {
+        return renderError(422, '请输入用户名和密码。');
+      }
+    }
+    const normalized = normalizeIdentifier(requestedType, rawIdentifier, region);
+    if (!normalized.ok) {
+      return renderError(422, normalized.message);
+    }
+    if (typeof password !== 'string' || !password) {
+      return renderError(422, '请输入密码。');
+    }
+    if (registering && Object.hasOwn(request.body, 'confirmPassword') && request.body.confirmPassword !== password) {
+      return renderError(422, '两次输入的密码不一致，请重新输入。');
+    }
+
+    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
     let result;
     try {
-      result = await authenticateWithLogto({ issuer, authorization, callback, registering, username: username.trim(), password });
+      result = await authenticateWithLogto({
+        issuer,
+        authorization,
+        callback,
+        registering,
+        identifierType: requestedType,
+        identifier: normalized.value,
+        password,
+      });
     } catch (error) {
       return error instanceof ExperienceError ? renderError(error.status, error.message)
         : renderError(502, '暂时无法连接认证服务，请稍后重试。');
@@ -256,7 +420,7 @@ export async function buildApp({
       }
       const expiresAt = Date.now() + loginLifetime;
       const mfaCsrf = oidc.randomState();
-      const mfaId = savePendingMfa({
+      const mfaId = saveBoundedEntry(pendingMfa, {
         jar: result.mfaRequired.jar, authorization, verifier, state, nonce,
         handoff: form.handoff, returnTo: form.returnTo, factors, expiresAt,
       });
@@ -265,14 +429,245 @@ export async function buildApp({
       return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors }));
     }
     request.session.regenerate();
-    request.session.set('login', { verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo,
-      expiresAt: Date.now() + loginLifetime });
+    request.session.set('login', {
+      verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo,
+      expiresAt: Date.now() + loginLifetime,
+    });
     return reply.redirect(result.target, 303);
   }
   for (const path of ['/login', '/register']) {
     app.get(path, openLogin);
     app.post(path, submitLogin);
   }
+
+  const intentToEvent = new Map([
+    ['register', 'Register'],
+    ['login', 'SignIn'],
+    ['forgot_password', 'ForgotPassword'],
+  ]);
+
+  app.post('/auth/code/send', async (request, reply) => {
+    reply.header('referrer-policy', 'strict-origin');
+    const form = request.session.get('form');
+    const intent = typeof request.body?.intent === 'string' ? request.body.intent : '';
+    const fallbackPath = intent === 'register' ? '/register' : intent === 'forgot_password' ? '/forgot-password' : '/login';
+    if (!form || form.expiresAt <= Date.now()) {
+      return reply.redirect(fallbackPath, 303);
+    }
+    if (request.body?.csrf !== form.csrf || form.intent !== intent || !intentToEvent.has(intent) ||
+        (request.headers.origin && request.headers.origin !== origin.origin)) {
+      return reply.code(403).send({ error: 'invalid_request' });
+    }
+
+    const capabilities = await fetchSignInExperience(issuer);
+    const identifierType = typeof request.body?.identifierType === 'string' ? request.body.identifierType : form.identifierType;
+    const rawIdentifier = typeof request.body?.identifier === 'string' ? request.body.identifier.trim() : '';
+    const renderSourceError = (status, message) => {
+      const view = { ...form, capabilities, identifierType, authMode: 'code', region };
+      const html = intent === 'forgot_password'
+        ? renderForgotPasswordForm(view, message, { identifierValue: rawIdentifier })
+        : renderLoginForm(view, message, { identifierValue: rawIdentifier });
+      return reply.code(status).type('text/html; charset=utf-8').send(html);
+    };
+
+    const allowed = intent === 'register'
+      ? capabilities.registrationEnabled && capabilities.signUp.identifiers.includes(identifierType) && capabilities.signUp.verify
+      : intent === 'login'
+        ? capabilities.signIn.methods.some((m) => m.identifier === identifierType && m.verificationCode)
+        : Boolean(capabilities.forgotPassword?.[identifierType]);
+    if (!allowed || !['email', 'phone'].includes(identifierType)) {
+      return renderSourceError(422, '当前认证服务未开启该验证码方式。');
+    }
+
+    const normalized = normalizeIdentifier(identifierType, rawIdentifier, region);
+    if (!normalized.ok) {
+      return renderSourceError(422, normalized.message);
+    }
+
+    const interactionEvent = intentToEvent.get(intent);
+    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
+    let flow;
+    try {
+      flow = await startVerificationCodeFlow({
+        issuer,
+        authorization,
+        interactionEvent,
+        identifierType,
+        identifierValue: normalized.value,
+      });
+    } catch (error) {
+      return error instanceof ExperienceError ? renderSourceError(error.status, error.message)
+        : renderSourceError(502, '暂时无法连接认证服务，请稍后重试。');
+    }
+
+    const expiresAt = Date.now() + loginLifetime;
+    const verifyCsrf = oidc.randomState();
+    const requirePassword = intent === 'forgot_password' || (intent === 'register' && capabilities.signUp.password);
+    const returnPath = buildContextUrl(
+      intent === 'register' ? '/register' : intent === 'forgot_password' ? '/forgot-password' : '/login',
+      form,
+      { method: identifierType, ...(intent === 'login' ? { mode: 'code' } : {}) },
+    );
+    const verifyId = saveBoundedEntry(pendingVerification, {
+      jar: flow.jar,
+      authorization,
+      verifier,
+      state,
+      nonce,
+      verificationId: flow.verificationId,
+      interactionEvent,
+      intent,
+      identifierType,
+      identifierValue: normalized.value,
+      displayIdentifier: rawIdentifier,
+      requirePassword,
+      passwordPolicy: capabilities.passwordPolicy,
+      handoff: form.handoff,
+      returnTo: form.returnTo,
+      returnPath,
+      expiresAt,
+      sentAt: Date.now(),
+    });
+    request.session.regenerate();
+    request.session.set('verify', { verifyId, csrf: verifyCsrf, expiresAt });
+    return reply.type('text/html; charset=utf-8').send(renderCodeVerifyForm({
+      csrf: verifyCsrf,
+      intent,
+      identifierType,
+      identifierValue: rawIdentifier,
+      requirePassword,
+      passwordPolicy: capabilities.passwordPolicy,
+      returnPath,
+    }, '', '验证码已发送，请注意查收。'));
+  });
+
+  app.post('/auth/code/resend', async (request, reply) => {
+    reply.header('referrer-policy', 'strict-origin');
+    const sessionVerify = request.session.get('verify');
+    const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
+    if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
+      if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
+      return reply.redirect('/login', 303);
+    }
+    if (request.body?.csrf !== sessionVerify.csrf ||
+        (request.headers.origin && request.headers.origin !== origin.origin)) {
+      return reply.code(403).send({ error: 'invalid_request' });
+    }
+    const renderVerify = (status, message = '', notice = '') => reply.code(status).type('text/html; charset=utf-8')
+      .send(renderCodeVerifyForm({
+        csrf: sessionVerify.csrf,
+        intent: pending.intent,
+        identifierType: pending.identifierType,
+        identifierValue: pending.displayIdentifier,
+        requirePassword: pending.requirePassword,
+        passwordPolicy: pending.passwordPolicy,
+        returnPath: pending.returnPath,
+      }, message, notice));
+
+    if (Date.now() - pending.sentAt < codeResendCooldownMs) {
+      return renderVerify(429, '验证码刚刚已发送，请稍候再重新获取。');
+    }
+    try {
+      const resent = await resendVerificationCode({
+        issuer,
+        jar: pending.jar,
+        interactionEvent: pending.interactionEvent,
+        identifierType: pending.identifierType,
+        identifierValue: pending.identifierValue,
+      });
+      pending.verificationId = resent.verificationId;
+      pending.sentAt = Date.now();
+    } catch (error) {
+      return error instanceof ExperienceError ? renderVerify(error.status, error.message)
+        : renderVerify(502, '暂时无法连接认证服务，请稍后重试。');
+    }
+    return renderVerify(200, '', '新的验证码已发送，请注意查收。');
+  });
+
+  app.post('/auth/code/verify', async (request, reply) => {
+    reply.header('referrer-policy', 'strict-origin');
+    const sessionVerify = request.session.get('verify');
+    const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
+    if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
+      if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
+      return reply.redirect('/login', 303);
+    }
+    if (request.body?.csrf !== sessionVerify.csrf ||
+        (request.headers.origin && request.headers.origin !== origin.origin)) {
+      return reply.code(403).send({ error: 'invalid_request' });
+    }
+    const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
+      .send(renderCodeVerifyForm({
+        csrf: sessionVerify.csrf,
+        intent: pending.intent,
+        identifierType: pending.identifierType,
+        identifierValue: pending.displayIdentifier,
+        requirePassword: pending.requirePassword,
+        passwordPolicy: pending.passwordPolicy,
+        returnPath: pending.returnPath,
+      }, message));
+
+    const code = request.body?.code;
+    const password = request.body?.password;
+    if (typeof code !== 'string' || !code.trim()) {
+      return renderError(422, '请输入验证码。');
+    }
+    if (pending.requirePassword) {
+      if (typeof password !== 'string' || !password) {
+        return renderError(422, pending.intent === 'forgot_password' ? '请输入新密码。' : '请设置登录密码。');
+      }
+      if (Object.hasOwn(request.body, 'confirmPassword') && request.body.confirmPassword !== password) {
+        return renderError(422, '两次输入的密码不一致，请重新输入。');
+      }
+    }
+
+    let result;
+    try {
+      result = await completeVerificationCodeFlow({
+        issuer,
+        authorization: pending.authorization,
+        callback,
+        jar: pending.jar,
+        interactionEvent: pending.interactionEvent,
+        identifierType: pending.identifierType,
+        identifierValue: pending.identifierValue,
+        verificationId: pending.verificationId,
+        code,
+        password: pending.requirePassword ? password : undefined,
+      });
+    } catch (error) {
+      return error instanceof ExperienceError ? renderError(error.status, error.message)
+        : renderError(502, '暂时无法连接认证服务，请稍后重试。');
+    }
+
+    pendingVerification.delete(sessionVerify.verifyId);
+    if (result.resetComplete) {
+      request.session.delete();
+      return reply.redirect(buildContextUrl('/login', pending, { reset: '1' }), 303);
+    }
+    if (result.mfaRequired) {
+      const factors = result.mfaRequired.factors.filter((factor) => factor === 'Totp' || factor === 'BackupCode');
+      if (!factors.length) {
+        return renderError(422, '当前账号已启用暂不支持网页验证的两步认证方式，请联系管理员或改用验证器动态码。');
+      }
+      const expiresAt = Date.now() + loginLifetime;
+      const mfaCsrf = oidc.randomState();
+      const mfaId = saveBoundedEntry(pendingMfa, {
+        jar: result.mfaRequired.jar, authorization: pending.authorization,
+        verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
+        handoff: pending.handoff, returnTo: pending.returnTo, factors, expiresAt,
+      });
+      request.session.regenerate();
+      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors }));
+    }
+    request.session.regenerate();
+    request.session.set('login', {
+      verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
+      handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
+    });
+    return reply.redirect(result.target, 303);
+  });
 
   app.post('/login/mfa', async (request, reply) => {
     reply.header('referrer-policy', 'strict-origin');
@@ -338,10 +733,12 @@ export async function buildApp({
     if (!claims || claims.iss !== issuer.href || typeof claims.sub !== 'string' || !claims.sub || claims.sub.includes('\0')) {
       return reply.redirect('/?login=failed', 303);
     }
+    const rawName = [claims.name, claims.username, claims.preferred_username, claims.email, claims.phone_number]
+      .find((value) => typeof value === 'string' && value.trim()) ?? '';
     const sessionId = await createSession(pool, {
       issuer: claims.iss,
       subject: claims.sub,
-      name: typeof claims.name === 'string' ? claims.name.replaceAll('\0', '').slice(0, 160) : '',
+      name: rawName.replaceAll('\0', '').slice(0, 160),
       email: typeof claims.email === 'string' ? claims.email.replaceAll('\0', '').slice(0, 254) : '',
       csrf: oidc.randomState(),
       lifetime: sessionLifetime,

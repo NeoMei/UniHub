@@ -126,9 +126,14 @@ export default function App() {
         <div className="mx-auto max-w-md px-4 py-16 text-center space-y-4">
           <h1 className="text-xl font-bold text-[#142B35]">需要登录 UniHub</h1>
           <p className="text-sm text-[#142B35]/70">请先完成统一身份认证后再访问控制台或运营管理后台。</p>
-          <a href="/login" className="inline-block rounded-xl bg-[#087F8C] px-6 py-2.5 text-sm font-semibold text-white">
-            前往登录 UniHub
-          </a>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <a href="/login" className="inline-block rounded-xl bg-[#087F8C] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#066973]">
+              前往登录 UniHub
+            </a>
+            <a href="/register" className="inline-block rounded-xl border border-[#087F8C] bg-white px-6 py-2.5 text-sm font-semibold text-[#087F8C] hover:bg-[#F3F8FA]">
+              注册新账号
+            </a>
+          </div>
         </div>
       </div>
     );

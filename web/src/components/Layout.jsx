@@ -69,12 +69,20 @@ export function PublicHeader({ route, session, regionInfo, onNavigate }) {
               进入控制台
             </NavLink>
           ) : (
-            <a
-              href="/login"
-              className="rounded-lg bg-[#087F8C] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#066973]"
-            >
-              登录 UniHub
-            </a>
+            <div className="flex items-center gap-2">
+              <a
+                href="/login"
+                className="rounded-lg border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm font-medium text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+              >
+                登录
+              </a>
+              <a
+                href="/register"
+                className="rounded-lg bg-[#087F8C] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#066973]"
+              >
+                注册账号
+              </a>
+            </div>
           )}
         </div>
       </div>

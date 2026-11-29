@@ -1,9 +1,15 @@
 import { CookieJar } from 'tough-cookie';
 
+const ALLOWED_IDENTIFIERS = new Set(['username', 'email', 'phone']);
+const ALLOWED_CONSENT_SCOPES = new Set(['openid', 'profile', 'email', 'phone']);
+const SIGN_IN_EXP_TTL_MS = 30_000;
+const signInExpCache = new Map();
+
 export class ExperienceError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code = '') {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -11,20 +17,230 @@ function upstreamError() {
   return new ExperienceError(502, '暂时无法连接认证服务，请稍后重试。');
 }
 
-async function checkResult(response, registering, mfa = false) {
-  if (response.ok) return;
-  const { code } = await response.json().catch(() => ({}));
-  if (response.status === 429 || code?.startsWith('session.verification_blocked')) {
-    throw new ExperienceError(429, '尝试次数过多，请稍后再试。');
+export function clearSignInExperienceCache() {
+  signInExpCache.clear();
+}
+
+export function defaultSignInExperience() {
+  return {
+    signInMode: 'SignInAndRegister',
+    registrationEnabled: true,
+    signUp: {
+      identifiers: ['username'],
+      password: true,
+      verify: false,
+    },
+    signIn: {
+      methods: [{ identifier: 'username', password: true, verificationCode: false }],
+    },
+    forgotPassword: {
+      email: false,
+      phone: false,
+    },
+    passwordPolicy: {
+      minLength: 8,
+      maxLength: 256,
+      characterTypesMin: 1,
+    },
+    usernamePolicy: {
+      minLength: 1,
+      maxLength: 128,
+      allowedChars: { lowercase: true, uppercase: true, numbers: true, underscore: true },
+    },
+  };
+}
+
+export function normalizeSignInExperience(raw) {
+  const defaults = defaultSignInExperience();
+  if (!raw || typeof raw !== 'object') return defaults;
+
+  const signInMode = ['SignInAndRegister', 'SignIn', 'Register'].includes(raw.signInMode)
+    ? raw.signInMode
+    : defaults.signInMode;
+
+  const rawSignUpIds = Array.isArray(raw.signUp?.identifiers)
+    ? raw.signUp.identifiers.filter((id) => ALLOWED_IDENTIFIERS.has(id))
+    : [];
+  const signUpIdentifiers = rawSignUpIds.length ? [...new Set(rawSignUpIds)] : defaults.signUp.identifiers;
+
+  const rawMethods = Array.isArray(raw.signIn?.methods)
+    ? raw.signIn.methods
+      .filter((m) => m && ALLOWED_IDENTIFIERS.has(m.identifier) && (m.password || m.verificationCode))
+      .map((m) => ({
+        identifier: m.identifier,
+        password: Boolean(m.password),
+        verificationCode: Boolean(m.verificationCode),
+      }))
+    : [];
+  const signInMethods = rawMethods.length ? rawMethods : defaults.signIn.methods;
+
+  const minLen = Number(raw.passwordPolicy?.length?.min);
+  const maxLen = Number(raw.passwordPolicy?.length?.max);
+  const charTypes = Number(raw.passwordPolicy?.characterTypes?.min);
+  const uMin = Number(raw.usernamePolicy?.minLength);
+  const uMax = Number(raw.usernamePolicy?.maxLength);
+
+  return {
+    signInMode,
+    registrationEnabled: signInMode !== 'SignIn',
+    signUp: {
+      identifiers: signUpIdentifiers,
+      password: typeof raw.signUp?.password === 'boolean' ? raw.signUp.password : defaults.signUp.password,
+      verify: typeof raw.signUp?.verify === 'boolean' ? raw.signUp.verify : defaults.signUp.verify,
+    },
+    signIn: {
+      methods: signInMethods,
+    },
+    forgotPassword: {
+      email: Boolean(raw.forgotPassword?.email),
+      phone: Boolean(raw.forgotPassword?.phone),
+    },
+    passwordPolicy: {
+      minLength: Number.isInteger(minLen) && minLen > 0 ? minLen : defaults.passwordPolicy.minLength,
+      maxLength: Number.isInteger(maxLen) && maxLen > 0 ? maxLen : defaults.passwordPolicy.maxLength,
+      characterTypesMin: Number.isInteger(charTypes) && charTypes > 0 ? charTypes : defaults.passwordPolicy.characterTypesMin,
+    },
+    usernamePolicy: {
+      minLength: Number.isInteger(uMin) && uMin > 0 ? uMin : defaults.usernamePolicy.minLength,
+      maxLength: Number.isInteger(uMax) && uMax > 0 ? uMax : defaults.usernamePolicy.maxLength,
+      allowedChars: raw.usernamePolicy?.allowedChars && typeof raw.usernamePolicy.allowedChars === 'object'
+        ? raw.usernamePolicy.allowedChars
+        : defaults.usernamePolicy.allowedChars,
+    },
+  };
+}
+
+export async function fetchSignInExperience(issuer, { force = false } = {}) {
+  const key = issuer.origin;
+  const now = Date.now();
+  if (!force) {
+    const cached = signInExpCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.value;
+  }
+  const url = new URL('/api/.well-known/sign-in-exp', issuer.origin);
+  let value = defaultSignInExperience();
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.ok) {
+      const json = await response.json().catch(() => null);
+      if (json && typeof json === 'object') {
+        value = normalizeSignInExperience(json);
+      }
+    }
+  } catch {
+    // Fall back to default username+password capabilities when endpoint is unavailable.
+  }
+  if (signInExpCache.size > 50) signInExpCache.clear();
+  signInExpCache.set(key, { value, expiresAt: now + SIGN_IN_EXP_TTL_MS });
+  return value;
+}
+
+export function normalizeIdentifier(type, rawValue, region = 'cn') {
+  if (!ALLOWED_IDENTIFIERS.has(type)) {
+    return { ok: false, message: '不支持的账号类型。' };
+  }
+  if (typeof rawValue !== 'string' || !rawValue.trim()) {
+    const label = type === 'email' ? '邮箱地址' : type === 'phone' ? '手机号' : '用户名';
+    return { ok: false, message: `请输入${label}。` };
+  }
+  const trimmed = rawValue.trim();
+  if (type === 'email') {
+    const value = trimmed.toLowerCase();
+    if (value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      return { ok: false, message: '请输入有效的邮箱地址。' };
+    }
+    return { ok: true, value };
+  }
+  if (type === 'phone') {
+    let digits = trimmed.replace(/[\s\-()]+/g, '');
+    if (digits.startsWith('+')) digits = digits.slice(1);
+    if (region === 'cn' && /^1[3-9]\d{9}$/.test(digits)) {
+      digits = `86${digits}`;
+    } else if (region === 'us' && /^\d{10}$/.test(digits)) {
+      digits = `1${digits}`;
+    }
+    if (!/^\d{7,15}$/.test(digits)) {
+      return { ok: false, message: '请输入有效的手机号（中国大陆 11 位手机号，或含国际区号的号码）。' };
+    }
+    return { ok: true, value: digits };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function mapExperienceError(status, payload, { event = 'SignIn', identifierType = 'username', mfa = false } = {}) {
+  const code = typeof payload?.code === 'string' ? payload.code : '';
+  const data = payload?.data;
+
+  if (status === 429 || code.startsWith('session.verification_blocked')) {
+    return new ExperienceError(429, '尝试次数过多，请稍后再试。', code);
+  }
+  if (status === 501 || code === 'session.connector_not_found' || code.startsWith('connector.not_found')) {
+    return new ExperienceError(502, '认证服务尚未配置对应的邮件或短信发送通道，请联系管理员或改用其他方式。', code);
   }
   if (['user.username_already_in_use', 'user.identity_already_in_use'].includes(code)) {
-    throw new ExperienceError(422, '该用户名已被使用。');
+    return new ExperienceError(422, '该用户名已被使用。', code);
   }
-  if (response.status >= 400 && response.status < 500) {
-    if (mfa) throw new ExperienceError(422, '两步验证码或备用码无效，请重试。');
-    throw new ExperienceError(422, registering ? '注册未完成，请检查用户名和密码是否符合要求。' : '登录未完成，请检查用户名和密码。');
+  if (code === 'user.email_already_in_use') {
+    return new ExperienceError(422, '该邮箱已注册，请直接登录或找回密码。', code);
   }
-  throw upstreamError();
+  if (code === 'user.phone_already_in_use') {
+    return new ExperienceError(422, '该手机号已注册，请直接登录或找回密码。', code);
+  }
+  if (code === 'user.username_should_not_start_with_number') {
+    return new ExperienceError(422, '用户名不能以数字开头，请以英文字母或下划线开头。', code);
+  }
+  if (code === 'user.invalid_username' || (code === 'guard.invalid_input' && identifierType === 'username' && event === 'Register')) {
+    return new ExperienceError(422, '用户名格式不符合要求：仅支持英文字母、数字和下划线（不能使用邮箱或特殊符号）。', code);
+  }
+  if (code === 'password_rejected.too_short') {
+    const min = Number(data?.min);
+    const lenText = Number.isInteger(min) && min > 0 ? `${min}` : '8';
+    return new ExperienceError(422, `密码长度不足，至少需要 ${lenText} 位字符。`, code);
+  }
+  if (code === 'password_rejected.too_long') {
+    return new ExperienceError(422, '密码长度超出限制，请缩短后重试。', code);
+  }
+  if (code === 'password_rejected.character_types') {
+    return new ExperienceError(422, '密码复杂度不足，请同时包含多种字符类型（如字母、数字或符号）。', code);
+  }
+  if (code === 'password_rejected.pwned') {
+    return new ExperienceError(422, '该密码过于常见或存在泄露风险，请更换更安全的密码。', code);
+  }
+  if (code.startsWith('password_rejected.restricted') || code === 'password_rejected.user_info') {
+    return new ExperienceError(422, '密码不能包含用户名、邮箱或常见弱口令，请更换密码。', code);
+  }
+  if (code === 'password_rejected.same_password' || code === 'user.same_password') {
+    return new ExperienceError(422, '新密码不能与原密码相同，请更换其他密码。', code);
+  }
+  if (code.startsWith('password_rejected')) {
+    return new ExperienceError(422, '密码不符合安全策略，请至少输入 8 位并组合字母与数字。', code);
+  }
+  if (code === 'verification_code.expired' || code === 'verification_code.not_found') {
+    return new ExperienceError(422, '验证码已过期或不存在，请重新获取。', code);
+  }
+  if (code === 'verification_code.code_mismatch' || code === 'verification_code.exceed_max_try') {
+    return new ExperienceError(422, '验证码不正确或尝试次数过多，请核对后重试。', code);
+  }
+  if (code === 'user.user_not_exist' && event === 'ForgotPassword') {
+    return new ExperienceError(422, '未找到该账号，请确认输入是否正确或先注册新账号。', code);
+  }
+  if (status >= 400 && status < 500) {
+    if (mfa) return new ExperienceError(422, '两步验证码或备用码无效，请重试。', code);
+    if (event === 'Register') return new ExperienceError(422, '注册未完成，请检查用户名和密码是否符合要求。', code);
+    if (event === 'ForgotPassword') return new ExperienceError(422, '密码重置未完成，请检查验证码和新密码后重试。', code);
+    return new ExperienceError(422, '登录未完成，请检查用户名和密码。', code);
+  }
+  return upstreamError();
+}
+
+async function checkResult(response, context) {
+  if (response.ok) return;
+  const payload = await response.json().catch(() => ({}));
+  throw mapExperienceError(response.status, payload, context);
 }
 
 function createClient(issuer, jar) {
@@ -38,15 +254,27 @@ function createClient(issuer, jar) {
     for (const cookie of response.headers.getSetCookie()) await jar.setCookie(cookie, url.href);
     return response;
   }
-  async function api(method, path, data, registering = false, mfa = false) {
+  async function api(method, path, data, context = {}) {
     const response = await send(new URL(endpoint.href + path), method, data);
-    await checkResult(response, registering, mfa);
+    await checkResult(response, context);
     return response;
   }
   return { send, api, endpoint };
 }
 
-async function finishInteraction({ issuer, authorization, callback, send, registering }, submitted) {
+async function startInteraction({ issuer, authorization, interactionEvent, identifierType = 'username' }) {
+  const jar = new CookieJar();
+  const client = createClient(issuer, jar);
+  const start = await client.send(authorization);
+  const page = new URL(start.headers.get('location') ?? '', issuer.origin);
+  if (![302, 303].includes(start.status) || page.origin !== issuer.origin || page.pathname !== '/sign-in') {
+    throw upstreamError();
+  }
+  await client.api('PUT', '', { interactionEvent }, { event: interactionEvent, identifierType });
+  return { jar, ...client };
+}
+
+async function finishInteraction({ issuer, authorization, callback, send, event, identifierType = 'username' }, submitted) {
   async function resumeAuthorization(response) {
     const { redirectTo } = await response.json();
     const resume = new URL(redirectTo, issuer.origin);
@@ -67,11 +295,11 @@ async function finishInteraction({ issuer, authorization, callback, send, regist
     if (!consentData || application?.id !== clientId || redirectUri !== callback.href ||
         !Array.isArray(organizations) || organizations.length ||
         !Array.isArray(missingResourceScopes) || missingResourceScopes.length ||
-        !Array.isArray(missingOIDCScope) || !missingOIDCScope.every((scope) => ['openid', 'profile', 'email'].includes(scope))) {
+        !Array.isArray(missingOIDCScope) || !missingOIDCScope.every((scope) => ALLOWED_CONSENT_SCOPES.has(scope))) {
       throw upstreamError();
     }
     const grant = await send(consent, 'POST', {});
-    await checkResult(grant, registering);
+    await checkResult(grant, { event, identifierType });
     target = await resumeAuthorization(grant);
   }
   if (target.origin !== callback.origin || target.pathname !== callback.pathname || target.username || target.password ||
@@ -82,22 +310,32 @@ async function finishInteraction({ issuer, authorization, callback, send, regist
 }
 
 // The jar belongs to one authentication flow. The browser receives only UniHub cookies.
-export async function authenticateWithLogto({ issuer, authorization, callback, registering, username, password }) {
-  const jar = new CookieJar();
-  const { send, api, endpoint } = createClient(issuer, jar);
+export async function authenticateWithLogto({
+  issuer,
+  authorization,
+  callback,
+  registering,
+  identifierType = 'username',
+  username,
+  identifier,
+  password,
+}) {
+  const event = registering ? 'Register' : 'SignIn';
+  const value = identifier ?? username;
+  const context = { event, identifierType };
+  const { jar, send, api, endpoint } = await startInteraction({
+    issuer, authorization, interactionEvent: event, identifierType,
+  });
 
-  const start = await send(authorization);
-  const page = new URL(start.headers.get('location') ?? '', issuer.origin);
-  if (![302, 303].includes(start.status) || page.origin !== issuer.origin || page.pathname !== '/sign-in') {
-    throw upstreamError();
-  }
-  await api('PUT', '', { interactionEvent: registering ? 'Register' : 'SignIn' }, registering);
-  const verification = await api('POST', registering ? '/verification/new-password-identity' : '/verification/password', {
-    identifier: { type: 'username', value: username }, password,
-  }, registering);
+  const verification = await api(
+    'POST',
+    registering ? '/verification/new-password-identity' : '/verification/password',
+    { identifier: { type: identifierType, value }, password },
+    context,
+  );
   const { verificationId } = await verification.json();
   if (!verificationId || typeof verificationId !== 'string') throw upstreamError();
-  await api('POST', '/identification', { verificationId }, registering);
+  await api('POST', '/identification', { verificationId }, context);
   const submitted = await send(new URL(endpoint.href + '/submit'), 'POST');
   if (submitted.status === 403 && !registering) {
     const body = await submitted.json().catch(() => null);
@@ -105,10 +343,107 @@ export async function authenticateWithLogto({ issuer, authorization, callback, r
       const factors = Array.isArray(body?.data?.availableFactors) ? body.data.availableFactors : [];
       return { mfaRequired: { factors, jar } };
     }
-    throw new ExperienceError(422, '登录未完成，请检查用户名和密码。');
+    throw mapExperienceError(403, body, context);
   }
-  await checkResult(submitted, registering);
-  return { target: await finishInteraction({ issuer, authorization, callback, send, registering }, submitted) };
+  await checkResult(submitted, context);
+  return { target: await finishInteraction({ issuer, authorization, callback, send, event, identifierType }, submitted) };
+}
+
+export async function startVerificationCodeFlow({
+  issuer,
+  authorization,
+  interactionEvent,
+  identifierType,
+  identifierValue,
+}) {
+  if (!['Register', 'SignIn', 'ForgotPassword'].includes(interactionEvent)) {
+    throw new ExperienceError(400, '无效的认证流程。');
+  }
+  if (!['email', 'phone'].includes(identifierType)) {
+    throw new ExperienceError(422, '验证码仅支持邮箱或手机号。');
+  }
+  const context = { event: interactionEvent, identifierType };
+  const { jar, api } = await startInteraction({
+    issuer, authorization, interactionEvent, identifierType,
+  });
+  const sent = await api('POST', '/verification/verification-code', {
+    interactionEvent,
+    identifier: { type: identifierType, value: identifierValue },
+  }, context);
+  const { verificationId } = await sent.json().catch(() => ({}));
+  if (!verificationId || typeof verificationId !== 'string') throw upstreamError();
+  return { jar, verificationId };
+}
+
+export async function resendVerificationCode({
+  issuer,
+  jar,
+  interactionEvent,
+  identifierType,
+  identifierValue,
+}) {
+  const context = { event: interactionEvent, identifierType };
+  const { api } = createClient(issuer, jar);
+  const sent = await api('POST', '/verification/verification-code', {
+    interactionEvent,
+    identifier: { type: identifierType, value: identifierValue },
+  }, context);
+  const { verificationId } = await sent.json().catch(() => ({}));
+  if (!verificationId || typeof verificationId !== 'string') throw upstreamError();
+  return { verificationId };
+}
+
+export async function completeVerificationCodeFlow({
+  issuer,
+  authorization,
+  callback,
+  jar,
+  interactionEvent,
+  identifierType,
+  identifierValue,
+  verificationId,
+  code,
+  password,
+}) {
+  if (typeof code !== 'string' || !code.trim()) {
+    throw new ExperienceError(422, '请输入验证码。');
+  }
+  const context = { event: interactionEvent, identifierType };
+  const { send, api, endpoint } = createClient(issuer, jar);
+  const verified = await api('POST', '/verification/verification-code/verify', {
+    identifier: { type: identifierType, value: identifierValue },
+    verificationId,
+    code: code.trim(),
+  }, context);
+  const verifiedPayload = await verified.json().catch(() => ({}));
+  const verifiedId = verifiedPayload?.verificationId || verificationId;
+  await api('POST', '/identification', { verificationId: verifiedId }, context);
+
+  if (interactionEvent === 'ForgotPassword') {
+    await api('PUT', '/profile/password', { password }, context);
+    await api('POST', '/submit', undefined, context);
+    return { resetComplete: true };
+  }
+
+  if (interactionEvent === 'Register' && typeof password === 'string' && password.length > 0) {
+    await api('POST', '/profile', { type: 'password', value: password }, context);
+  }
+
+  const submitted = await send(new URL(endpoint.href + '/submit'), 'POST');
+  if (submitted.status === 403 && interactionEvent === 'SignIn') {
+    const body = await submitted.json().catch(() => null);
+    if (body?.code === 'session.mfa.require_mfa_verification') {
+      const factors = Array.isArray(body?.data?.availableFactors) ? body.data.availableFactors : [];
+      return { mfaRequired: { factors, jar } };
+    }
+    throw mapExperienceError(403, body, context);
+  }
+  await checkResult(submitted, context);
+  return {
+    target: await finishInteraction({
+      issuer, authorization, callback, send, event: interactionEvent, identifierType,
+    }, submitted),
+  };
 }
 
 const mfaRoutes = new Map([
@@ -121,8 +456,9 @@ export async function verifyMfaWithLogto({ issuer, authorization, callback, jar,
   if (!path || typeof code !== 'string' || !code.trim()) {
     throw new ExperienceError(422, '请选择两步验证方式并输入验证码。');
   }
+  const context = { event: 'SignIn', mfa: true };
   const { send, api } = createClient(issuer, jar);
-  await api('POST', path, { code: code.trim() }, false, true);
-  const submitted = await api('POST', '/submit', undefined, false, true);
-  return { target: await finishInteraction({ issuer, authorization, callback, send, registering: false }, submitted) };
+  await api('POST', path, { code: code.trim() }, context);
+  const submitted = await api('POST', '/submit', undefined, context);
+  return { target: await finishInteraction({ issuer, authorization, callback, send, event: 'SignIn' }, submitted) };
 }
