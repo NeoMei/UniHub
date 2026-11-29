@@ -75,7 +75,9 @@ export function renderLoginForm({ registering, csrf, returnTo, handoff }, messag
   const other = registering ? '/login' : '/register';
   const context = handoff ? new URLSearchParams({
     app_id: handoff.appId, redirect_uri: handoff.redirectUri, state: handoff.state,
-  }) : new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
+  }) : returnTo.startsWith('/handoff?')
+    ? new URLSearchParams({ return_to: returnTo })
+    : new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
   const switchUrl = other + (context.size ? '?' + context : '');
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

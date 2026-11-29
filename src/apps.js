@@ -6,7 +6,13 @@ const appPath = '/api/admin/apps/:appId';
 const appError = { error: 'invalid_app' };
 const forbidden = { error: 'app_forbidden' };
 const invalidLogin = { error: 'invalid_app_login' };
+const invalidHandoff = { error: 'invalid_app_handoff' };
 const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
+const handoffPages = new Map([
+  ['checkout', '/console/store'],
+  ['recharge', '/console/wallet'],
+  ['issue_key', '/console/keys'],
+]);
 
 function hash(value) {
   return createHash('sha256').update(value).digest();
@@ -35,12 +41,66 @@ function readSettings(body, enabled = body?.enabled) {
   return { name, description, redirectUris: [...new Set(redirectUris)], enabled };
 }
 
-export async function readAppLogin(pool, { app_id: appId, redirect_uri: redirectUri, state }) {
+async function readAppRedirect(pool, { app_id: appId, redirect_uri: redirectUri, state }) {
   if (!isUuid(appId) || !validRedirect(redirectUri) || typeof state !== 'string' || !state || Buffer.byteLength(state) > 256) return null;
-  const { rowCount } = await pool.query(
-    'SELECT id FROM apps WHERE id = $1 AND enabled AND $2 = ANY(redirect_uris)', [appId, redirectUri],
+  const { rows: [registered] } = await pool.query(
+    'SELECT id, name FROM apps WHERE id = $1 AND enabled AND $2 = ANY(redirect_uris)', [appId, redirectUri],
   );
-  return rowCount === 1 ? { appId, redirectUri, state } : null;
+  return registered ? { appId, appName: registered.name, redirectUri, state } : null;
+}
+
+export async function readAppLogin(pool, query) {
+  const registered = await readAppRedirect(pool, query);
+  return registered ? { appId: registered.appId, redirectUri: registered.redirectUri, state: registered.state } : null;
+}
+
+function validProductContext(value) {
+  return value === undefined || (typeof value === 'string' && value.length > 0
+    && Buffer.byteLength(value) <= 160 && !/[\u0000-\u001f\u007f]/u.test(value));
+}
+
+export async function readAppHandoff(pool, query) {
+  if (!handoffPages.has(query.action) || !validProductContext(query.sku_id) || !validProductContext(query.tier_id)) return null;
+  const registered = await readAppRedirect(pool, query);
+  return registered ? {
+    ...registered,
+    action: query.action,
+    skuId: query.sku_id ?? '',
+    tierId: query.tier_id ?? '',
+  } : null;
+}
+
+function handoffQuery(handoff) {
+  return new URLSearchParams({
+    app_id: handoff.appId,
+    redirect_uri: handoff.redirectUri,
+    action: handoff.action,
+    state: handoff.state,
+    ...(handoff.skuId ? { sku_id: handoff.skuId } : {}),
+    ...(handoff.tierId ? { tier_id: handoff.tierId } : {}),
+  });
+}
+
+export function appHandoffPath(handoff) {
+  return `/handoff?${handoffQuery(handoff)}`;
+}
+
+export function appHandoffTarget(handoff) {
+  return `${handoffPages.get(handoff.action)}?${handoffQuery(handoff)}`;
+}
+
+export async function readAppHandoffReturnTo(pool, value) {
+  if (typeof value !== 'string' || value.length > 4096 || !value.startsWith('/handoff?')) return null;
+  const target = new URL(value, 'http://unihub.local');
+  if (target.origin !== 'http://unihub.local' || target.pathname !== '/handoff' || target.hash
+    || [...target.searchParams.keys()].some((key) => target.searchParams.getAll(key).length !== 1)) return null;
+  const handoff = await readAppHandoff(pool, Object.fromEntries(target.searchParams));
+  return handoff ? appHandoffPath(handoff) : null;
+}
+
+function appHandoffReturnUrl(handoff) {
+  const separator = handoff.redirectUri.includes('?') ? '&' : '?';
+  return `${handoff.redirectUri}${separator}${new URLSearchParams({ state: handoff.state })}`;
 }
 
 export async function issueAppLogin(pool, sessionId, { appId, redirectUri, state }) {
@@ -111,6 +171,12 @@ async function exchange(pool, credentials, body) {
 }
 
 export function registerAppRoutes(app, pool, auth, write, isPlatformOperator) {
+  app.get('/api/handoff', async (request, reply) => {
+    const handoff = await readAppHandoff(pool, request.query);
+    if (!handoff) return reply.code(400).send(invalidHandoff);
+    return { handoff: { ...handoff, returnUrl: appHandoffReturnUrl(handoff) } };
+  });
+
   app.get('/api/admin/apps', auth, async (request, reply) => {
     const platform = isPlatformOperator(request.auth);
     const { rows } = await pool.query(`
