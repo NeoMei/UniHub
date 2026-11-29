@@ -342,3 +342,160 @@ func TestProductionCatalogReflectsAvailableRelayModels(t *testing.T) {
 	_, err = client.Catalog(t.Context(), "uh_live_fixture", false)
 	require.Error(t, err)
 }
+
+func TestProductionMultiRouteMetering(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const holdID = "44444444-4444-4444-4444-444444444444"
+	const nativeID = "native-multi-1"
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		require.Equal(t, "Bearer relay-prod-key", req.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Oneapi-Request-Id", nativeID)
+		switch req.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"text-embedding-v4"},{"id":"gte-rerank-v2"},{"id":"seedream-4.0"},{"id":"qwen3-vl-embedding"},{"id":"paddleocr-vl"}]}`))
+		case "/v1/embeddings":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"embedding":[0.1]}],"usage":{"total_tokens":200}}`))
+		case "/v1/rerank":
+			_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":0.99}],"usage":{"total_tokens":150}}`))
+		case "/v1/images/generations":
+			_, _ = w.Write([]byte(`{"data":[{"url":"https://img.example.test/1.png"},{"url":"https://img.example.test/2.png"}]}`))
+		case "/v1/multimodal/embeddings":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"embedding":[0.2]}],"usage":{"input_tokens":80,"image_tokens":120}}`))
+		case "/v1/ocr/parse":
+			_, _ = w.Write([]byte(`{"pages":3,"markdown":"# OK","usage":{"pages":3}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer upstream.Close()
+
+	var mu sync.Mutex
+	var settled []SettleRequest
+	var commitStates []string
+	seenReqIDs := map[string]bool{}
+	billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/internal/billing/v1/catalog":
+			_, _ = w.Write([]byte(`{
+				"region":"cn","currency":"CNY","creditsPerCurrency":200,"hasAppSeat":true,
+				"models":[
+					{"modelId":"text-embedding-v4","operations":["embedding"],"routes":[{"routeId":"ali:text-embedding-v4","operation":"embedding","unit":"1K tokens","meterVersion":"m_emb","routerRateVersion":"r_v1"}]},
+					{"modelId":"gte-rerank-v2","operations":["rerank"],"routes":[{"routeId":"ali:gte-rerank-v2","operation":"rerank","unit":"1K tokens","meterVersion":"m_rerank","routerRateVersion":"r_v1"}]},
+					{"modelId":"seedream-4.0","operations":["image_generation"],"routes":[{"routeId":"volc:seedream-4.0","operation":"image_generation","unit":"image","meterVersion":"m_img","routerRateVersion":"r_v1"}]},
+					{"modelId":"qwen3-vl-embedding","operations":["multimodal_embedding"],"routes":[{"routeId":"ali:qwen3-vl-embedding","operation":"multimodal_embedding","unit":"1K tokens","meterVersion":"m_mm","routerRateVersion":"r_v1"}]},
+					{"modelId":"paddleocr-vl","operations":["ocr_parse"],"routes":[{"routeId":"baidu:paddleocr-vl","operation":"ocr_parse","unit":"page","meterVersion":"m_ocr","routerRateVersion":"r_v1"}]}
+				]
+			}`))
+		case "/internal/billing/v1/holds":
+			var h HoldRequest
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&h))
+			mu.Lock()
+			dup := seenReqIDs[h.RequestID]
+			seenReqIDs[h.RequestID] = true
+			mu.Unlock()
+			w.WriteHeader(201)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"hold":      map[string]any{"id": holdID, "status": "reserved", "authorizedUnits": "10000"},
+				"duplicate": dup,
+			})
+		case "/internal/billing/v1/holds/" + holdID + "/commit":
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+			mu.Lock()
+			commitStates = append(commitStates, body["state"].(string))
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"hold": map[string]any{
+					"id": holdID, "status": "in_flight",
+					"committedBy": "prod-gw", "commitAttempt": 1, "upstreamRef": body["upstreamRef"],
+				},
+			})
+		case "/internal/billing/v1/holds/" + holdID + "/settle":
+			var s SettleRequest
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&s))
+			mu.Lock()
+			settled = append(settled, s)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"hold":                    map[string]any{"id": holdID, "status": "settled", "settledUnits": "4000"},
+				"duplicate":               false,
+				"platformDifferenceUnits": "0",
+			})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer billing.Close()
+
+	client := NewClient(Config{
+		Enabled:           true,
+		InternalURL:       billing.URL,
+		ServiceToken:      "prod-svc-token",
+		GatewayVersion:    "1.0",
+		Region:            "cn",
+		Currency:          "CNY",
+		ExecutorID:        "prod-gw",
+		UpstreamSimulator: false,
+		UpstreamBaseURL:   upstream.URL,
+		UpstreamAPIKey:    "relay-prod-key",
+	})
+	r := gin.New()
+	Register(r, client)
+
+	// /v1/models exposes all 5 enabled models in production mode
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer uh_live_prod")
+	r.ServeHTTP(w, req)
+	require.Equal(t, 200, w.Code)
+	for _, id := range []string{"text-embedding-v4", "gte-rerank-v2", "seedream-4.0", "qwen3-vl-embedding", "paddleocr-vl"} {
+		require.Contains(t, w.Body.String(), id)
+	}
+
+	cases := []struct {
+		path         string
+		body         string
+		expectedBase string
+		expectedQty  float64
+	}{
+		{"/v1/embeddings", `{"model":"text-embedding-v4","input":"hello"}`, "0.0001", 200},
+		{"/v1/rerank", `{"model":"gte-rerank-v2","query":"q","documents":["d1"]}`, "0.00015", 150},
+		{"/v1/images/generations", `{"model":"seedream-4.0","prompt":"cat","n":2}`, "0.4", 2},
+		{"/v1/multimodal/embeddings", `{"model":"qwen3-vl-embedding","input":{"contents":[{"text":"hi"}]}}`, "0.0004", 200},
+		{"/v1/ocr/parse", `{"model":"paddleocr-vl","pages":3}`, "0.09", 3},
+	}
+
+	for i, tc := range cases {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer uh_live_prod")
+		req.Header.Set("X-Request-Id", "multi-req-"+string(rune('a'+i)))
+		r.ServeHTTP(w, req)
+		require.Equal(t, 200, w.Code, "path=%s body=%s", tc.path, w.Body.String())
+		require.Equal(t, holdID, w.Header().Get("X-UniHub-Hold-Id"))
+		require.Equal(t, "4000", w.Header().Get("X-UniHub-Settled-Units"))
+		require.Equal(t, nativeID, w.Header().Get("X-Oneapi-Request-Id"))
+	}
+
+	require.Len(t, settled, len(cases))
+	for i, tc := range cases {
+		require.Equal(t, tc.expectedBase, settled[i].BaseAmount, "case %s", tc.path)
+		require.Equal(t, nativeID, settled[i].UpstreamRef)
+		u := settled[i].ActualUsage.(map[string]any)
+		require.Equal(t, tc.expectedQty, u["qty"], "case %s", tc.path)
+	}
+	for _, st := range commitStates {
+		require.Equal(t, "in_flight", st)
+	}
+
+	// Duplicate X-Request-Id returns 409 without calling upstream
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"text-embedding-v4","input":"hello"}`))
+	req.Header.Set("Authorization", "Bearer uh_live_prod")
+	req.Header.Set("X-Request-Id", "multi-req-a")
+	r.ServeHTTP(w, req)
+	require.Equal(t, 409, w.Code)
+}

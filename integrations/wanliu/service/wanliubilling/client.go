@@ -357,21 +357,40 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 				continue
 			}
 			if !c.cfg.UpstreamSimulator {
-				if m.ModelID != deepSeekPro || res.Region != "cn" || res.Currency != "CNY" {
-					continue
-				}
 				var supported []CatalogRoute
-				for _, route := range m.Routes {
-					if route.RouteID == proRoute && route.Operation == "chat" && route.Unit == "1K tokens" &&
-						route.MeterVersion == proMeter && route.RouterRateVersion == proRate {
-						supported = append(supported, route)
+				if m.ModelID == deepSeekPro {
+					if res.Region != "cn" || res.Currency != "CNY" {
+						continue
+					}
+					for _, route := range m.Routes {
+						if route.RouteID == proRoute && route.Operation == "chat" && route.Unit == "1K tokens" &&
+							route.MeterVersion == proMeter && route.RouterRateVersion == proRate {
+							supported = append(supported, route)
+						}
+					}
+				} else {
+					for _, route := range m.Routes {
+						if !isSupportedOperation(route.Operation) {
+							continue
+						}
+						if _, ok := ResolveRouteSpec(c, &res, m.ModelID, &route); ok {
+							supported = append(supported, route)
+						}
 					}
 				}
 				if len(supported) == 0 {
 					continue
 				}
 				m.Routes = supported
-				m.Operations = []string{"chat"}
+				ops := make([]string, 0, len(supported))
+				seenOps := make(map[string]bool, len(supported))
+				for _, route := range supported {
+					if !seenOps[route.Operation] {
+						seenOps[route.Operation] = true
+						ops = append(ops, route.Operation)
+					}
+				}
+				m.Operations = ops
 			}
 			visible = append(visible, m)
 		}

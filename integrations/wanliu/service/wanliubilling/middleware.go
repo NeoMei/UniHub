@@ -41,6 +41,15 @@ var pathMappings = map[string]routeMapping{
 	"/v1/ocr":       {DefaultModel: "paddleocr-vl", Operation: "ocr_parse"},
 }
 
+func isSupportedOperation(op string) bool {
+	switch op {
+	case "chat", "responses", "embedding", "rerank", "image_generation", "multimodal_embedding", "ocr_parse":
+		return true
+	default:
+		return false
+	}
+}
+
 func Register(engine *gin.Engine, client *Client) {
 	if client == nil || !client.cfg.Enabled {
 		return
@@ -363,7 +372,7 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 		}
 	}
 	requestedModel, _ := bodyMap["model"].(string)
-	if !client.cfg.UpstreamSimulator && (c.Request.URL.Path != "/v1/chat/completions" || requestedModel != deepSeekPro) {
+	if !client.cfg.UpstreamSimulator && requestedModel == deepSeekPro && c.Request.URL.Path != "/v1/chat/completions" {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "unsupported_billable_route"})
 		return
 	}
@@ -382,8 +391,16 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "model_not_allowed", "model": requestedModel})
 		return
 	}
-	if !client.cfg.UpstreamSimulator {
+	if !client.cfg.UpstreamSimulator && modelEntry.ModelID == deepSeekPro {
+		if c.Request.URL.Path != "/v1/chat/completions" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "unsupported_billable_route"})
+			return
+		}
 		handleDeepSeekChat(c, client, apiKey, catalog, route, rawBody)
+		return
+	}
+	if !client.cfg.UpstreamSimulator && (client.cfg.UpstreamBaseURL == "" || client.cfg.UpstreamAPIKey == "" || strings.HasPrefix(client.cfg.UpstreamAPIKey, "uh_live_")) {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "native_endpoint_not_configured"})
 		return
 	}
 	spec, ok := ResolveRouteSpec(client, catalog, modelEntry.ModelID, route)
@@ -401,6 +418,7 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 	if requestID == "" {
 		requestID = randomHexID("req")
 	}
+	c.Header("X-Request-Id", requestID)
 	holdResp, err := client.CreateHold(c.Request.Context(), HoldRequest{
 		APIKey:            apiKey,
 		RequestID:         requestID,
@@ -426,13 +444,37 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 		return
 	}
 	holdID := holdResp.Hold.ID
+	c.Header("X-UniHub-Hold-Id", holdID)
+	c.Header("X-UniHub-Route-Id", route.RouteID)
 	upstreamRef := randomHexID("up")
-	if err := client.CommitHold(c.Request.Context(), holdID, upstreamRef, "dispatching"); err != nil {
+	if !client.cfg.UpstreamSimulator {
+		if !confirmProDispatch(c.Request.Context(), client, holdID, upstreamRef) {
+			pendingMeter(c, holdID, upstreamRef, "commit_unconfirmed")
+			return
+		}
+	} else if err := client.CommitHold(c.Request.Context(), holdID, upstreamRef, "dispatching"); err != nil {
 		pendingMeter(c, holdID, upstreamRef, "commit_unconfirmed")
 		return
 	}
-	upStatus, upBody, actualUsageQty, streamed, upErr := dispatchUpstream(c, client, rawBody, modelEntry.ModelID, mapping.Operation, usageCount, upstreamRef, holdID, route.RouteID)
+	upStatus, upBody, actualUsageQty, streamed, nativeID, upErr := dispatchUpstream(c, client, rawBody, modelEntry.ModelID, mapping.Operation, usageCount, upstreamRef, holdID, route.RouteID)
+	settledRef := upstreamRef
+	if nativeID != "" {
+		settledRef = nativeID
+		c.Header(common.RequestIdKey, nativeID)
+	}
 	if upErr != nil || upStatus < 200 || upStatus >= 300 {
+		if !client.cfg.UpstreamSimulator {
+			if upErr != nil || upStatus >= 500 || upStatus == http.StatusTooManyRequests || upStatus < 400 {
+				if !streamed && upStatus >= 400 && upStatus <= 599 && len(upBody) > 0 && json.Valid(upBody) {
+					c.Header("X-UniHub-Billing-State", "reconciliation_required")
+					c.Data(upStatus, "application/json", upBody)
+					c.Abort()
+					return
+				}
+				pendingMeter(c, holdID, settledRef, "native_transport_unconfirmed")
+				return
+			}
+		}
 		_ = client.ReleaseHold(context.Background(), holdID)
 		if streamed {
 			c.Abort()
@@ -457,7 +499,15 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 	if err != nil {
 		actualBaseAmount = estBaseAmount
 	}
-	settleResp, err := client.SettleHold(context.Background(), holdID, SettleRequest{
+	actualUsagePayload := map[string]any{
+		"qty":     actualUsageQty,
+		"unit":    route.Unit,
+		"modelId": modelEntry.ModelID,
+	}
+	if nativeID != "" {
+		actualUsagePayload["nativeRequestId"] = nativeID
+	}
+	settleResp, err := client.SettleHold(context.WithoutCancel(c.Request.Context()), holdID, SettleRequest{
 		BaseAmount:       actualBaseAmount,
 		ProviderCurrency: spec.ProviderCurrency,
 		OfficialAmount: map[string]any{
@@ -466,14 +516,14 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 			"rateDecimal": spec.RateDecimal,
 			"currency":    spec.ProviderCurrency,
 		},
-		ActualUsage: map[string]any{
-			"qty":     actualUsageQty,
-			"unit":    route.Unit,
-			"modelId": modelEntry.ModelID,
-		},
-		UpstreamRef: upstreamRef,
+		ActualUsage: actualUsagePayload,
+		UpstreamRef: settledRef,
 	})
 	if err != nil {
+		if !client.cfg.UpstreamSimulator {
+			pendingMeter(c, holdID, settledRef, "settlement_unconfirmed")
+			return
+		}
 		if streamed {
 			c.Abort()
 			return
@@ -505,8 +555,10 @@ func extractUsageFromParsedMap(parsed map[string]any) (int64, bool) {
 		if !hasOut {
 			outTok, hasOut = asInt64(usage["output_tokens"])
 		}
-		if (hasIn || hasOut) && inTok+outTok > 0 {
-			return inTok + outTok, true
+		imgTok, hasImg := asInt64(usage["image_tokens"])
+		vidTok, hasVid := asInt64(usage["video_tokens"])
+		if (hasIn || hasOut || hasImg || hasVid) && inTok+outTok+imgTok+vidTok > 0 {
+			return inTok + outTok + imgTok + vidTok, true
 		}
 	}
 	return 0, false
@@ -519,6 +571,11 @@ func extractActualUsageFromResponse(op string, respBody []byte, fallback int64) 
 	}
 	switch op {
 	case "image_generation":
+		if usage, ok := parsed["usage"].(map[string]any); ok {
+			if n, ok := asInt64(usage["generated_images"]); ok && n > 0 {
+				return n
+			}
+		}
 		if data, ok := parsed["data"].([]any); ok && len(data) > 0 {
 			return int64(len(data))
 		}
@@ -544,20 +601,21 @@ func extractActualUsageFromResponse(op string, respBody []byte, fallback int64) 
 	return fallback
 }
 
-func dispatchUpstream(c *gin.Context, client *Client, rawBody []byte, modelID, op string, estQty int64, upstreamRef, holdID, routeID string) (int, []byte, int64, bool, error) {
+func dispatchUpstream(c *gin.Context, client *Client, rawBody []byte, modelID, op string, estQty int64, upstreamRef, holdID, routeID string) (int, []byte, int64, bool, string, error) {
 	if simErr := strings.TrimSpace(c.GetHeader("X-Simulate-Upstream-Error")); simErr != "" && client.cfg.UpstreamSimulator {
 		code := http.StatusBadGateway
 		if n, err := strconv.Atoi(simErr); err == nil && n >= 400 && n < 600 {
 			code = n
 		}
-		return code, []byte(fmt.Sprintf(`{"error":"simulated_upstream_error","status":%d}`, code)), 0, false, fmt.Errorf("simulated upstream status %d", code)
+		return code, []byte(fmt.Sprintf(`{"error":"simulated_upstream_error","status":%d}`, code)), 0, false, "", fmt.Errorf("simulated upstream status %d", code)
 	}
 	if client.cfg.UpstreamBaseURL != "" {
 		req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, client.cfg.UpstreamBaseURL+c.Request.URL.Path, bytes.NewReader(rawBody))
 		if err != nil {
-			return http.StatusBadGateway, nil, 0, false, err
+			return http.StatusBadGateway, nil, 0, false, "", err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Request-Id", upstreamRef)
 		if client.cfg.UpstreamAPIKey != "" {
 			req.Header.Set("Authorization", "Bearer "+client.cfg.UpstreamAPIKey)
 		}
@@ -567,9 +625,14 @@ func dispatchUpstream(c *gin.Context, client *Client, rawBody []byte, modelID, o
 		}
 		resp, err := httpCli.Do(req)
 		if err != nil {
-			return http.StatusBadGateway, nil, 0, false, err
+			return http.StatusBadGateway, nil, 0, false, "", err
 		}
 		defer resp.Body.Close()
+
+		nativeID := strings.TrimSpace(resp.Header.Get(common.RequestIdKey))
+		if !nativeIDPattern.MatchString(nativeID) {
+			nativeID = ""
+		}
 
 		contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.Contains(contentType, "text/event-stream") {
@@ -578,6 +641,9 @@ func dispatchUpstream(c *gin.Context, client *Client, rawBody []byte, modelID, o
 			c.Header("Connection", "keep-alive")
 			c.Header("X-UniHub-Hold-Id", holdID)
 			c.Header("X-UniHub-Route-Id", routeID)
+			if nativeID != "" {
+				c.Header(common.RequestIdKey, nativeID)
+			}
 			c.Status(resp.StatusCode)
 
 			scanner := bufio.NewScanner(resp.Body)
@@ -618,9 +684,9 @@ func dispatchUpstream(c *gin.Context, client *Client, rawBody []byte, modelID, o
 			}
 			if scanErr := scanner.Err(); scanErr != nil && !errors.Is(scanErr, context.Canceled) {
 				if streamUsage > 0 {
-					return resp.StatusCode, nil, streamUsage, true, nil
+					return resp.StatusCode, nil, streamUsage, true, nativeID, nil
 				}
-				return resp.StatusCode, nil, 0, true, scanErr
+				return resp.StatusCode, nil, 0, true, nativeID, scanErr
 			}
 			actual := streamUsage
 			if actual <= 0 {
@@ -631,18 +697,18 @@ func dispatchUpstream(c *gin.Context, client *Client, rawBody []byte, modelID, o
 					actual = estQty
 				}
 			}
-			return resp.StatusCode, nil, actual, true, nil
+			return resp.StatusCode, nil, actual, true, nativeID, nil
 		}
 
 		out, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		if err != nil {
-			return http.StatusBadGateway, nil, 0, false, err
+			return http.StatusBadGateway, nil, 0, false, nativeID, err
 		}
 		actualQty := extractActualUsageFromResponse(op, out, estQty)
-		return resp.StatusCode, out, actualQty, false, nil
+		return resp.StatusCode, out, actualQty, false, nativeID, nil
 	}
 	if !client.cfg.UpstreamSimulator {
-		return http.StatusServiceUnavailable, []byte(`{"error":"upstream_not_configured"}`), 0, false, errors.New("upstream not configured")
+		return http.StatusServiceUnavailable, []byte(`{"error":"upstream_not_configured"}`), 0, false, "", errors.New("upstream not configured")
 	}
 	var payload any
 	switch op {
@@ -700,11 +766,11 @@ func dispatchUpstream(c *gin.Context, client *Client, rawBody []byte, modelID, o
 			"usage":    gin.H{"pages": estQty},
 		}
 	default:
-		return http.StatusBadRequest, []byte(`{"error":"unsupported_operation"}`), 0, false, errors.New("unsupported operation")
+		return http.StatusBadRequest, []byte(`{"error":"unsupported_operation"}`), 0, false, "", errors.New("unsupported operation")
 	}
 	out, err := common.Marshal(payload)
 	if err != nil {
-		return http.StatusInternalServerError, nil, 0, false, err
+		return http.StatusInternalServerError, nil, 0, false, "", err
 	}
-	return http.StatusOK, out, estQty, false, nil
+	return http.StatusOK, out, estQty, false, "", nil
 }
