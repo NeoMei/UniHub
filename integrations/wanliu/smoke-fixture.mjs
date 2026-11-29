@@ -19,7 +19,7 @@ export const grantCredits = 5;
 export const secret = () => randomBytes(32).toString('hex');
 const host = '127.0.0.1';
 
-async function serve(resources, handler) {
+export async function serve(resources, handler) {
   const server = createServer(handler);
   await new Promise((ok, fail) => server.once('error', fail).listen(0, host, ok));
   resources.defer(() => new Promise((ok, fail) => {
@@ -31,7 +31,7 @@ async function serve(resources, handler) {
 
 // A child gets only its fixture settings. In particular no ambient DB URLs, proxies,
 // provider credentials, .env files, or log directories are used by the bridge.
-function childProcess(resources, executable, args, cwd, env = {}) {
+export function childProcess(resources, executable, args, cwd, env = {}) {
   const child = spawn(executable, args, {
     cwd, stdio: 'ignore', env: { PATH: process.env.PATH, LC_ALL: 'C', ...env },
   });
@@ -50,7 +50,7 @@ function childProcess(resources, executable, args, cwd, env = {}) {
   return done;
 }
 
-async function ready(label, done, probe, signal) {
+export async function ready(label, done, probe, signal) {
   const deadline = Date.now() + 30_000;
   for (;;) {
     signal.throwIfAborted();
@@ -83,7 +83,10 @@ export async function startDatabase(resources, signal) {
   return { pool, dir };
 }
 
-export async function startUniHub(resources, pool, gatewayServiceToken) {
+export async function startUniHub(resources, pool, gatewayServiceToken, options = {}) {
+  const creditGrant = options.creditGrant ?? grantCredits;
+  const seedRoutes = options.routes ?? [{ modelId: model, routeId, operation: 'chat', unit: '1K tokens', minBillableQty: '0.001',
+    meterVersion, routerRateVersion, baseAmountDecimal: '0.027', unihubMultiplier: '1' }];
   let origin;
   origin = await serve(resources, (req, res) => {
     if (req.url !== '/.well-known/openid-configuration') return res.writeHead(404).end();
@@ -120,10 +123,9 @@ export async function startUniHub(resources, pool, gatewayServiceToken) {
     appName: 'Wanliu QA', appDescription: 'Disposable billing smoke', redirectUris: [`${origin}/callback`],
     operatorUserId: admin.userId, region: 'cn', currency: 'CNY', creditsPerCurrency: 200,
     personalCards: [{ tierId: 'qa_monthly', tierRank: 1, productType: 'membership',
-      rule: { billingCycle: 'monthly', priceMinor: 100, baseCredits: grantCredits },
+      rule: { billingCycle: 'monthly', priceMinor: 100, baseCredits: creditGrant },
       display: { name: 'QA membership', description: 'Local QA points', benefits: [] } }],
-    routes: [{ modelId: model, routeId, operation: 'chat', unit: '1K tokens', minBillableQty: '0.001',
-      meterVersion, routerRateVersion, baseAmountDecimal: '0.027', unihubMultiplier: '1' }],
+    routes: seedRoutes,
   });
   const { paymentOrder } = await payer.post('/api/wallet/recharges', { amountMinor: 100 }, 201);
   await payer.post(`/api/wallet/payment-orders/${paymentOrder.id}/sandbox-settle`, { providerTradeNo: randomUUID() });
@@ -135,7 +137,7 @@ export async function startUniHub(resources, pool, gatewayServiceToken) {
   return { internalURL, apiKey: key.plaintextKey, accountId: payer.activeAccountId, userId: payer.userId, appId: product.id };
 }
 
-export async function startBridge(resources, { dir, internalURL, gatewayServiceToken, upstream, calendar, signal }) {
+export async function startBridge(resources, { dir, internalURL, gatewayServiceToken, upstream, calendar, signal, environment = {} }) {
   // The Go executable accepts a port number, not a pre-bound socket.
   let url;
   { await using reservation = new AsyncDisposableStack(); url = await serve(reservation, () => {}); }
@@ -147,6 +149,7 @@ export async function startBridge(resources, { dir, internalURL, gatewayServiceT
     UNIHUB_REGION: 'cn', UNIHUB_CURRENCY: 'CNY', UNIHUB_UPSTREAM_SIMULATOR: 'false',
     UNIHUB_DEEPSEEK_CN_CALENDAR_JSON: calendar,
     UNIHUB_UPSTREAM_BASE_URL: upstream.url, UNIHUB_UPSTREAM_API_KEY: upstream.key,
+    ...environment,
   });
   // Authenticate this particular bridge before sending it the disposable payer key.
   await ready('New API', done, async () => {

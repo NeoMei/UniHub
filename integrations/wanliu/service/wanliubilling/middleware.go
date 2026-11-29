@@ -46,9 +46,6 @@ func Register(engine *gin.Engine, client *Client) {
 		return
 	}
 	engine.Use(Middleware(client))
-	engine.POST("/v1/ocr/parse", func(c *gin.Context) {
-		handleUniHubRequest(c, client)
-	})
 	engine.POST("/api/internal/unihub/keys/sync", HandleKeysSync(client))
 }
 
@@ -363,7 +360,8 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 		}
 	}
 	requestedModel, _ := bodyMap["model"].(string)
-	if !client.cfg.UpstreamSimulator && (c.Request.URL.Path != "/v1/chat/completions" || requestedModel != deepSeekPro) {
+	if !client.cfg.UpstreamSimulator && (mapping.Operation == "chat" || mapping.Operation == "responses") &&
+		(c.Request.URL.Path != "/v1/chat/completions" || requestedModel != deepSeekPro) {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "unsupported_billable_route"})
 		return
 	}
@@ -383,7 +381,11 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 		return
 	}
 	if !client.cfg.UpstreamSimulator {
-		handleDeepSeekChat(c, client, apiKey, catalog, route, rawBody)
+		if mapping.Operation == "chat" {
+			handleDeepSeekChat(c, client, apiKey, catalog, route, rawBody)
+		} else {
+			handleProductionRoute(c, client, apiKey, catalog, modelEntry, route, rawBody)
+		}
 		return
 	}
 	spec, ok := ResolveRouteSpec(client, catalog, modelEntry.ModelID, route)
