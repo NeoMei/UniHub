@@ -432,13 +432,13 @@ async function createStripeRefund({
     throw new Error(`Stripe refund failed (${response.status})`);
   }
   const json = JSON.parse(rawBody);
-  if (!json.id || json.object !== 'refund' || !['succeeded', 'pending', 'failed', 'canceled'].includes(json.status)
+  if (!json.id || json.object !== 'refund' || !['succeeded', 'pending', 'requires_action', 'failed', 'canceled'].includes(json.status)
     || json[targetField] !== providerTradeNo || json.amount !== Number(amountMinor)
     || json.currency !== currency.toLowerCase()) {
     throw new Error('Stripe refund response mismatch');
   }
   return {
-    status: json.status === 'succeeded' ? 'succeeded' : json.status === 'pending' ? 'processing' : 'failed',
+    status: json.status === 'succeeded' ? 'succeeded' : ['pending', 'requires_action'].includes(json.status) ? 'processing' : 'failed',
     providerRefundId: json.id,
     requestNo,
   };
@@ -464,8 +464,11 @@ async function queryStripeRefund(input) {
       throw new Error('Stripe refund could not be uniquely recovered');
     }
     const refund = matches[0];
+    if (!['succeeded', 'pending', 'requires_action', 'failed', 'canceled'].includes(refund.status)) {
+      throw new Error('Stripe refund recovery status mismatch');
+    }
     return {
-      status: refund.status === 'succeeded' ? 'succeeded' : refund.status === 'pending' ? 'processing' : 'failed',
+      status: refund.status === 'succeeded' ? 'succeeded' : ['pending', 'requires_action'].includes(refund.status) ? 'processing' : 'failed',
       providerRefundId: refund.id, requestNo,
     };
   }
@@ -477,13 +480,13 @@ async function queryStripeRefund(input) {
   if (!response.ok) throw new Error(`Stripe refund query failed (${response.status})`);
   const json = JSON.parse(rawBody);
   if (json.id !== providerRefundId || json.object !== 'refund'
-    || !['succeeded', 'pending', 'failed', 'canceled'].includes(json.status)
+    || !['succeeded', 'pending', 'requires_action', 'failed', 'canceled'].includes(json.status)
     || json.amount !== Number(amountMinor) || json.currency !== currency.toLowerCase()
     || (providerTradeNo.startsWith('pi_') ? json.payment_intent : json.charge) !== providerTradeNo) {
     throw new Error('Stripe refund query response mismatch');
   }
   return {
-    status: json.status === 'succeeded' ? 'succeeded' : json.status === 'pending' ? 'processing' : 'failed',
+    status: json.status === 'succeeded' ? 'succeeded' : ['pending', 'requires_action'].includes(json.status) ? 'processing' : 'failed',
     providerRefundId,
     requestNo: input.requestNo,
   };

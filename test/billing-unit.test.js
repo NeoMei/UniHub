@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { queryProviderRefund, refundProviderPayment, refundRequestNo } from '../src/payments/providers.js';
 import {
   allocateCreditUnits,
   creditsToUnits,
@@ -15,6 +17,37 @@ test('账区只接受匹配的支付渠道和币种', () => {
   assert.equal(providerAllowedForRegion('us', 'USD', 'stripe'), true);
   assert.equal(providerAllowedForRegion('us', 'USD', 'wechat'), false);
   assert.equal(providerAllowedForRegion('cn', 'USD', 'wechat'), false);
+});
+
+test('Stripe requires_action 保留退款预留并可从列表恢复', async (t) => {
+  const paymentOrderId = '123e4567-e89b-12d3-a456-426614174000';
+  const requestNo = refundRequestNo(paymentOrderId, 'requires-action-1');
+  const refund = {
+    id: 're_requires_action', object: 'refund', status: 'requires_action',
+    payment_intent: 'pi_requires_action', amount: 400, currency: 'usd',
+    metadata: { refundRequestNo: requestNo },
+  };
+  const provider = createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    if (request.method === 'POST' && request.url === '/v1/refunds') return response.end(JSON.stringify(refund));
+    if (request.method === 'GET' && request.url.startsWith('/v1/refunds?')) {
+      return response.end(JSON.stringify({ object: 'list', has_more: false, data: [refund] }));
+    }
+    response.writeHead(404).end('{}');
+  });
+  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => provider.close(resolve)));
+  const paymentConfig = { stripe: { secretKey: 'sk_test', apiBaseUrl: `http://127.0.0.1:${provider.address().port}` } };
+  const input = {
+    paymentOrderId, providerTradeNo: 'pi_requires_action', amountMinor: 400,
+    currency: 'USD', idempotencyKey: 'requires-action-1', requestNo,
+  };
+  const created = await refundProviderPayment('stripe', paymentConfig, input);
+  assert.equal(created.status, 'processing');
+  assert.equal(created.providerRefundId, refund.id);
+  const recovered = await queryProviderRefund('stripe', paymentConfig, input);
+  assert.equal(recovered.status, 'processing');
+  assert.equal(recovered.providerRefundId, refund.id);
 });
 
 test('现金和积分输入使用整数精度', () => {
