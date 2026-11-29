@@ -10,23 +10,29 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type Config struct {
-	Enabled           bool
-	InternalURL       string
-	ServiceToken      string
-	GatewayVersion    string
-	Region            string
-	Currency          string
-	ExecutorID        string
-	UpstreamSimulator bool
-	UpstreamBaseURL   string
-	UpstreamAPIKey    string
-	CatalogCacheTTL   time.Duration
+	Enabled            bool
+	InternalURL        string
+	ServiceToken       string
+	GatewayVersion     string
+	Region             string
+	Currency           string
+	ExecutorID         string
+	UpstreamSimulator  bool
+	UpstreamBaseURL    string
+	UpstreamAPIKey     string
+	OCRUpstreamBaseURL string
+	OCRUpstreamAPIKey  string
+	OCRUpstreamPath    string
+	OCRMaxPages        int
+	CatalogCacheTTL    time.Duration
 }
 
 func ConfigFromEnv() Config {
@@ -54,18 +60,32 @@ func ConfigFromEnv() Config {
 	if execID == "" {
 		execID = "wanliu"
 	}
+	ocrMaxPages := 100
+	if raw := strings.TrimSpace(os.Getenv("UNIHUB_OCR_MAX_PAGES")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= 10000 {
+			ocrMaxPages = parsed
+		}
+	}
+	ocrPath := strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_PATH"))
+	if ocrPath == "" {
+		ocrPath = "/v1/ocr/parse"
+	}
 	return Config{
-		Enabled:           strings.TrimSpace(os.Getenv("UNIHUB_V2_BILLING_ENABLED")) == "true",
-		InternalURL:       strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_INTERNAL_URL")), "/"),
-		ServiceToken:      strings.TrimSpace(os.Getenv("UNIHUB_GATEWAY_SERVICE_TOKEN")),
-		GatewayVersion:    gwVer,
-		Region:            region,
-		Currency:          currency,
-		ExecutorID:        execID,
-		UpstreamSimulator: strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_SIMULATOR")) == "true",
-		UpstreamBaseURL:   strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_BASE_URL")), "/"),
-		UpstreamAPIKey:    strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_API_KEY")),
-		CatalogCacheTTL:   time.Duration(ttlMs) * time.Millisecond,
+		Enabled:            strings.TrimSpace(os.Getenv("UNIHUB_V2_BILLING_ENABLED")) == "true",
+		InternalURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_INTERNAL_URL")), "/"),
+		ServiceToken:       strings.TrimSpace(os.Getenv("UNIHUB_GATEWAY_SERVICE_TOKEN")),
+		GatewayVersion:     gwVer,
+		Region:             region,
+		Currency:           currency,
+		ExecutorID:         execID,
+		UpstreamSimulator:  strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_SIMULATOR")) == "true",
+		UpstreamBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_BASE_URL")), "/"),
+		UpstreamAPIKey:     strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_API_KEY")),
+		OCRUpstreamBaseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_BASE_URL")), "/"),
+		OCRUpstreamAPIKey:  strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_API_KEY")),
+		OCRUpstreamPath:    ocrPath,
+		OCRMaxPages:        ocrMaxPages,
+		CatalogCacheTTL:    time.Duration(ttlMs) * time.Millisecond,
 	}
 }
 
@@ -214,6 +234,12 @@ type Client struct {
 }
 
 func NewClient(cfg Config) *Client {
+	if cfg.OCRMaxPages == 0 {
+		cfg.OCRMaxPages = 100
+	}
+	if cfg.OCRUpstreamPath == "" {
+		cfg.OCRUpstreamPath = "/v1/ocr/parse"
+	}
 	// Credentials are scoped to the configured origins. Surface redirects as errors.
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
@@ -351,46 +377,27 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 		if err != nil {
 			return nil, err
 		}
+		if c.cfg.OCRUpstreamBaseURL != "" && c.cfg.OCRUpstreamAPIKey != "" {
+			enabled["paddleocr-vl"] = true
+		}
 		visible := make([]CatalogModel, 0, len(res.Models))
 		for _, m := range res.Models {
 			if !enabled[m.ModelID] {
 				continue
 			}
 			if !c.cfg.UpstreamSimulator {
-				var supported []CatalogRoute
-				if m.ModelID == deepSeekPro {
-					if res.Region != "cn" || res.Currency != "CNY" {
-						continue
-					}
-					for _, route := range m.Routes {
-						if route.RouteID == proRoute && route.Operation == "chat" && route.Unit == "1K tokens" &&
-							route.MeterVersion == proMeter && route.RouterRateVersion == proRate {
-							supported = append(supported, route)
-						}
-					}
-				} else {
-					for _, route := range m.Routes {
-						if !isSupportedOperation(route.Operation) {
-							continue
-						}
-						if _, ok := ResolveRouteSpec(c, &res, m.ModelID, &route); ok {
-							supported = append(supported, route)
-						}
-					}
-				}
+				supported := c.supportedProductionRoutes(m, res)
 				if len(supported) == 0 {
 					continue
 				}
 				m.Routes = supported
-				ops := make([]string, 0, len(supported))
-				seenOps := make(map[string]bool, len(supported))
+				operations := make([]string, 0, len(supported))
 				for _, route := range supported {
-					if !seenOps[route.Operation] {
-						seenOps[route.Operation] = true
-						ops = append(ops, route.Operation)
+					if !slices.Contains(operations, route.Operation) {
+						operations = append(operations, route.Operation)
 					}
 				}
-				m.Operations = ops
+				m.Operations = operations
 			}
 			visible = append(visible, m)
 		}
@@ -403,6 +410,34 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 		c.mu.Unlock()
 	}
 	return &res, nil
+}
+
+func (c *Client) supportedProductionRoutes(model CatalogModel, catalog CatalogResponse) []CatalogRoute {
+	supported := make([]CatalogRoute, 0, len(model.Routes))
+	for _, route := range model.Routes {
+		if model.ModelID == deepSeekPro && catalog.Region == "cn" && catalog.Currency == "CNY" &&
+			route.RouteID == proRoute && route.Operation == "chat" && route.Unit == "1K tokens" &&
+			route.MeterVersion == proMeter && route.RouterRateVersion == proRate {
+			supported = append(supported, route)
+			continue
+		}
+		spec, ok := c.routes[route.RouteID]
+		if !ok || spec.ModelID != model.ModelID || spec.Operation != route.Operation ||
+			route.MeterVersion == "" || route.RouterRateVersion == "" {
+			continue
+		}
+		switch route.Operation {
+		case "embedding", "rerank", "image_generation", "multimodal_embedding", "ocr_parse":
+		default:
+			continue
+		}
+		if spec.IsPer1KTokens && route.Unit == "1K tokens" ||
+			route.Operation == "image_generation" && route.Unit == "张" ||
+			route.Operation == "ocr_parse" && route.Unit == "页" {
+			supported = append(supported, route)
+		}
+	}
+	return supported
 }
 
 // relayModels reads the same model list the native relay credential can actually call.
