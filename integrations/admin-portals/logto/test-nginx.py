@@ -26,6 +26,13 @@ class Upstream(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b'native')
 
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+        seen.append((self.path, self.headers, self.server.server_port))
+
 
 def serve(stack):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
@@ -44,11 +51,13 @@ def main():
         (directory / 'logs').mkdir()
         admin = serve(stack)
         management = serve(stack)
+        unihub = serve(stack)
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
         for name in ('cookies.http.conf', 'locations.conf', 'management.inc', 'proxy.inc'):
             data = (root / name).read_text().replace('127.0.0.1:13003', f'127.0.0.1:{admin}').replace('127.0.0.1:13004', f'127.0.0.1:{management}')
+            data = data.replace('127.0.0.1:14000', f'127.0.0.1:{unihub}')
             (conf / name).write_text(data)
         (directory / 'nginx.conf').write_text('''
 events {}
@@ -98,6 +107,21 @@ http {
         assert get('/auth/callback?code=fixture')[:2] == (200, b'UniHub')
         assert get('/authentic')[0] == 404
         assert not seen
+        for action in ('send', 'resend', 'verify'):
+            path = '/auth/code/' + action
+            conn = HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                conn.request('POST', path, body='csrf=test', headers={
+                    'Cookie': 'unihub_session=form', 'Origin': 'https://unihub.quukk.com',
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                })
+                response = conn.getresponse()
+                assert (response.status, response.read()) == (200, b'csrf=test')
+            finally:
+                conn.close()
+            uri, headers, upstream_port = seen.pop()
+            assert (uri, upstream_port) == (path, unihub)
+            assert headers['Cookie'] == 'unihub_session=form' and headers['Origin'] == 'https://unihub.quukk.com'
         cookies = 'unihub_session=op; _session_id=foreign; _SESSION=wrongcase; other=deny; _session=abc==; _session.sig=s; _interaction_resume=r; _logto={"appId":"admin-console"}'
         status, body, headers = get('/auth/denied', cookies, **{
             'X-Forwarded-Host': 'foreign.example', 'Authorization': 'Basic private', 'X-UniHub-Token': 'private'})
