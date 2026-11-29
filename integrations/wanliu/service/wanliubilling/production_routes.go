@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -13,6 +14,26 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
 )
+
+func productionResponseBodyLimit(operation string) int64 {
+	switch operation {
+	case "image_generation":
+		return 256 << 20
+	case "embedding", "multimodal_embedding", "ocr_parse":
+		return 64 << 20
+	default:
+		return 16 << 20
+	}
+}
+
+func boundedProductionResponseBody(reader io.Reader, operation string) ([]byte, error) {
+	limit := productionResponseBodyLimit(operation)
+	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if int64(len(body)) > limit {
+		return nil, errProEvidence
+	}
+	return body, err
+}
 
 func handleProductionRoute(c *gin.Context, client *Client, apiKey string, catalog *CatalogResponse, model *CatalogModel, route *CatalogRoute, rawBody []byte) {
 	upstreamBaseURL, upstreamAPIKey := client.cfg.UpstreamBaseURL, client.cfg.UpstreamAPIKey
@@ -99,7 +120,7 @@ func handleProductionRoute(c *gin.Context, client *Client, apiKey string, catalo
 	}
 	c.Header(common.RequestIdKey, nativeID)
 	log.Printf("UniHub native dispatch hold=%s upstreamRef=%s nativeRequestId=%s routeId=%s", holdID, dispatchRef, nativeID, route.RouteID)
-	body, readErr := boundedNativeBody(resp.Body)
+	body, readErr := boundedProductionResponseBody(resp.Body, route.Operation)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if readErr == nil && json.Valid(body) {
 			c.Header("X-UniHub-Billing-State", "reconciliation_required")

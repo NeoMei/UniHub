@@ -412,6 +412,14 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 	return &res, nil
 }
 
+var productionRouteVersions = map[string][2]string{
+	"ali:text-embedding-v4":  {"m_ali_emb_v4", "r_ali_v1"},
+	"ali:gte-rerank-v2":      {"m_ali_rerank_v2", "r_ali_v1"},
+	"volc:seedream-4.0":      {"m_volc_seedream_v1", "r_volc_v1"},
+	"ali:qwen3-vl-embedding": {"m_ali_vl_emb_v1", "r_ali_v1"},
+	"baidu:paddleocr-vl":     {"m_baidu_ocr_vl_v1", "r_baidu_v1"},
+}
+
 func (c *Client) supportedProductionRoutes(model CatalogModel, catalog CatalogResponse) []CatalogRoute {
 	supported := make([]CatalogRoute, 0, len(model.Routes))
 	for _, route := range model.Routes {
@@ -422,8 +430,9 @@ func (c *Client) supportedProductionRoutes(model CatalogModel, catalog CatalogRe
 			continue
 		}
 		spec, ok := c.routes[route.RouteID]
+		versions := productionRouteVersions[route.RouteID]
 		if !ok || spec.ModelID != model.ModelID || spec.Operation != route.Operation ||
-			route.MeterVersion == "" || route.RouterRateVersion == "" {
+			route.MeterVersion != versions[0] || route.RouterRateVersion != versions[1] {
 			continue
 		}
 		switch route.Operation {

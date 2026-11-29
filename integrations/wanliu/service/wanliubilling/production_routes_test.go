@@ -415,6 +415,33 @@ func TestAliMultimodalImageBoundsPreserveType(t *testing.T) {
 	require.Equal(t, int64(64*64+64), prepared.reservationQty)
 }
 
+func TestProductionRouteVersionsAndEmbeddingDimensions(t *testing.T) {
+	client := NewClient(Config{Region: "cn", Currency: "CNY"})
+	model := CatalogModel{ModelID: "text-embedding-v4", Routes: []CatalogRoute{{
+		RouteID: "ali:text-embedding-v4", Operation: "embedding", Unit: "1K tokens",
+		MeterVersion: "m_ali_emb_v4", RouterRateVersion: "r_ali_v1",
+	}}}
+	require.Len(t, client.supportedProductionRoutes(model, CatalogResponse{}), 1)
+	model.Routes[0].RouterRateVersion = "r_ali_future"
+	require.Empty(t, client.supportedProductionRoutes(model, CatalogResponse{}),
+		"an unknown rate version must not use the hardcoded legacy rate")
+
+	_, err := prepareProductionRequest("/v1/embeddings", "embedding", "text-embedding-v4",
+		[]byte(`{"model":"text-embedding-v4","input":"hello","dimensions":8192}`), Config{})
+	require.Error(t, err, "dimensions must have a response-size and billing bound")
+}
+
+func TestProductionResponseBodyLimits(t *testing.T) {
+	for _, operation := range []string{"image_generation", "embedding", "multimodal_embedding", "ocr_parse"} {
+		if productionResponseBodyLimit(operation) <= maxNativeBody {
+			t.Fatalf("%s uses the chat response limit and can discard paid output", operation)
+		}
+	}
+	if productionResponseBodyLimit("rerank") != 16<<20 {
+		t.Fatal("rerank responses should remain independently bounded")
+	}
+}
+
 func TestNativeRelayKeyDoesNotEnterUniHubOnlyOCRHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

@@ -23,6 +23,7 @@ const (
 	maxMultimodalImages     = 4
 	maxVisionDimension      = 2048
 	maxVisionPixels         = 4_000_000
+	maxEmbeddingDimensions  = 4096
 	maxReservationQuantity  = 100_000_000
 )
 
@@ -40,12 +41,20 @@ func prepareProductionRequest(path, operation, modelID string, raw []byte, cfg C
 	var err error
 	switch operation {
 	case "embedding":
-		prepared.reservationQty, err = embeddingReservation(raw)
+		if !validDimensions(raw) {
+			err = errUnboundedRequest
+		} else {
+			prepared.reservationQty, err = embeddingReservation(raw)
+		}
 		prepared.path = "/v1/embeddings"
 	case "rerank":
 		prepared, err = rerankProductionRequest(path, raw)
 	case "multimodal_embedding":
-		prepared, err = multimodalProductionRequest(path, modelID, raw)
+		if !validDimensions(raw) {
+			err = errUnboundedRequest
+		} else {
+			prepared, err = multimodalProductionRequest(path, modelID, raw)
+		}
 	case "image_generation":
 		prepared.reservationQty, err = imageGenerationReservation(raw)
 	case "ocr_parse":
@@ -58,6 +67,31 @@ func prepareProductionRequest(path, operation, modelID string, raw []byte, cfg C
 		return preparedProductionRequest{}, errUnboundedRequest
 	}
 	return prepared, nil
+}
+
+func validDimensions(raw []byte) bool {
+	var request struct {
+		Dimensions json.RawMessage `json:"dimensions"`
+	}
+	return common.Unmarshal(raw, &request) == nil && validDimension(request.Dimensions)
+}
+
+func validDimension(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return false
+	}
+	number, ok := value.(json.Number)
+	if !ok || strings.ContainsAny(number.String(), ".eE") {
+		return false
+	}
+	dimensions, err := strconv.ParseInt(number.String(), 10, 64)
+	return err == nil && dimensions > 0 && dimensions <= maxEmbeddingDimensions
 }
 
 func embeddingReservation(raw []byte) (int64, error) {
@@ -187,6 +221,9 @@ func multimodalProductionRequest(path, modelID string, raw []byte) (preparedProd
 		}
 		out := map[string]any{"model": modelID, "input": converted}
 		if dimension, ok := request.Parameters["dimension"]; ok {
+			if !validDimension(dimension) {
+				return prepared, errUnboundedRequest
+			}
 			out["dimensions"] = dimension
 		}
 		prepared.body, _ = common.Marshal(out)
