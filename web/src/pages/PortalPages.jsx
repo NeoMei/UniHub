@@ -3,6 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { AlertTriangle, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, Sparkles, Trash2, Wallet } from 'lucide-react';
 import { apiRequest, formatCredits, formatDateTime, formatMoney, ROLE_LABELS } from '../lib/api.js';
 import { NavLink } from '../components/Layout.jsx';
+import { HandoffActions } from './FocusPages.jsx';
 
 function StatusAlert({ message, tone = 'info', onClose }) {
   if (!message) return null;
@@ -24,6 +25,12 @@ function WechatPaymentQr({ value }) {
       <p className="text-xs text-[#142B35]/70">请使用微信扫码完成支付</p>
     </div>
   );
+}
+
+function walletRecoveryPath(paymentOrderId, handoff) {
+  const params = new URLSearchParams(handoff ? window.location.search : '');
+  params.set('paymentOrderId', paymentOrderId);
+  return `/console/wallet?${params.toString()}`;
 }
 
 export function ConsoleOverview({ session, publicApps, onNavigate }) {
@@ -126,7 +133,7 @@ export function ConsoleOverview({ session, publicApps, onNavigate }) {
   );
 }
 
-export function WalletPage({ session, onNavigate }) {
+export function WalletPage({ session, onNavigate, handoff }) {
   const [wallet, setWallet] = useState(null);
   const [orders, setOrders] = useState([]);
   const [ledger, setLedger] = useState([]);
@@ -242,6 +249,7 @@ export function WalletPage({ session, onNavigate }) {
 
   return (
     <div className="space-y-6">
+      <HandoffActions handoff={handoff} />
       <h1 className="text-xl font-bold text-[#142B35]">现金钱包与充值</h1>
       {statusMsg && <StatusAlert message={statusMsg.text} tone={statusMsg.tone} onClose={() => setStatusMsg(null)} />}
 
@@ -421,8 +429,8 @@ export function WalletPage({ session, onNavigate }) {
   );
 }
 
-export function StorePage({ session, publicApps, onNavigate }) {
-  const [appId, setAppId] = useState(publicApps[0]?.id ?? '');
+export function StorePage({ session, publicApps, onNavigate, handoff }) {
+  const [appId, setAppId] = useState(handoff?.appId ?? publicApps[0]?.id ?? '');
   const [storefront, setStorefront] = useState(null);
   const [subs, setSubs] = useState([]);
   const [quantity, setQuantity] = useState(2);
@@ -432,8 +440,9 @@ export function StorePage({ session, publicApps, onNavigate }) {
   const [statusMsg, setStatusMsg] = useState(null);
 
   useEffect(() => {
-    if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
-  }, [publicApps, appId]);
+    if (handoff?.appId) setAppId(handoff.appId);
+    else if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
+  }, [publicApps, appId, handoff?.appId]);
 
   async function loadStore() {
     if (!appId) return;
@@ -541,6 +550,7 @@ export function StorePage({ session, publicApps, onNavigate }) {
 
   return (
     <div className="space-y-6">
+      <HandoffActions handoff={handoff} />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-[#142B35]">应用商店与订阅升级</h1>
@@ -549,6 +559,7 @@ export function StorePage({ session, publicApps, onNavigate }) {
         <select
           value={appId}
           onChange={(e) => setAppId(e.target.value)}
+          disabled={Boolean(handoff)}
           className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm font-medium"
         >
           {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -564,7 +575,7 @@ export function StorePage({ session, publicApps, onNavigate }) {
             <div>需支付 {formatMoney(lowBalanceInfo.amountMinor, session.currency)}，当前可用 {formatMoney(lowBalanceInfo.availableMinor, session.currency)}。{lowBalanceInfo.canRecharge === false ? '您当前无企业充值权限，请联系管理员充值后再试。' : ''}</div>
           </div>
           {lowBalanceInfo.canRecharge !== false && (
-            <NavLink href={`/console/wallet?paymentOrderId=${encodeURIComponent(lowBalanceInfo.paymentOrder.id)}`} onNavigate={onNavigate} className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
+            <NavLink href={walletRecoveryPath(lowBalanceInfo.paymentOrder.id, handoff)} onNavigate={onNavigate} className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
               前往充值后继续购买
             </NavLink>
           )}
@@ -628,6 +639,8 @@ export function StorePage({ session, publicApps, onNavigate }) {
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
         {(storefront?.cards ?? []).map((card) => {
           const isCurrent = currentSub?.tierId === card.tierId;
+          const isHandoffProduct = handoff?.action === 'checkout'
+            && (card.tierId === handoff.tierId || card.cardId === handoff.skuId);
           const canUpgrade = Boolean(
             session.activeAccount?.kind === 'personal'
             && currentSub
@@ -636,11 +649,12 @@ export function StorePage({ session, publicApps, onNavigate }) {
               || (card.tierRank === currentSub.tierRank && currentSub.billingCycle === 'monthly' && card.rule.billingCycle === 'yearly' && card.tierId !== currentSub.tierId)),
           );
           return (
-            <div key={card.cardId} className="flex flex-col justify-between rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
+            <div key={card.cardId} className={`flex flex-col justify-between rounded-2xl border bg-white p-6 space-y-4 ${isHandoffProduct ? 'border-[#087F8C] ring-2 ring-[#087F8C]/15' : 'border-[#DEE8EC]'}`}>
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-base font-bold text-[#142B35]">{card.display.name}</span>
                   {isCurrent && <span className="rounded-full bg-[#35C4A3]/20 px-2.5 py-0.5 text-xs font-semibold text-[#087F8C]">当前套餐</span>}
+                  {isHandoffProduct && <span className="rounded-full bg-[#087F8C]/10 px-2.5 py-0.5 text-xs font-semibold text-[#087F8C]">本次交接商品</span>}
                 </div>
                 <p className="text-xs text-[#142B35]/70">{card.display.description}</p>
                 <div className="pt-1 text-2xl font-bold tabular-nums text-[#087F8C]">
@@ -736,8 +750,8 @@ export function ModelsPage({ session, publicApps }) {
   );
 }
 
-export function KeysPage({ session, publicApps }) {
-  const [appId, setAppId] = useState(publicApps[0]?.id ?? '');
+export function KeysPage({ session, publicApps, handoff }) {
+  const [appId, setAppId] = useState(handoff?.appId ?? publicApps[0]?.id ?? '');
   const [keys, setKeys] = useState([]);
   const [keyName, setKeyName] = useState('工作流统一密钥');
   const [createdPlain, setCreatedPlain] = useState('');
@@ -745,8 +759,9 @@ export function KeysPage({ session, publicApps }) {
   const [statusMsg, setStatusMsg] = useState(null);
 
   useEffect(() => {
-    if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
-  }, [publicApps, appId]);
+    if (handoff?.appId) setAppId(handoff.appId);
+    else if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
+  }, [publicApps, appId, handoff?.appId]);
 
   async function loadKeys() {
     if (!appId) return;
@@ -807,9 +822,10 @@ export function KeysPage({ session, publicApps }) {
 
   return (
     <div className="space-y-6">
+      <HandoffActions handoff={handoff} />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-xl font-bold text-[#142B35]">统一 API Key 管理</h1>
-        <select value={appId} onChange={(e) => setAppId(e.target.value)} className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm">
+        <select value={appId} onChange={(e) => setAppId(e.target.value)} disabled={Boolean(handoff)} className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm">
           {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
       </div>
