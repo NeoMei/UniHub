@@ -386,6 +386,35 @@ func TestProductionRejectsUnboundedRequestsBeforeHoldAndUpstream(t *testing.T) {
 	}
 }
 
+func TestAliMultimodalImageBoundsPreserveType(t *testing.T) {
+	const path = "/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
+	body := func(contents []map[string]string) []byte {
+		raw, err := common.Marshal(map[string]any{
+			"model": "qwen3-vl-embedding",
+			"input": map[string]any{"contents": contents},
+		})
+		require.NoError(t, err)
+		return raw
+	}
+
+	_, err := prepareProductionRequest(path, "multimodal_embedding", "qwen3-vl-embedding",
+		body([]map[string]string{{"image": "https://example.invalid/image.png"}}), Config{})
+	require.Error(t, err, "remote images must not be treated as a short text reservation")
+
+	fiveImages := []map[string]string{
+		{"image": productionTestImageDataURI}, {"image": productionTestImageDataURI},
+		{"image": productionTestImageDataURI}, {"image": productionTestImageDataURI},
+		{"image": productionTestImageDataURI},
+	}
+	_, err = prepareProductionRequest(path, "multimodal_embedding", "qwen3-vl-embedding", body(fiveImages), Config{})
+	require.Error(t, err, "the image count limit must apply to the Ali request shape")
+
+	prepared, err := prepareProductionRequest(path, "multimodal_embedding", "qwen3-vl-embedding",
+		body([]map[string]string{{"image": productionTestImageDataURI}}), Config{})
+	require.NoError(t, err)
+	require.Equal(t, int64(64*64+64), prepared.reservationQty)
+}
+
 func TestNativeRelayKeyDoesNotEnterUniHubOnlyOCRHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

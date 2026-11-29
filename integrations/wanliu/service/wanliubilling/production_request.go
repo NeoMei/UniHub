@@ -176,7 +176,9 @@ func multimodalProductionRequest(path, modelID string, raw []byte) (preparedProd
 				items = append(items, rawText)
 				converted = append(converted, content.Text)
 			case content.Image != "" && content.Text == "" && content.Video == "":
-				rawImage, _ := common.Marshal(content.Image)
+				rawImage, _ := common.Marshal(map[string]any{
+					"type": "image_url", "image_url": map[string]any{"url": content.Image},
+				})
 				items = append(items, rawImage)
 				converted = append(converted, map[string]any{"type": "image_url", "image_url": map[string]any{"url": content.Image}})
 			default:
@@ -217,30 +219,25 @@ func multimodalProductionRequest(path, modelID string, raw []byte) (preparedProd
 			continue
 		}
 		var imageURL string
-		if path == "/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding" {
-			imageURL = string(item)
-			_ = common.Unmarshal(item, &imageURL)
-		} else {
-			var object struct {
-				Type     string `json:"type"`
-				Text     string `json:"text"`
-				ImageURL struct {
-					URL string `json:"url"`
-				} `json:"image_url"`
-				VideoURL json.RawMessage `json:"video_url"`
-			}
-			if common.Unmarshal(item, &object) != nil || (object.Type != "image_url" && object.Type != "text") || len(object.VideoURL) > 0 {
+		var object struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			ImageURL struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+			VideoURL json.RawMessage `json:"video_url"`
+		}
+		if common.Unmarshal(item, &object) != nil || (object.Type != "image_url" && object.Type != "text") || len(object.VideoURL) > 0 {
+			return prepared, errUnboundedRequest
+		}
+		if object.Type == "text" {
+			bound, err := textReservation(object.Text)
+			if err != nil || !addReservation(&total, bound) {
 				return prepared, errUnboundedRequest
 			}
-			if object.Type == "text" {
-				bound, err := textReservation(object.Text)
-				if err != nil || !addReservation(&total, bound) {
-					return prepared, errUnboundedRequest
-				}
-				continue
-			}
-			imageURL = object.ImageURL.URL
+			continue
 		}
+		imageURL = object.ImageURL.URL
 		images++
 		if images > maxMultimodalImages {
 			return prepared, errUnboundedRequest
