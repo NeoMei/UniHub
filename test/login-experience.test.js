@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import pg from 'pg';
 import { buildApp } from '../src/app.js';
+import { clearSignInExperienceCache } from '../src/logto-experience.js';
 
 async function testDatabase(t) {
   const connectionString = process.env.UNIHUB_TEST_DATABASE_URL;
@@ -109,13 +110,18 @@ async function createExperienceEnv(t, behavior = {}) {
         return send(200, { redirectTo: new URL('/oidc/auth/resume', url).href });
       }
     }
+    if (url.pathname === '/api/.well-known/sign-in-exp') {
+      if (state.behavior.signInExp) return send(200, state.behavior.signInExp);
+      return send(404, { error: 'not_found' });
+    }
     if (url.pathname.startsWith('/api/experience')) {
       calls.push(`${request.method} ${url.pathname}`);
       assert.equal(request.headers.cookie, 'interaction=exp1');
       const body = await readJson();
       if (url.pathname === '/api/experience') {
         assert.equal(request.method, 'PUT');
-        assert.ok(['Register', 'SignIn'].includes(body.interactionEvent));
+        assert.ok(['Register', 'SignIn', 'ForgotPassword'].includes(body.interactionEvent));
+        state.lastEvent = body.interactionEvent;
         return send(204);
       }
       if (url.pathname === '/api/experience/verification/password' || url.pathname === '/api/experience/verification/new-password-identity') {
@@ -127,8 +133,26 @@ async function createExperienceEnv(t, behavior = {}) {
         }
         return send(200, { verificationId: 'vid-1' });
       }
+      if (url.pathname === '/api/experience/verification/verification-code') {
+        if (state.behavior.codeSendError) {
+          return send(state.behavior.codeSendError.status, state.behavior.codeSendError.body);
+        }
+        return send(200, { verificationId: 'vid-code-1' });
+      }
+      if (url.pathname === '/api/experience/verification/verification-code/verify') {
+        if (body.code !== '123456') {
+          return send(400, { code: 'verification_code.code_mismatch' });
+        }
+        return send(200, { verificationId: 'vid-code-verified' });
+      }
       if (url.pathname === '/api/experience/identification') {
-        assert.equal(body.verificationId, 'vid-1');
+        assert.ok(['vid-1', 'vid-code-verified'].includes(body.verificationId));
+        return send(204);
+      }
+      if (url.pathname === '/api/experience/profile') {
+        return send(204);
+      }
+      if (url.pathname === '/api/experience/profile/password' && request.method === 'PUT') {
         return send(204);
       }
       if (url.pathname === '/api/experience/verification/totp/verify') {
@@ -142,6 +166,9 @@ async function createExperienceEnv(t, behavior = {}) {
         return send(200, { verificationId: 'vid-backup' });
       }
       if (url.pathname === '/api/experience/submit') {
+        if (state.lastEvent === 'ForgotPassword') {
+          return send(204);
+        }
         if (state.behavior.submit403) {
           return send(403, state.behavior.submit403);
         }
@@ -168,9 +195,10 @@ async function createExperienceEnv(t, behavior = {}) {
       }
       const now = Math.floor(Date.now() / 1000);
       const header = { alg: 'ES384', kid: 'fixture' };
+      const extraClaims = state.behavior.idTokenClaims ?? { name: 'Test User', email: 'test@example.test' };
       const payload = {
         iss: issuer, aud: clientId, sub: subject, iat: now, exp: now + 600,
-        nonce: attempt.searchParams.get('nonce'), name: 'Test User', email: 'test@example.test',
+        nonce: attempt.searchParams.get('nonce'), ...extraClaims,
       };
       const unsigned = [header, payload].map((item) => Buffer.from(JSON.stringify(item)).toString('base64url')).join('.');
       const signature = sign('sha384', Buffer.from(unsigned), { key: privateKey, dsaEncoding: 'ieee-p1363' });
@@ -592,4 +620,125 @@ test('支持保留同一交互 CookieJar 完成 TOTP 与备用码两步验证并
   });
   assert.equal(totpOk.statusCode, 303);
   assert.ok(env.calls.includes('POST /api/experience/verification/totp/verify'));
+});
+
+test('注册校验确认密码并在仅用户名注册后回退展示 username', async (t) => {
+  clearSignInExperienceCache();
+  const env = await createExperienceEnv(t, {
+    idTokenClaims: { username: 'alice_01' },
+  });
+  const form = await env.app.inject('/register');
+  assert.equal(form.statusCode, 200);
+  assert.match(form.body, /name="confirmPassword"/);
+
+  const mismatch = await env.app.inject({
+    method: 'POST', url: '/register', cookies: cookiePair(form),
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(form.body), username: 'alice_01', password: 'correct-password', confirmPassword: 'other-password' },
+  });
+  assert.equal(mismatch.statusCode, 422);
+  assert.match(mismatch.body, /两次输入的密码不一致/);
+  assert.match(mismatch.body, /value="alice_01"/);
+
+  const ok = await env.app.inject({
+    method: 'POST', url: '/register', cookies: cookiePair(form),
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(form.body), username: 'alice_01', password: 'correct-password', confirmPassword: 'correct-password' },
+  });
+  assert.equal(ok.statusCode, 303);
+  const cb = await env.app.inject({ url: ok.headers.location, cookies: cookiePair(ok) });
+  assert.equal(cb.statusCode, 303);
+  const session = await env.app.inject({ url: '/api/session', cookies: cookiePair(cb) });
+  assert.equal(session.statusCode, 200);
+  assert.equal(session.json().user.name, 'alice_01');
+});
+
+test('支持邮箱/手机验证码注册、验证码登录、找回密码及安全隔离校验', async (t) => {
+  clearSignInExperienceCache();
+  const fullExp = {
+    signInMode: 'SignInAndRegister',
+    signUp: { identifiers: ['email', 'phone', 'username'], password: true, verify: true },
+    signIn: {
+      methods: [
+        { identifier: 'email', password: true, verificationCode: true },
+        { identifier: 'phone', password: false, verificationCode: true },
+        { identifier: 'username', password: true, verificationCode: false },
+      ],
+    },
+    forgotPassword: { email: true, phone: true },
+    passwordPolicy: { length: { min: 8 } },
+  };
+  const env = await createExperienceEnv(t, { signInExp: fullExp });
+
+  // 1. Email verification code registration
+  const regPage = await env.app.inject('/register?method=email');
+  assert.equal(regPage.statusCode, 200);
+  assert.match(regPage.body, /action="\/auth\/code\/send"/);
+
+  // Attempting to bypass email verification via POST /register is rejected
+  const bypass = await env.app.inject({
+    method: 'POST', url: '/register', cookies: cookiePair(regPage),
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(regPage.body), identifierType: 'email', identifier: 'alice@example.com', password: 'correct-password', confirmPassword: 'correct-password' },
+  });
+  assert.equal(bypass.statusCode, 422);
+  assert.match(bypass.body, /需先完成验证码校验/);
+
+  // Cross-intent replay is rejected with 403
+  const wrongIntent = await env.app.inject({
+    method: 'POST', url: '/auth/code/send', cookies: cookiePair(regPage),
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(regPage.body), intent: 'login', identifierType: 'email', identifier: 'alice@example.com' },
+  });
+  assert.equal(wrongIntent.statusCode, 403);
+
+  const sendCode = await env.app.inject({
+    method: 'POST', url: '/auth/code/send', cookies: cookiePair(regPage),
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(regPage.body), intent: 'register', identifierType: 'email', identifier: 'alice@example.com' },
+  });
+  assert.equal(sendCode.statusCode, 200);
+  assert.match(sendCode.body, /action="\/auth\/code\/verify"/);
+  const verifyCookies = cookiePair(sendCode);
+  const verifyCsrf = extractCsrf(sendCode.body);
+
+  // Immediate resend hits cooldown (429)
+  const tooFast = await env.app.inject({
+    method: 'POST', url: '/auth/code/resend', cookies: verifyCookies,
+    headers: { origin: env.origin.origin },
+    payload: { csrf: verifyCsrf },
+  });
+  assert.equal(tooFast.statusCode, 429);
+
+  // Complete registration via verification code + password
+  const verifiedReg = await env.app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: verifyCookies,
+    headers: { origin: env.origin.origin },
+    payload: { csrf: verifyCsrf, code: '123456', password: 'correct-password', confirmPassword: 'correct-password' },
+  });
+  assert.equal(verifiedReg.statusCode, 303);
+  assert.match(verifiedReg.headers.location, /^\/auth\/callback\?/);
+  assert.ok(env.calls.includes('POST /api/experience/profile'));
+
+  // 2. Forgot password preserves return target and redirects back to /login?reset=1
+  const forgotPage = await env.app.inject('/forgot-password?portal=llmrouter');
+  assert.equal(forgotPage.statusCode, 200);
+  const forgotSend = await env.app.inject({
+    method: 'POST', url: '/auth/code/send', cookies: cookiePair(forgotPage),
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(forgotPage.body), intent: 'forgot_password', identifierType: 'email', identifier: 'alice@example.com' },
+  });
+  assert.equal(forgotSend.statusCode, 200);
+  const forgotDone = await env.app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: cookiePair(forgotSend),
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(forgotSend.body), code: '123456', password: 'NewPassword123!', confirmPassword: 'NewPassword123!' },
+  });
+  assert.equal(forgotDone.statusCode, 303);
+  assert.equal(forgotDone.headers.location, '/login?portal=llmrouter&reset=1');
+  assert.ok(env.calls.includes('PUT /api/experience/profile/password'));
+
+  const resetBanner = await env.app.inject(forgotDone.headers.location);
+  assert.equal(resetBanner.statusCode, 200);
+  assert.match(resetBanner.body, /密码已重置/);
 });

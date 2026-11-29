@@ -31,13 +31,21 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
                   <ArrowRight className="h-4 w-4" />
                 </NavLink>
               ) : (
-                <a
-                  href="/login"
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#087F8C] px-5 py-3 text-sm font-semibold text-white hover:bg-[#066973]"
-                >
-                  登录 UniHub 开始使用
-                  <ArrowRight className="h-4 w-4" />
-                </a>
+                <>
+                  <a
+                    href="/register"
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#087F8C] px-5 py-3 text-sm font-semibold text-white hover:bg-[#066973]"
+                  >
+                    注册 UniHub 账号
+                    <ArrowRight className="h-4 w-4" />
+                  </a>
+                  <a
+                    href="/login"
+                    className="inline-flex items-center gap-2 rounded-xl border border-[#087F8C] bg-white px-5 py-3 text-sm font-semibold text-[#087F8C] hover:bg-[#F3F8FA]"
+                  >
+                    已有账号登录
+                  </a>
+                </>
               )}
               <NavLink
                 href="/docs"

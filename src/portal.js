@@ -1,7 +1,72 @@
+import { defaultSignInExperience } from './logto-experience.js';
+
 const htmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
 function escape(value) {
-  return value.replace(/[&<>"']/g, (character) => htmlEntities[character]);
+  return String(value ?? '').replace(/[&<>"']/g, (character) => htmlEntities[character]);
+}
+
+function contextParams({ handoff, returnTo = '/' }) {
+  if (handoff) {
+    return new URLSearchParams({
+      app_id: handoff.appId,
+      redirect_uri: handoff.redirectUri,
+      state: handoff.state,
+    });
+  }
+  if (returnTo.startsWith('/handoff?')) {
+    return new URLSearchParams({ return_to: returnTo });
+  }
+  return new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
+}
+
+function buildPageUrl(basePath, form, extra = {}) {
+  const params = contextParams(form);
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, String(value));
+    }
+  }
+  return basePath + (params.size ? `?${params}` : '');
+}
+
+const identifierMeta = {
+  username: {
+    tabLabel: '用户名',
+    label: '用户名',
+    inputType: 'text',
+    autocomplete: 'username',
+    placeholder: '如 alice_01',
+    hint: '以字母或下划线开头，仅支持英文字母、数字和下划线。',
+  },
+  email: {
+    tabLabel: '邮箱',
+    label: '邮箱地址',
+    inputType: 'email',
+    autocomplete: 'email',
+    placeholder: 'you@example.com',
+    hint: '请输入常用邮箱，用于接收验证码和账号通知。',
+  },
+  phone: {
+    tabLabel: '手机号',
+    label: '手机号',
+    inputType: 'tel',
+    autocomplete: 'tel',
+    placeholder: '13800138000 或 +8613800138000',
+    hint: '支持中国大陆 11 位手机号，或带国际区号的手机号。',
+  },
+};
+
+function renderIdentityShell({ title, heading, subtitle = '', bodyHtml }) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escape(title)}</title><link rel="stylesheet" href="/portal.css"></head>
+<body class="identity-page"><main class="portal identity-card">
+<a class="identity-brand" aria-label="UniHub 首页" href="/"><img alt="UniHub" width="116" src="/assets/unihub-logo-v1.png"></a>
+<h1>${escape(heading)}</h1>
+${subtitle ? `<p class="identity-subtitle">${escape(subtitle)}</p>` : ''}
+${bodyHtml}
+</main></body></html>`;
 }
 
 function accountSelector({ accounts, activeAccount, csrf }) {
@@ -51,7 +116,10 @@ export function renderPortalMain(context, failed) {
           <button type="submit">退出登录</button>
         </form>` : `
         ${failed ? '<p role="alert">登录未完成，请重试。</p>' : ''}
-        <a class="action" href="/login">登录 UniHub</a>`}
+        <div class="portal-actions">
+          <a class="action" href="/login">登录 UniHub</a>
+          <a class="action action-secondary" href="/register">注册账号</a>
+        </div>`}
     </main>`;
 }
 
@@ -70,31 +138,213 @@ export function renderPortal(context, failed) {
 </html>`;
 }
 
-export function renderLoginForm({ registering, csrf, returnTo, handoff }, message = '') {
+function passwordHintText(policy) {
+  const minLen = policy?.minLength ?? 8;
+  const charTypes = policy?.characterTypesMin ?? 1;
+  if (charTypes > 1) {
+    return `至少 ${minLen} 位字符，且包含至少 ${charTypes} 种字符类型（大小写字母、数字、符号）。`;
+  }
+  return `至少 ${minLen} 位字符，建议包含字母与数字。`;
+}
+
+export function renderLoginForm(form, message = '', { notice = '', identifierValue = '' } = {}) {
+  const {
+    registering,
+    csrf,
+    capabilities = defaultSignInExperience(),
+    identifierType = 'username',
+    authMode = 'password',
+    region = 'cn',
+  } = form;
   const title = registering ? '创建 UniHub 账号' : '登录 UniHub';
-  const other = registering ? '/login' : '/register';
-  const context = handoff ? new URLSearchParams({
-    app_id: handoff.appId, redirect_uri: handoff.redirectUri, state: handoff.state,
-  }) : returnTo.startsWith('/handoff?')
-    ? new URLSearchParams({ return_to: returnTo })
-    : new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
-  const switchUrl = other + (context.size ? '?' + context : '');
-  return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title><link rel="stylesheet" href="/portal.css"></head>
-<body class="identity-page"><main class="portal identity-card">
-<a class="identity-brand" aria-label="UniHub 首页" href="/"><img alt="UniHub" width="116" src="/assets/unihub-logo-v1.png"></a>
-<h1>${title}</h1>
-${message ? '<p role="alert">' + escape(message) + '</p>' : ''}
-<form method="post" action="${registering ? '/register' : '/login'}">
+  const currentPath = registering ? '/register' : '/login';
+  const otherPath = registering ? '/login' : '/register';
+  const switchUrl = buildPageUrl(otherPath, form);
+  const meta = identifierMeta[identifierType] ?? identifierMeta.username;
+  const phonePlaceholder = region === 'us' ? '+1 415 555 0100' : meta.placeholder;
+
+  if (registering && !capabilities.registrationEnabled) {
+    return renderIdentityShell({
+      title,
+      heading: title,
+      bodyHtml: `<p role="alert">当前站点暂未开放自助注册，请直接登录或联系管理员。</p>
+<p>已有账号？ <a href="${escape(switchUrl)}">返回登录</a></p>`,
+    });
+  }
+
+  const availableIdentifiers = registering
+    ? capabilities.signUp.identifiers
+    : capabilities.signIn.methods.map((m) => m.identifier);
+  const uniqueIdentifiers = [...new Set(availableIdentifiers)];
+  const tabsHtml = uniqueIdentifiers.length > 1
+    ? `<nav class="identity-tabs" aria-label="账号方式">${uniqueIdentifiers.map((id) => {
+      const tab = identifierMeta[id] ?? identifierMeta.username;
+      const href = buildPageUrl(currentPath, form, { method: id });
+      const active = id === identifierType ? ' aria-current="page"' : '';
+      return `<a href="${escape(href)}"${active}>${escape(tab.tabLabel)}</a>`;
+    }).join('')}</nav>`
+    : '';
+
+  const currentSignInMethod = !registering
+    ? capabilities.signIn.methods.find((m) => m.identifier === identifierType)
+    : null;
+  const useCodeFlow = registering
+    ? (identifierType === 'email' || identifierType === 'phone') && capabilities.signUp.verify
+    : authMode === 'code' && Boolean(currentSignInMethod?.verificationCode);
+
+  const canSwitchAuthMode = !registering && currentSignInMethod?.password && currentSignInMethod?.verificationCode;
+  const toggleModeUrl = canSwitchAuthMode
+    ? buildPageUrl('/login', form, { method: identifierType, mode: useCodeFlow ? 'password' : 'code' })
+    : '';
+
+  const forgotEnabled = Boolean(capabilities.forgotPassword?.email || capabilities.forgotPassword?.phone);
+  const forgotUrl = !registering && forgotEnabled ? buildPageUrl('/forgot-password', form) : '';
+
+  const alertsHtml = `${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}`;
+  const inputName = identifierType === 'username' ? 'username' : 'identifier';
+  const inputPlaceholder = identifierType === 'phone' ? phonePlaceholder : meta.placeholder;
+
+  let formHtml;
+  if (useCodeFlow) {
+    formHtml = `<form method="post" action="/auth/code/send">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
-<label for="username">用户名</label>
-<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-<label for="password">密码</label>
-<input id="password" name="password" type="password" autocomplete="${registering ? 'new-password' : 'current-password'}" required>
+<input type="hidden" name="intent" value="${registering ? 'register' : 'login'}">
+<input type="hidden" name="identifierType" value="${escape(identifierType)}">
+<label for="identifier">${escape(meta.label)}</label>
+<input id="identifier" name="identifier" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
+<p class="field-hint">${escape(meta.hint)}</p>
 <small>继续即表示同意 UniHub 使用你的基本资料和邮箱识别账号。</small>
-<button type="submit">${registering ? '注册' : '登录'}</button></form>
-<p>${registering ? '已有账号？' : '还没有账号？'} <a href="${escape(switchUrl)}">${registering ? '登录' : '注册'}</a></p></main></body></html>`;
+<button type="submit">获取验证码</button></form>`;
+  } else {
+    const minLen = capabilities.passwordPolicy?.minLength ?? 8;
+    formHtml = `<form method="post" action="${currentPath}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<input type="hidden" name="identifierType" value="${escape(identifierType)}">
+<label for="${escape(inputName)}">${escape(meta.label)}</label>
+<input id="${escape(inputName)}" name="${escape(inputName)}" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
+${registering ? `<p class="field-hint">${escape(meta.hint)}</p>` : ''}
+<label for="password">密码</label>
+<input id="password" name="password" type="password"${registering ? ` minlength="${minLen}"` : ''} autocomplete="${registering ? 'new-password' : 'current-password'}" required>
+${registering ? `<p class="field-hint">${escape(passwordHintText(capabilities.passwordPolicy))}</p>
+<label for="confirm-password">确认密码</label>
+<input id="confirm-password" name="confirmPassword" type="password" minlength="${minLen}" autocomplete="new-password" required>` : ''}
+<small>继续即表示同意 UniHub 使用你的基本资料和邮箱识别账号。</small>
+<button type="submit">${registering ? '注册' : '登录'}</button></form>`;
+  }
+
+  const auxLinks = [];
+  if (toggleModeUrl) {
+    auxLinks.push(`<a href="${escape(toggleModeUrl)}">${useCodeFlow ? '改用密码登录' : '改用验证码登录'}</a>`);
+  }
+  if (forgotUrl) {
+    auxLinks.push(`<a href="${escape(forgotUrl)}">忘记密码？</a>`);
+  }
+  const auxHtml = auxLinks.length ? `<div class="identity-links">${auxLinks.join('')}</div>` : '';
+  const footerHtml = registering || capabilities.registrationEnabled
+    ? `<p>${registering ? '已有账号？' : '还没有账号？'} <a href="${escape(switchUrl)}">${registering ? '登录' : '注册'}</a></p>`
+    : '';
+
+  return renderIdentityShell({
+    title,
+    heading: title,
+    subtitle: registering ? '一个 UniHub 账号通行全系应用、钱包与模型 API Key。' : '',
+    bodyHtml: `${tabsHtml}${alertsHtml}${formHtml}${auxHtml}${footerHtml}`,
+  });
+}
+
+export function renderForgotPasswordForm(form, message = '', { notice = '', identifierValue = '' } = {}) {
+  const {
+    csrf,
+    capabilities = defaultSignInExperience(),
+    identifierType = 'email',
+    region = 'cn',
+  } = form;
+  const loginUrl = buildPageUrl('/login', form);
+  const enabledTypes = [];
+  if (capabilities.forgotPassword?.email) enabledTypes.push('email');
+  if (capabilities.forgotPassword?.phone) enabledTypes.push('phone');
+
+  if (!enabledTypes.length) {
+    return renderIdentityShell({
+      title: '找回密码 · UniHub',
+      heading: '找回密码',
+      subtitle: '通过已绑定的邮箱或手机号验证码重置登录密码。',
+      bodyHtml: `<p role="alert">当前认证服务尚未开启邮箱或短信找回密码通道，请联系管理员协助重置密码。</p>
+<p><a href="${escape(loginUrl)}">返回登录</a></p>`,
+    });
+  }
+
+  const activeType = enabledTypes.includes(identifierType) ? identifierType : enabledTypes[0];
+  const meta = identifierMeta[activeType];
+  const placeholder = activeType === 'phone' && region === 'us' ? '+1 415 555 0100' : meta.placeholder;
+  const tabsHtml = enabledTypes.length > 1
+    ? `<nav class="identity-tabs" aria-label="找回方式">${enabledTypes.map((id) => {
+      const tab = identifierMeta[id];
+      const href = buildPageUrl('/forgot-password', form, { method: id });
+      const active = id === activeType ? ' aria-current="page"' : '';
+      return `<a href="${escape(href)}"${active}>${escape(tab.tabLabel)}</a>`;
+    }).join('')}</nav>`
+    : '';
+
+  return renderIdentityShell({
+    title: '找回密码 · UniHub',
+    heading: '找回密码',
+    subtitle: '输入已注册的邮箱或手机号获取验证码，验证通过后即可设置新密码。',
+    bodyHtml: `${tabsHtml}${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}
+<form method="post" action="/auth/code/send">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<input type="hidden" name="intent" value="forgot_password">
+<input type="hidden" name="identifierType" value="${escape(activeType)}">
+<label for="identifier">${escape(meta.label)}</label>
+<input id="identifier" name="identifier" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(placeholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
+<p class="field-hint">${escape(meta.hint)}</p>
+<button type="submit">发送重置验证码</button></form>
+<p><a href="${escape(loginUrl)}">返回登录</a></p>`,
+  });
+}
+
+export function renderCodeVerifyForm({
+  csrf,
+  intent,
+  identifierType,
+  identifierValue,
+  verified = false,
+  requirePassword = false,
+  passwordPolicy,
+  returnPath = '/login',
+}, message = '', notice = '') {
+  const isRegister = intent === 'register';
+  const isForgot = intent === 'forgot_password';
+  const heading = isForgot ? '验证并重置密码' : isRegister ? '验证并完成注册' : '输入验证码登录';
+  const title = `${heading} · UniHub`;
+  const targetLabel = identifierType === 'phone' ? '手机号' : '邮箱';
+  const minLen = passwordPolicy?.minLength ?? 8;
+  const submitLabel = isForgot ? '重置密码' : isRegister ? '完成注册' : '验证并登录';
+
+  const passwordFields = requirePassword
+    ? `<label for="password">${isForgot ? '新密码' : '设置密码'}</label>
+<input id="password" name="password" type="password" minlength="${minLen}" autocomplete="new-password" required>
+<p class="field-hint">${escape(passwordHintText(passwordPolicy))}</p>
+<label for="confirm-password">${isForgot ? '确认新密码' : '确认密码'}</label>
+<input id="confirm-password" name="confirmPassword" type="password" minlength="${minLen}" autocomplete="new-password" required>`
+    : '';
+
+  return renderIdentityShell({
+    title,
+    heading,
+    bodyHtml: `<p class="verify-target">${verified ? '已验证' : '验证码已发送至'}${escape(targetLabel)}：<strong>${escape(identifierValue)}</strong></p>
+${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}
+<form method="post" action="/auth/code/verify">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+${verified ? '' : `<label for="verify-code">验证码</label>
+<input id="verify-code" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>`}
+${passwordFields}
+<button type="submit">${submitLabel}</button></form>
+${verified ? '' : `<form method="post" action="/auth/code/resend">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<button type="submit" class="button-secondary">重新发送验证码</button></form>`}
+<p><a href="${escape(returnPath)}">返回修改账号</a></p>`,
+  });
 }
 
 const mfaFactorLabels = new Map([
@@ -104,20 +354,18 @@ const mfaFactorLabels = new Map([
 
 export function renderMfaForm({ csrf, factors }, message = '') {
   const options = factors.map((factor) => `<option value="${escape(factor)}">${escape(mfaFactorLabels.get(factor) ?? factor)}</option>`).join('');
-  return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>两步验证 · UniHub</title><link rel="stylesheet" href="/portal.css"></head>
-<body class="identity-page"><main class="portal identity-card">
-<a class="identity-brand" aria-label="UniHub 首页" href="/"><img alt="UniHub" width="116" src="/assets/unihub-logo-v1.png"></a>
-<h1>两步验证</h1>
-${message ? '<p role="alert">' + escape(message) + '</p>' : ''}
+  return renderIdentityShell({
+    title: '两步验证 · UniHub',
+    heading: '两步验证',
+    bodyHtml: `${message ? `<p role="alert">${escape(message)}</p>` : ''}
 <form method="post" action="/login/mfa">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 ${factors.length > 1
-    ? `<label for="mfa-factor">验证方式</label><select id="mfa-factor" name="factor">${options}</select>`
-    : `<input type="hidden" name="factor" value="${escape(factors[0])}">`}
+      ? `<label for="mfa-factor">验证方式</label><select id="mfa-factor" name="factor">${options}</select>`
+      : `<input type="hidden" name="factor" value="${escape(factors[0])}">`}
 <label for="mfa-code">${escape(factors.length === 1 ? (mfaFactorLabels.get(factors[0]) ?? '验证码') : '验证码')}</label>
 <input id="mfa-code" name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>
 <button type="submit">验证并登录</button></form>
-<p><a href="/login">返回重新登录</a></p></main></body></html>`;
+<p><a href="/login">返回重新登录</a></p>`,
+  });
 }
