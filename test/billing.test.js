@@ -5,6 +5,7 @@ import {
   createHash,
   createHmac,
   createSign,
+  createVerify,
   generateKeyPairSync,
   randomBytes,
   randomUUID,
@@ -167,11 +168,69 @@ function buildWechatSignedRequest(payloadObj, { serial, rsaPrivateKey, apiV3Key 
   };
 }
 
+async function readRequestBody(request) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function sendWechatJson(response, value, { privateKey, serial, invalidSignature = false }) {
+  const rawBody = JSON.stringify(value);
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const nonce = randomBytes(8).toString('hex');
+  const signer = createSign('RSA-SHA256');
+  signer.update(`${timestamp}\n${nonce}\n${rawBody}\n`, 'utf8');
+  signer.end();
+  response.writeHead(200, {
+    'content-type': 'application/json',
+    'wechatpay-timestamp': timestamp,
+    'wechatpay-nonce': nonce,
+    'wechatpay-serial': serial,
+    'wechatpay-signature': invalidSignature ? 'aW52YWxpZA==' : signer.sign(privateKey, 'base64'),
+  });
+  response.end(rawBody);
+}
+
+function wechatAuthorizationValid(authorization, path, rawBody, publicKey) {
+  const fields = Object.fromEntries([...String(authorization).matchAll(/(mchid|nonce_str|timestamp|serial_no|signature)="([^"]*)"/g)]
+    .map((match) => [match[1], match[2]]));
+  if (!fields.timestamp || !fields.nonce_str || !fields.signature) return false;
+  const verifier = createVerify('RSA-SHA256');
+  verifier.update(`POST\n${path}\n${fields.timestamp}\n${fields.nonce_str}\n${rawBody}\n`, 'utf8');
+  verifier.end();
+  return verifier.verify(publicKey, Buffer.from(fields.signature, 'base64'));
+}
+
 test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、真验签微信/支付宝/Stripe回调、3次重放幂等与错币拦截', async (t) => {
   const wechatKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const alipayKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const apiV3Key = '0123456789abcdef0123456789abcdef';
   const serial = 'WX-PLATFORM-001';
+  let alipayRefundRequest = null;
+  let alipayRefundCalls = 0;
+  const alipayGateway = createServer(async (request, response) => {
+    const raw = await readRequestBody(request);
+    if (request.method !== 'POST' || request.url !== '/gateway.do') {
+      response.writeHead(404);
+      return response.end();
+    }
+    alipayRefundCalls += 1;
+    alipayRefundRequest = raw;
+    const params = new URLSearchParams(raw);
+    const biz = JSON.parse(params.get('biz_content'));
+    const responseContent = JSON.stringify({
+      code: '10000', msg: 'Success', trade_no: biz.trade_no, out_trade_no: biz.out_trade_no,
+      buyer_logon_id: 'buyer***@example.test', fund_change: 'Y', refund_fee: biz.refund_amount,
+    });
+    const signer = createSign('RSA-SHA256');
+    signer.update(responseContent, 'utf8');
+    signer.end();
+    const signature = signer.sign(alipayKeys.privateKey, 'base64');
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(`{"alipay_trade_refund_response":${responseContent},"sign":${JSON.stringify(signature)}}`);
+  });
+  await new Promise((resolve) => alipayGateway.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => alipayGateway.close(resolve)));
 
   const cnCtx = await fixture(t, {
     region: 'cn',
@@ -183,6 +242,11 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
       },
       alipay: {
         alipayPublicKey: alipayKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+        appId: 'aliapp1',
+        privateKey: alipayKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+        notifyUrl: 'https://hub.example.test/api/webhooks/payments/alipay',
+        returnUrl: 'https://hub.example.test/console/wallet',
+        gatewayUrl: `http://127.0.0.1:${alipayGateway.address().port}/gateway.do`,
       },
     },
   });
@@ -294,11 +358,29 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
   assert.equal(ref1.statusCode, 200, ref1.body);
   assert.equal(ref1.json().wallet.availableMinor, '7000');
   assert.equal(ref1.json().paymentOrder.refundableMinor, '7000');
+  assert.ok(alipayRefundRequest, 'Alipay official refund endpoint must be called');
+  const alipayRequestParams = Object.fromEntries(new URLSearchParams(alipayRefundRequest));
+  const alipayBiz = JSON.parse(alipayRequestParams.biz_content);
+  assert.equal(alipayRequestParams.method, 'alipay.trade.refund');
+  assert.equal(alipayBiz.trade_no, 'ali-trade-001');
+  assert.equal(alipayBiz.out_trade_no, aliPaymentId);
+  assert.equal(alipayBiz.refund_amount, '30.00');
+  assert.match(alipayBiz.out_request_no, /^[a-f0-9]{64}$/);
+  const alipayRefundSignString = Object.keys(alipayRequestParams)
+    .filter((key) => key !== 'sign')
+    .sort()
+    .map((key) => `${key}=${alipayRequestParams[key]}`)
+    .join('&');
+  const alipayRequestVerifier = createVerify('RSA-SHA256');
+  alipayRequestVerifier.update(alipayRefundSignString, 'utf8');
+  alipayRequestVerifier.end();
+  assert.equal(alipayRequestVerifier.verify(alipayKeys.publicKey, Buffer.from(alipayRequestParams.sign, 'base64')), true);
   const refDup = await cnCtx.req(operator, 'POST', `/api/admin/billing/payments/${aliPaymentId}/refund`, {
     amountMinor: 3000, idempotencyKey: 'ref-req-1',
   });
   assert.equal(refDup.json().duplicate, true);
   assert.equal(refDup.json().wallet.availableMinor, '7000');
+  assert.equal(alipayRefundCalls, 1);
 
   // Chargeback for full 100.00 CNY leaves 0 available + 30.00 CNY arrears and freezes wallet
   const cbRes = await cnCtx.req(operator, 'POST', `/api/admin/billing/payments/${aliPaymentId}/chargeback`, {
@@ -350,6 +432,220 @@ test('Stage 2b (2b-1 & refund/chargeback): 余额不足保留待购上下文、�
   });
   assert.equal(stripeCb.statusCode, 200, stripeCb.body);
   assert.equal(stripeCb.json().wallet.availableMinor, '2500');
+});
+
+test('微信运营退款验签成功后才记账，失败重试和内部重放均幂等', async (t) => {
+  const merchantKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const platformKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const serial = 'WX-REFUND-PLATFORM';
+  const refundRequests = [];
+  let authorizationValid = true;
+  const provider = createServer(async (request, response) => {
+    const raw = await readRequestBody(request);
+    if (request.url === '/v3/pay/transactions/native') {
+      return sendWechatJson(response, { code_url: 'weixin://wxpay/bizpayurl?pr=refund-test' }, {
+        privateKey: platformKeys.privateKey, serial,
+      });
+    }
+    if (request.url !== '/v3/refund/domestic/refunds') {
+      response.writeHead(404);
+      return response.end();
+    }
+    const body = JSON.parse(raw);
+    refundRequests.push({ body, idempotencyKey: body.out_refund_no });
+    authorizationValid = authorizationValid && wechatAuthorizationValid(
+      request.headers.authorization, '/v3/refund/domestic/refunds', raw, merchantKeys.publicKey,
+    );
+    return sendWechatJson(response, {
+      refund_id: 'wx-refund-1', out_refund_no: body.out_refund_no,
+      transaction_id: body.transaction_id, out_trade_no: 'wx-merchant-order',
+      channel: 'ORIGINAL', user_received_account: 'buyer-openid',
+      create_time: '2026-11-29T14:00:00+08:00', status: 'SUCCESS', funds_account: 'UNSETTLED',
+      amount: {
+        total: body.amount.total, refund: body.amount.refund,
+        payer_total: body.amount.total, payer_refund: body.amount.refund,
+        settlement_total: body.amount.total, settlement_refund: body.amount.refund,
+        discount_refund: 0, currency: body.amount.currency,
+      },
+    }, { privateKey: platformKeys.privateKey, serial, invalidSignature: refundRequests.length === 1 });
+  });
+  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => provider.close(resolve)));
+  const ctx = await fixture(t, {
+    paymentConfig: {
+      wechat: {
+        appId: 'wxapp1', merchantId: 'wxmch1', certificateSerial: 'WXMCHCERT1',
+        privateKey: merchantKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+        notifyUrl: 'https://hub.example.test/api/webhooks/payments/wechat',
+        platformPublicKeys: { [serial]: platformKeys.publicKey.export({ type: 'spki', format: 'pem' }) },
+        apiV3Key: '0123456789abcdef0123456789abcdef',
+        apiBaseUrl: `http://127.0.0.1:${provider.address().port}`,
+      },
+    },
+  });
+  const operator = await ctx.signIn('operator');
+  const user = await ctx.signIn('wechat-refund-user');
+  const recharge = await ctx.req(user, 'POST', '/api/wallet/recharges', {
+    provider: 'wechat', merchantId: 'wxmch1', amountMinor: 1000,
+  });
+  assert.equal(recharge.statusCode, 201, recharge.body);
+  const paymentId = recharge.json().paymentOrder.id;
+  await ctx.req(user, 'POST', `/api/wallet/payment-orders/${paymentId}/sandbox-settle`, {
+    providerTradeNo: 'wx-transaction-refund-1',
+  });
+  const refundInput = { amountMinor: 400, idempotencyKey: 'wechat-refund-request-1' };
+
+  const invalidSignature = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
+  assert.equal(invalidSignature.statusCode, 502, invalidSignature.body);
+  assert.equal(invalidSignature.json().error, 'payment_provider_refund_failed');
+  assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.availableMinor, '1000');
+  assert.equal((await ctx.req(user, 'GET', `/api/wallet/payment-orders/${paymentId}`)).json().paymentOrder.refundableMinor, '1000');
+  assert.equal((await ctx.pool.query("SELECT 1 FROM cash_ledger_entries WHERE entry_type = 'original_refund'")).rowCount, 0);
+
+  const refunded = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
+  assert.equal(refunded.statusCode, 200, refunded.body);
+  assert.equal(refunded.json().wallet.availableMinor, '600');
+  assert.equal(refunded.json().paymentOrder.refundableMinor, '600');
+  assert.equal(authorizationValid, true);
+  assert.equal(refundRequests.length, 2);
+  assert.equal(refundRequests[0].idempotencyKey, refundRequests[1].idempotencyKey);
+  assert.deepEqual(refundRequests[1].body.amount, { refund: 400, total: 1000, currency: 'CNY' });
+  assert.equal(refundRequests[1].body.transaction_id, 'wx-transaction-refund-1');
+
+  const duplicate = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
+  assert.equal(duplicate.json().duplicate, true);
+  assert.equal(duplicate.json().wallet.availableMinor, '600');
+  assert.equal(refundRequests.length, 2);
+});
+
+test('Stripe 运营退款使用官方鉴权和幂等键，外部失败不扣内部余额', async (t) => {
+  const refundForms = [];
+  const idempotencyKeys = [];
+  let authorization = '';
+  const provider = createServer(async (request, response) => {
+    const raw = await readRequestBody(request);
+    if (request.url === '/v1/checkout/sessions') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ id: 'cs_test_refund', url: 'https://checkout.stripe.test/pay/cs_test_refund' }));
+    }
+    if (request.url !== '/v1/refunds') {
+      response.writeHead(404);
+      return response.end();
+    }
+    authorization = request.headers.authorization;
+    idempotencyKeys.push(request.headers['idempotency-key']);
+    refundForms.push(Object.fromEntries(new URLSearchParams(raw)));
+    response.writeHead(refundForms.length === 1 ? 500 : 200, { 'content-type': 'application/json' });
+    if (refundForms.length === 1) return response.end(JSON.stringify({ error: { message: 'temporary failure' } }));
+    if (refundForms.length === 2) await new Promise((resolve) => setTimeout(resolve, 50));
+    return response.end(JSON.stringify({
+      id: 're_test_1', object: 'refund', amount: 700, balance_transaction: 'txn_test_1',
+      charge: null, created: 1_795_000_000, currency: 'usd', destination_details: null,
+      metadata: {}, payment_intent: 'pi_test_refund', reason: null, receipt_number: null,
+      source_transfer_reversal: null, status: 'succeeded', transfer_reversal: null,
+    }));
+  });
+  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => provider.close(resolve)));
+  const ctx = await fixture(t, {
+    region: 'us', currency: 'USD',
+    paymentConfig: {
+      stripe: {
+        secretKey: 'sk_test_local_refund', successUrl: 'https://us.example.test/console/wallet',
+        cancelUrl: 'https://us.example.test/console/wallet', apiBaseUrl: `http://127.0.0.1:${provider.address().port}`,
+      },
+    },
+  });
+  const operator = await ctx.signIn('operator');
+  const user = await ctx.signIn('stripe-refund-user');
+  const recharge = await ctx.req(user, 'POST', '/api/wallet/recharges', {
+    provider: 'stripe', merchantId: 'us-mch-01', amountMinor: 2500,
+  });
+  assert.equal(recharge.statusCode, 201, recharge.body);
+  const paymentId = recharge.json().paymentOrder.id;
+  await ctx.req(user, 'POST', `/api/wallet/payment-orders/${paymentId}/sandbox-settle`, {
+    providerTradeNo: 'pi_test_refund',
+  });
+  const refundInput = { amountMinor: 700, idempotencyKey: 'stripe-refund-request-1' };
+
+  const failed = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
+  assert.equal(failed.statusCode, 502, failed.body);
+  assert.equal(failed.json().error, 'payment_provider_refund_failed');
+  assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.availableMinor, '2500');
+  assert.equal((await ctx.req(user, 'GET', `/api/wallet/payment-orders/${paymentId}`)).json().paymentOrder.refundableMinor, '2500');
+  assert.equal((await ctx.pool.query("SELECT 1 FROM cash_ledger_entries WHERE entry_type = 'original_refund'")).rowCount, 0);
+
+  const [refunded, concurrentDuplicate] = await Promise.all([
+    ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput),
+    ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput),
+  ]);
+  assert.equal(refunded.statusCode, 200, refunded.body);
+  assert.equal(concurrentDuplicate.statusCode, 200, concurrentDuplicate.body);
+  assert.equal([refunded.json().duplicate, concurrentDuplicate.json().duplicate].filter(Boolean).length, 1);
+  assert.equal(refunded.json().wallet.availableMinor, '1800');
+  assert.equal(refunded.json().paymentOrder.refundableMinor, '1800');
+  assert.equal(concurrentDuplicate.json().wallet.availableMinor, '1800');
+  assert.equal(authorization, 'Bearer sk_test_local_refund');
+  assert.equal(refundForms[1].payment_intent, 'pi_test_refund');
+  assert.equal(refundForms[1].amount, '700');
+  assert.equal(refundForms[1].currency, 'usd');
+  assert.equal(idempotencyKeys.length, 2);
+  assert.equal(idempotencyKeys[0], idempotencyKeys[1]);
+  assert.match(idempotencyKeys[0], /^[a-f0-9]{64}$/);
+
+  const duplicate = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
+  assert.equal(duplicate.json().duplicate, true);
+  assert.equal(duplicate.json().wallet.availableMinor, '1800');
+  assert.equal(refundForms.length, 2);
+});
+
+test('生产充值在渠道配置不足时明确失败且不留 pending 支付单', async (t) => {
+  const ctx = await fixture(t, {
+    paymentConfig: { allowSandboxSettle: false, wechat: { merchantId: 'wxmch1' } },
+  });
+  const user = await ctx.signIn('production-recharge-unconfigured');
+
+  const response = await ctx.req(user, 'POST', '/api/wallet/recharges', {
+    provider: 'wechat', merchantId: 'wxmch1', amountMinor: 9900,
+  });
+
+  assert.equal(response.statusCode, 503, response.body);
+  assert.equal(response.json().error, 'payment_provider_unconfigured');
+  const { rows } = await ctx.pool.query('SELECT id, status FROM payment_orders');
+  assert.deepEqual(rows, []);
+});
+
+test('生产充值在渠道下单失败时明确失败且不留 pending 支付单', async (t) => {
+  const merchantKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const provider = createServer((request, response) => {
+    response.writeHead(500, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ code: 'SYSTEM_ERROR' }));
+  });
+  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => provider.close(resolve)));
+  const ctx = await fixture(t, {
+    paymentConfig: {
+      allowSandboxSettle: false,
+      wechat: {
+        appId: 'wxapp1',
+        merchantId: 'wxmch1',
+        certificateSerial: 'WXMCHCERT1',
+        privateKey: merchantKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+        notifyUrl: 'https://hub.example.test/api/webhooks/payments/wechat',
+        apiBaseUrl: `http://127.0.0.1:${provider.address().port}`,
+      },
+    },
+  });
+  const user = await ctx.signIn('production-recharge-provider-failure');
+
+  const response = await ctx.req(user, 'POST', '/api/wallet/recharges', {
+    provider: 'wechat', merchantId: 'wxmch1', amountMinor: 9900,
+  });
+
+  assert.equal(response.statusCode, 502, response.body);
+  assert.equal(response.json().error, 'payment_provider_checkout_failed');
+  const { rows } = await ctx.pool.query('SELECT id, status FROM payment_orders');
+  assert.deepEqual(rows, []);
 });
 
 test('Stage 2b (2b-2): 扣款后未发分崩溃恢复(outbox幂等)、账本不可变触发器与资金/积分守恒核对', async (t) => {

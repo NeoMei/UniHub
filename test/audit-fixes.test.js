@@ -7,6 +7,7 @@ import pg from 'pg';
 import { buildApp } from '../src/app.js';
 import { expireCreditBatches } from '../src/billing/credits.js';
 import { runReconciliation } from '../src/billing/reconciliation.js';
+import { createPaymentOrder } from '../src/billing/wallet.js';
 import { seedSuperWagie } from '../src/seed/superwagie.js';
 
 async function testDatabase(t) {
@@ -139,8 +140,11 @@ test('Audit fixes: hold IDOR protection, 0-unit settle, repeated batch expiratio
   assert.equal(alice.allowSandboxSettle, false);
   const { app: swApp } = await seedSuperWagie(ctx.pool, { operatorUserId: op.user.id, region: 'cn', currency: 'CNY' });
 
-  // Recharge alice via webhook (sandbox disabled) and buy pro_monthly
-  const pOrder = (await ctx.req(alice, 'POST', '/api/wallet/recharges', { provider: 'wechat', amountMinor: 20000 })).json().paymentOrder;
+  // Seed the pending order directly: production recharge creation now requires a real provider checkout.
+  const pOrder = await createPaymentOrder(ctx.pool, {
+    accountId: alice.activeAccountId, initiatorUserId: alice.user.id,
+    region: 'cn', currency: 'CNY', provider: 'wechat', merchant: 'cn-default-merchant', amountMinor: 20000,
+  });
   assert.equal((await ctx.req(alice, 'POST', `/api/wallet/payment-orders/${pOrder.id}/sandbox-settle`, { providerTradeNo: 'x' })).statusCode, 403);
   await ctx.app.inject({
     method: 'POST', url: '/api/webhooks/payments/wechat',

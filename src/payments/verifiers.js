@@ -111,6 +111,51 @@ export function verifyAlipayRsa2({ params, alipayPublicKey }) {
   }
 }
 
+function alipayResponseContent(rawBody, responseKey) {
+  const marker = new RegExp(`"${responseKey}"\\s*:\\s*`);
+  const match = marker.exec(rawBody);
+  if (!match) return null;
+  const start = match.index + match[0].length;
+  if (rawBody[start] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < rawBody.length; index += 1) {
+    const char = rawBody[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return rawBody.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
+export function verifyAlipayApiResponse({ rawBody, responseKey, signature, alipayPublicKey }) {
+  if (typeof rawBody !== 'string' || typeof signature !== 'string' || !alipayPublicKey) {
+    return { valid: false, reason: 'missing_alipay_signature' };
+  }
+  const content = alipayResponseContent(rawBody, responseKey);
+  if (!content) return { valid: false, reason: 'missing_alipay_response_content' };
+  try {
+    const verifier = createVerify('RSA-SHA256');
+    verifier.update(content, 'utf8');
+    verifier.end();
+    return verifier.verify(alipayPublicKey, Buffer.from(signature, 'base64'))
+      ? { valid: true }
+      : { valid: false, reason: 'invalid_alipay_signature' };
+  } catch {
+    return { valid: false, reason: 'invalid_alipay_signature' };
+  }
+}
+
 export function verifyStripeWebhook({
   signatureHeader,
   rawBody,

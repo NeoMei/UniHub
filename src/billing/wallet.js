@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isUuid, transaction } from '../database.js';
+import { refundProviderPayment } from '../payments/providers.js';
 import { BillingError } from './errors.js';
 import { parseAmountMinor, providerAllowedForRegion } from './validation.js';
 
@@ -58,7 +59,7 @@ export async function readWallet(pool, accountId) {
 
 export async function createPaymentOrder(pool, {
   accountId, initiatorUserId, region, currency, provider, merchant,
-  amountMinor, pendingCheckout = null, returnUrl = null,
+  amountMinor, pendingCheckout = null, returnUrl = null, transactionConnection = null,
 }) {
   const amount = parseAmountMinor(amountMinor);
   const cleanMerchant = merchantId(merchant);
@@ -72,7 +73,7 @@ export async function createPaymentOrder(pool, {
     throw new BillingError('invalid_return_url', 400);
   }
 
-  return transaction(pool, async (connection) => {
+  const insertOrder = async (connection) => {
     const { rows: [account] } = await connection.query(`
       INSERT INTO wallet_accounts (account_id, region, currency)
       SELECT id, $2, $3 FROM accounts WHERE id = $1
@@ -93,7 +94,8 @@ export async function createPaymentOrder(pool, {
     ]);
     if (!created) throw new BillingError('account_not_found', 404);
     return mapPayment(created);
-  });
+  };
+  return transactionConnection ? insertOrder(transactionConnection) : transaction(pool, insertOrder);
 }
 
 export async function settlePayment(pool, {
@@ -211,7 +213,7 @@ export async function listCashLedger(pool, accountId) {
 }
 
 export async function refundPaymentOrder(pool, {
-  paymentOrderId, amountMinor, operatorUserId, idempotencyKey,
+  paymentOrderId, amountMinor, operatorUserId, idempotencyKey, paymentConfig,
 }) {
   const amount = parseAmountMinor(amountMinor);
   const cleanKey = typeof idempotencyKey === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(idempotencyKey)
@@ -221,13 +223,13 @@ export async function refundPaymentOrder(pool, {
   }
   const ledgerKey = `refund:${paymentOrderId}:${cleanKey}`;
   return transaction(pool, async (connection) => {
-    const { rowCount: existingLedger } = await connection.query(
-      'SELECT 1 FROM cash_ledger_entries WHERE idempotency_key = $1', [ledgerKey],
-    );
     const { rows: [payment] } = await connection.query(
       'SELECT * FROM payment_orders WHERE id = $1 FOR UPDATE', [paymentOrderId],
     );
     if (!payment) throw new BillingError('payment_order_not_found', 404);
+    const { rowCount: existingLedger } = await connection.query(
+      'SELECT 1 FROM cash_ledger_entries WHERE idempotency_key = $1', [ledgerKey],
+    );
     const { rows: [wallet] } = await connection.query(
       'SELECT * FROM wallet_accounts WHERE account_id = $1 FOR UPDATE', [payment.account_id],
     );
@@ -240,6 +242,16 @@ export async function refundPaymentOrder(pool, {
     const available = BigInt(wallet.available_minor);
     if (refundable < amount) throw new BillingError('refund_exceeds_refundable', 409);
     if (available < amount) throw new BillingError('insufficient_available_for_refund', 409);
+
+    await refundProviderPayment(payment.provider, paymentConfig, {
+      paymentOrderId: payment.id,
+      providerTradeNo: payment.provider_trade_no,
+      amountMinor: amount,
+      totalMinor: BigInt(payment.amount_minor),
+      refundedBeforeMinor: BigInt(payment.amount_minor) - refundable,
+      currency: payment.currency,
+      idempotencyKey: cleanKey,
+    });
 
     const nextRefundable = refundable - amount;
     const nextStatus = nextRefundable === 0n ? 'refunded' : 'succeeded';

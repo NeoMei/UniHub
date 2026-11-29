@@ -1,4 +1,4 @@
-import { isUuid } from '../database.js';
+import { isUuid, transaction } from '../database.js';
 import { BillingError, sendBillingError } from '../billing/errors.js';
 import {
   createPaymentOrder,
@@ -99,28 +99,37 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
       const account = await activeAccount(pool, request.auth);
       if (account.kind === 'enterprise' && !account.can_recharge) throw new BillingError('recharge_forbidden', 403);
       const body = request.body ?? {};
-      const payment = await createPaymentOrder(pool, {
-        accountId: account.id,
-        initiatorUserId: request.auth.userId,
-        region,
-        currency,
-        provider: body.provider ?? defaultProvider(region),
-        merchant: body.merchantId ?? `${region}-default-merchant`,
-        amountMinor: body.amountMinor,
-        pendingCheckout: body.pendingCheckout ?? null,
-        returnUrl: body.returnUrl ?? null,
-      });
-      const checkoutSession = await createProviderCheckoutSession(
-        payment.provider,
-        paymentConfig,
-        {
-          orderId: payment.id,
-          amountMinor: payment.amountMinor,
+      const { payment, checkoutSession } = await transaction(pool, async (connection) => {
+        const created = await createPaymentOrder(pool, {
+          accountId: account.id,
+          initiatorUserId: request.auth.userId,
+          region,
           currency,
-          description: body.description ?? 'UniHub Wallet Recharge',
+          provider: body.provider ?? defaultProvider(region),
+          merchant: body.merchantId ?? `${region}-default-merchant`,
+          amountMinor: body.amountMinor,
+          pendingCheckout: body.pendingCheckout ?? null,
           returnUrl: body.returnUrl ?? null,
-        },
-      );
+          transactionConnection: connection,
+        });
+        let session;
+        try {
+          session = await createProviderCheckoutSession(created.provider, paymentConfig, {
+            orderId: created.id,
+            amountMinor: created.amountMinor,
+            currency,
+            description: body.description ?? 'UniHub Wallet Recharge',
+            returnUrl: body.returnUrl ?? null,
+          });
+        } catch (error) {
+          if (error instanceof BillingError) throw error;
+          throw new BillingError('payment_provider_checkout_failed', 502);
+        }
+        if (!session && paymentConfig.allowSandboxSettle === false) {
+          throw new BillingError('payment_provider_unconfigured', 503);
+        }
+        return { payment: created, checkoutSession: session };
+      });
       return reply.code(201).send({
         paymentOrder: serializePayment(payment),
         ...(checkoutSession ? { checkoutSession } : {}),
