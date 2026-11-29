@@ -50,6 +50,36 @@ test('Stripe requires_action 保留退款预留并可从列表恢复', async (t)
   assert.equal(recovered.providerRefundId, refund.id);
 });
 
+test('Stripe 原退款恢复遍历 starting_after 分页', async (t) => {
+  const paymentOrderId = '123e4567-e89b-12d3-a456-426614174000';
+  const requestNo = refundRequestNo(paymentOrderId, 'paged-refund-1');
+  const pages = [];
+  const provider = createServer((request, response) => {
+    const url = new URL(request.url, 'http://stripe.test');
+    pages.push(url.searchParams.get('starting_after'));
+    response.writeHead(200, { 'content-type': 'application/json' });
+    if (!url.searchParams.has('starting_after')) {
+      return response.end(JSON.stringify({ object: 'list', has_more: true, data: [{
+        id: 're_page_1', object: 'refund', payment_intent: 'pi_paged', amount: 100, currency: 'usd', metadata: {},
+      }] }));
+    }
+    response.end(JSON.stringify({ object: 'list', has_more: false, data: [{
+      id: 're_page_2', object: 'refund', status: 'succeeded', payment_intent: 'pi_paged', amount: 400, currency: 'usd',
+      metadata: { refundRequestNo: requestNo },
+    }] }));
+  });
+  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => provider.close(resolve)));
+  const result = await queryProviderRefund('stripe', {
+    stripe: { secretKey: 'sk_test', apiBaseUrl: `http://127.0.0.1:${provider.address().port}` },
+  }, {
+    paymentOrderId, providerTradeNo: 'pi_paged', amountMinor: 400, currency: 'USD', requestNo,
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.providerRefundId, 're_page_2');
+  assert.deepEqual(pages, [null, 're_page_1']);
+});
+
 test('现金和积分输入使用整数精度', () => {
   assert.equal(parseAmountMinor(9900), 9900n);
   assert.equal(parseAmountMinor('9900'), 9900n);

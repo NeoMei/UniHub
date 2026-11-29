@@ -450,32 +450,41 @@ async function queryStripeRefund(input) {
   const baseUrl = String(config.apiBaseUrl ?? 'https://api.stripe.com').replace(/\/+$/, '');
   if (!input.providerRefundId) {
     const source = providerTradeNo.startsWith('pi_') ? 'payment_intent' : 'charge';
-    const query = new URLSearchParams({ [source]: providerTradeNo, limit: '100' });
-    const listed = await fetch(`${baseUrl}/v1/refunds?${query}`, {
-      headers: { authorization: `Bearer ${config.secretKey}`, accept: 'application/json' },
-    });
-    const listRaw = await listed.text();
-    if (!listed.ok) throw new Error('Stripe refund list failed');
-    const list = JSON.parse(listRaw);
-    const identified = (list.data ?? []).filter((refund) => refund.metadata?.refundRequestNo === requestNo
-      && refund[source] === providerTradeNo);
-    const matches = identified.filter((refund) => refund.amount === Number(amountMinor)
-      && refund.currency === currency.toLowerCase());
-    if (list.object !== 'list' || list.has_more || matches.length > 1) {
-      throw new Error('Stripe refund could not be uniquely recovered');
+    const matches = [];
+    let startingAfter = null;
+    for (let page = 0; page < 100; page += 1) {
+      const query = new URLSearchParams({ [source]: providerTradeNo, limit: '100' });
+      if (startingAfter) query.set('starting_after', startingAfter);
+      const listed = await fetch(`${baseUrl}/v1/refunds?${query}`, {
+        headers: { authorization: `Bearer ${config.secretKey}`, accept: 'application/json' },
+      });
+      const listRaw = await listed.text();
+      if (!listed.ok) throw new Error('Stripe refund list failed');
+      const list = JSON.parse(listRaw);
+      if (list.object !== 'list' || !Array.isArray(list.data)) throw new Error('Stripe refund list mismatch');
+      for (const refund of list.data) {
+        if (refund.metadata?.refundRequestNo !== requestNo || refund[source] !== providerTradeNo) continue;
+        if (refund.amount !== Number(amountMinor) || refund.currency !== currency.toLowerCase()) {
+          throw new Error('Stripe refund recovery amount or currency mismatch');
+        }
+        matches.push(refund);
+      }
+      if (matches.length > 1) throw new Error('Stripe refund could not be uniquely recovered');
+      if (!list.has_more) {
+        if (matches.length === 0) return { status: 'not_found', requestNo };
+        const refund = matches[0];
+        if (!['succeeded', 'pending', 'requires_action', 'failed', 'canceled'].includes(refund.status)) {
+          throw new Error('Stripe refund recovery status mismatch');
+        }
+        return {
+          status: refund.status === 'succeeded' ? 'succeeded' : ['pending', 'requires_action'].includes(refund.status) ? 'processing' : 'failed',
+          providerRefundId: refund.id, requestNo,
+        };
+      }
+      startingAfter = list.data.at(-1)?.id;
+      if (!startingAfter) throw new Error('Stripe refund pagination is missing the next cursor');
     }
-    if (identified.length > 0 && matches.length === 0) {
-      throw new Error('Stripe refund recovery amount or currency mismatch');
-    }
-    if (matches.length === 0) return { status: 'not_found', requestNo };
-    const refund = matches[0];
-    if (!['succeeded', 'pending', 'requires_action', 'failed', 'canceled'].includes(refund.status)) {
-      throw new Error('Stripe refund recovery status mismatch');
-    }
-    return {
-      status: refund.status === 'succeeded' ? 'succeeded' : ['pending', 'requires_action'].includes(refund.status) ? 'processing' : 'failed',
-      providerRefundId: refund.id, requestNo,
-    };
+    throw new Error('Stripe refund pagination limit exceeded');
   }
   const providerRefundId = input.providerRefundId;
   const response = await fetch(`${baseUrl}/v1/refunds/${providerRefundId}`, {
