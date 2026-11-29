@@ -38,8 +38,12 @@ func TestProCalendarAndPrices(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.tier, cal.interval(start.UTC(), end.UTC()), tc.start)
 	}
-	require.Equal(t, "0.01155", proCNY(2000, 1000, 500, "off_peak"))
-	require.Equal(t, "0.0231", proCNY(2000, 1000, 500, "peak"))
+	require.Equal(t, "0.01155", chatTariffs[deepSeekPro].amount(2000, 1000, 500, "off_peak"))
+	require.Equal(t, "0.0231", chatTariffs[deepSeekPro].amount(2000, 1000, 500, "peak"))
+	require.Equal(t, "0.00304", chatTariffs[deepSeekFlash].amount(2000, 1000, 500, "off_peak"))
+	require.Equal(t, "0.00608", chatTariffs[deepSeekFlash].amount(2000, 1000, 500, "peak"))
+	require.True(t, chatModelMatches(deepSeekFlash, "DeepSeek-V4.1-Flash-1017"))
+	require.False(t, chatModelMatches(deepSeekFlash, deepSeekPro))
 	t.Setenv("UNIHUB_DEEPSEEK_CN_CALENDAR_JSON", `{"days":{"2028-01-04":"workday"}}`)
 	_, err = readProCalendar()
 	require.Error(t, err)
@@ -53,6 +57,7 @@ func TestProRejectsUnboundedAndConflictingUsage(t *testing.T) {
 	}
 	chat, err := parseProChat([]byte(`{"messages":[{"role":"user","content":"你好"}],"stream":true,"stream_options":{"include_usage":false},"max_completion_tokens":8}`))
 	require.NoError(t, err)
+	chat.model = deepSeekPro
 	require.Equal(t, 106, chat.inputBound)
 	require.Equal(t, 8, chat.maxTokens)
 	require.Contains(t, string(chat.body), `"include_usage":true`)
@@ -73,7 +78,7 @@ func TestProRejectsUnboundedAndConflictingUsage(t *testing.T) {
 	}
 }
 
-func TestProHTTPMetering(t *testing.T) {
+func TestDeepSeekHTTPMetering(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const holdID = "33333333-3333-3333-3333-333333333333"
 	const nativeID = "native-test-id"
@@ -82,8 +87,16 @@ func TestProHTTPMetering(t *testing.T) {
 	// Freeze the applicable tariff without depending on today's weekday or time.
 	now := time.Now().In(beijing)
 	t.Setenv("UNIHUB_DEEPSEEK_CN_CALENDAR_JSON", fmt.Sprintf(`{"version":"test-v1","days":{"%s":"holiday","%s":"holiday"}}`, now.Format(time.DateOnly), now.AddDate(0, 0, 1).Format(time.DateOnly)))
-	for _, mode := range []string{"json", "sse", "duplicate", "invalid_commit", "no_id", "unknown_usage", "truncated_sse", "settle_failure", "late_released", "redirect", "native_429", "wrong_version", "legacy_completions"} {
+	for _, mode := range []string{"json", "sse", "flash_json", "flash_sse", "duplicate", "invalid_commit", "no_id", "unknown_usage", "truncated_sse", "settle_failure", "late_released", "redirect", "native_429", "wrong_version", "legacy_completions"} {
 		t.Run(mode, func(t *testing.T) {
+			model, tariff := deepSeekPro, chatTariffs[deepSeekPro]
+			reservation, actual := "0.00117", "0.0000546"
+			defaultModel := strings.HasPrefix(mode, "flash_")
+			if defaultModel {
+				mode = strings.TrimPrefix(mode, "flash_")
+				model, tariff = deepSeekFlash, chatTariffs[deepSeekFlash]
+				reservation, actual = "0.000276", "0.00001408"
+			}
 			stream := mode == "sse" || mode == "truncated_sse" || mode == "settle_failure"
 			var hold HoldRequest
 			var settled SettleRequest
@@ -94,7 +107,7 @@ func TestProHTTPMetering(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				require.Equal(t, "Bearer native-test-token", r.Header.Get("Authorization"))
 				if r.URL.Path == "/v1/models" {
-					fmt.Fprint(w, `{"data":[{"id":"deepseek-v4-pro"}]}`)
+					fmt.Fprintf(w, `{"data":[{"id":%q}]}`, model)
 					return
 				}
 				require.Equal(t, "/v1/chat/completions", r.URL.Path)
@@ -121,15 +134,15 @@ func TestProHTTPMetering(t *testing.T) {
 				}
 				if stream {
 					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-					fmt.Fprint(w, "data: {\"model\":\"deepseek-v4-pro\",\"choices\":[{\"delta\":{\"content\":\"native-data\"}}]}\r\n\r\n")
+					fmt.Fprintf(w, "data: {\"model\":%q,\"choices\":[{\"delta\":{\"content\":\"native-data\"}}]}\r\n\r\n", model)
 					w.(http.Flusher).Flush()
-					fmt.Fprintf(w, "data: {\"model\":\"deepseek-v4-pro\",\"choices\":[],\"usage\":%s}\n\n", normalized)
+					fmt.Fprintf(w, "data: {\"model\":%q,\"choices\":[],\"usage\":%s}\n\n", model, normalized)
 					if mode != "truncated_sse" {
 						fmt.Fprint(w, "data: [DONE]\n\n")
 					}
 					return
 				}
-				fmt.Fprintf(w, `{"model":"deepseek-v4-pro","choices":[{"message":{"content":"native-data"}}],"usage":%s}`, usage)
+				fmt.Fprintf(w, `{"model":%q,"choices":[{"message":{"content":"native-data"}}],"usage":%s}`, model, usage)
 			}))
 			defer native.Close()
 			billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,11 +152,11 @@ func TestProHTTPMetering(t *testing.T) {
 				calls = append(calls, action)
 				switch action {
 				case "catalog":
-					version := proRate
+					version := tariff.rate
 					if mode == "wrong_version" {
 						version = "old"
 					}
-					fmt.Fprintf(w, `{"hasAppSeat":true,"region":"cn","currency":"CNY","models":[{"modelId":"deepseek-v4-pro","operations":["chat"],"routes":[{"routeId":"deepseek:deepseek-v4-pro","operation":"chat","unit":"1K tokens","meterVersion":"deepseek-v4-pro-chat-v1","routerRateVersion":"%s"}]}]}`, version)
+					fmt.Fprintf(w, `{"hasAppSeat":true,"region":"cn","currency":"CNY","models":[{"modelId":%q,"operations":["chat"],"routes":[{"routeId":%q,"operation":"chat","unit":"1K tokens","meterVersion":%q,"routerRateVersion":"%s"}]}]}`, model, tariff.route, tariff.meter, version)
 				case "holds":
 					reservations++
 					require.NoError(t, common.DecodeJson(r.Body, &hold))
@@ -179,7 +192,11 @@ func TestProHTTPMetering(t *testing.T) {
 			if mode == "legacy_completions" {
 				path = "/v1/completions"
 			}
-			req := httptest.NewRequest("POST", path+"?key=ignored", bytes.NewBufferString(fmt.Sprintf(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"你好"}],"max_tokens":8,"temperature":0.3,"stream":%t}`, stream)))
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"你好"}],"max_tokens":8,"temperature":0.3,"stream":%t}`, model, stream)
+			if defaultModel {
+				body = strings.Replace(body, `"model":"deepseek-flash",`, "", 1)
+			}
+			req := httptest.NewRequest("POST", path+"?key=ignored", strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer uh_live_test")
 			req.Header.Set("X-Request-Id", "same-request")
 			req.Header.Set("X-Test-Usage-Tokens", "1000000")
@@ -193,7 +210,7 @@ func TestProHTTPMetering(t *testing.T) {
 				return
 			}
 			require.Equal(t, "CNY", hold.ProviderCurrency)
-			require.Equal(t, "0.00117", hold.BaseAmount) // (106*9 + 8*27) / 1M
+			require.Equal(t, reservation, hold.BaseAmount)
 			require.Equal(t, "same-request", hold.RequestID)
 			if mode == "duplicate" {
 				require.Equal(t, 409, w.Code)
@@ -213,7 +230,8 @@ func TestProHTTPMetering(t *testing.T) {
 			}
 			if mode == "json" || mode == "sse" || mode == "settle_failure" || mode == "late_released" {
 				require.Equal(t, "CNY", settled.ProviderCurrency)
-				require.Equal(t, "0.0000546", settled.BaseAmount)
+				require.Equal(t, actual, settled.BaseAmount)
+				require.Equal(t, model, settled.ActualUsage.(map[string]any)["modelId"])
 				require.Equal(t, nativeID, settled.UpstreamRef)
 				u := settled.ActualUsage.(map[string]any)
 				require.Equal(t, nativeID, u["nativeRequestId"])
@@ -265,7 +283,7 @@ func TestProStreamForwardsContentBeforeUsage(t *testing.T) {
 	counts := make(chan proCounts, 1)
 	router := gin.New()
 	router.POST("/v1/chat/completions", func(c *gin.Context) {
-		actual, err := readProStream(c, relay, proChat{stream: true, inputBound: 100, maxTokens: 8})
+		actual, err := readProStream(c, relay, proChat{model: deepSeekPro, stream: true, inputBound: 100, maxTokens: 8})
 		if err != nil {
 			t.Errorf("stream read: %v", err)
 		}

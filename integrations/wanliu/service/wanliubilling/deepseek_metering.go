@@ -23,10 +23,14 @@ import (
 )
 
 const (
-	deepSeekPro = "deepseek-v4-pro"
-	proRoute    = "deepseek:deepseek-v4-pro"
-	proMeter    = "deepseek-v4-pro-chat-v1"
-	proRate     = "deepseek-v4-pro-cn-20261017-v1"
+	deepSeekPro   = "deepseek-v4-pro"
+	deepSeekFlash = "deepseek-flash"
+	flashRoute    = "deepseek:deepseek-flash"
+	flashMeter    = "deepseek-v4.1-flash-chat-v1"
+	flashRate     = "deepseek-v4.1-flash-cn-20261017-v1"
+	proRoute      = "deepseek:deepseek-v4-pro"
+	proMeter      = "deepseek-v4-pro-chat-v1"
+	proRate       = "deepseek-v4-pro-cn-20261017-v1"
 	// Bound the accepted plain-text chat envelope before reserving it.
 	proInputLimit    = 1 << 20
 	proOutputLimit   = 8192
@@ -36,8 +40,22 @@ const (
 // Chinese official prices, in fen per million tokens. Native rc.51 pricing
 // is independently denominated in USD. Neither amount is an FX conversion.
 // https://api-docs.deepseek.com/zh-cn/quick_start/pricing
-func proCNY(hit, miss, output int, tier string) string {
-	fen := int64(hit)*15 + int64(miss)*450 + int64(output)*1350
+type chatTariff struct {
+	route, meter, rate         string
+	hitFen, missFen, outputFen int64
+}
+
+var chatTariffs = map[string]chatTariff{
+	deepSeekPro:   {proRoute, proMeter, proRate, 15, 450, 1350},
+	deepSeekFlash: {flashRoute, flashMeter, flashRate, 2, 100, 400},
+}
+
+func (t chatTariff) matches(r *CatalogRoute) bool {
+	return r.RouteID == t.route && r.Operation == "chat" && r.Unit == "1K tokens" && r.MeterVersion == t.meter && r.RouterRateVersion == t.rate
+}
+
+func (t chatTariff) amount(hit, miss, output int, tier string) string {
+	fen := int64(hit)*t.hitFen + int64(miss)*t.missFen + int64(output)*t.outputFen
 	if tier == "peak" {
 		fen *= 2
 	}
@@ -97,6 +115,7 @@ func (c proCalendar) interval(start, end time.Time) string {
 }
 
 type proChat struct {
+	model      string
 	body       []byte
 	inputBound int
 	maxTokens  int
@@ -261,9 +280,9 @@ func pendingMeter(c *gin.Context, hold, ref, reason string) {
 	c.AbortWithStatusJSON(http.StatusBadGateway, data)
 }
 
-func handleDeepSeekChat(c *gin.Context, client *Client, apiKey string, catalog *CatalogResponse, route *CatalogRoute, raw []byte) {
-	if route.RouteID != proRoute || route.Operation != "chat" || route.Unit != "1K tokens" ||
-		route.MeterVersion != proMeter || route.RouterRateVersion != proRate || catalog.Region != "cn" || catalog.Currency != "CNY" ||
+func handleDeepSeekChat(c *gin.Context, client *Client, apiKey string, catalog *CatalogResponse, modelID string, route *CatalogRoute, raw []byte) {
+	tariff, ok := chatTariffs[modelID]
+	if !ok || !tariff.matches(route) || catalog.Region != "cn" || catalog.Currency != "CNY" ||
 		client.cfg.Region != "cn" || client.cfg.Currency != "CNY" {
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "unsupported_deepseek_pricing_version"})
 		return
@@ -278,6 +297,7 @@ func handleDeepSeekChat(c *gin.Context, client *Client, apiKey string, catalog *
 		return
 	}
 	chat, err := parseProChat(raw)
+	chat.model = modelID
 	if err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -297,8 +317,8 @@ func handleDeepSeekChat(c *gin.Context, client *Client, apiKey string, catalog *
 	req.Header.Set("Authorization", "Bearer "+client.cfg.UpstreamAPIKey)
 	req.Header.Set("X-Request-Id", ref)
 	hold, err := client.CreateHold(c.Request.Context(), HoldRequest{
-		APIKey: apiKey, RequestID: requestID, RouteID: proRoute, MeterVersion: proMeter, RouterRateVersion: proRate,
-		ProviderCurrency: "CNY", BaseAmount: proCNY(0, chat.inputBound, chat.maxTokens, "peak"),
+		APIKey: apiKey, RequestID: requestID, RouteID: route.RouteID, MeterVersion: route.MeterVersion, RouterRateVersion: route.RouterRateVersion,
+		ProviderCurrency: "CNY", BaseAmount: tariff.amount(0, chat.inputBound, chat.maxTokens, "peak"),
 		OfficialAmount: gin.H{"currency": "CNY", "tier": "peak", "maxCacheMissTokens": chat.inputBound, "maxOutputTokens": chat.maxTokens, "calendarVersion": cal.Version},
 		TTLSeconds:     300, ReconcileTTLSeconds: 3600,
 	})
@@ -311,7 +331,7 @@ func handleDeepSeekChat(c *gin.Context, client *Client, apiKey string, catalog *
 	}
 	id := hold.Hold.ID
 	c.Header("X-UniHub-Hold-Id", id)
-	c.Header("X-UniHub-Route-Id", proRoute)
+	c.Header("X-UniHub-Route-Id", route.RouteID)
 	if !positiveUnits.MatchString(hold.Hold.AuthorizedUnits) {
 		pendingMeter(c, id, ref, "reservation_unconfirmed")
 		return
@@ -376,11 +396,11 @@ func handleDeepSeekChat(c *gin.Context, client *Client, apiKey string, catalog *
 		pendingMeter(c, id, nativeID, "tariff_period_unconfirmed")
 		return
 	}
-	amount := proCNY(usage.hit, usage.miss, usage.output, tier)
+	amount := tariff.amount(usage.hit, usage.miss, usage.output, tier)
 	s, err := client.SettleHold(context.WithoutCancel(c.Request.Context()), id, SettleRequest{
 		BaseAmount: amount, ProviderCurrency: "CNY", UpstreamRef: nativeID,
-		OfficialAmount: gin.H{"currency": "CNY", "amount": amount, "tier": tier, "calendarVersion": cal.Version, "routerRateVersion": proRate},
-		ActualUsage: gin.H{"modelId": deepSeekPro, "qty": usage.input + usage.output, "unit": "tokens", "promptTokens": usage.input,
+		OfficialAmount: gin.H{"currency": "CNY", "amount": amount, "tier": tier, "calendarVersion": cal.Version, "routerRateVersion": route.RouterRateVersion},
+		ActualUsage: gin.H{"modelId": chat.model, "qty": usage.input + usage.output, "unit": "tokens", "promptTokens": usage.input,
 			"cacheHitTokens": usage.hit, "cacheMissTokens": usage.miss, "completionTokens": usage.output, "stream": chat.stream,
 			"nativeRequestId": nativeID, "dispatchRef": ref, "dispatchAt": start.UTC(), "completedAt": end.UTC()},
 	})

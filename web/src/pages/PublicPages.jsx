@@ -18,7 +18,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
             </h1>
             <p className="text-base leading-relaxed text-[#142B35]/75">
               个人开发与企业团队各自拥有独立现金账本与积分池；微信/支付宝与 Stripe 按区合规收款；
-              面向全五类云端模型 API 提供统一鉴权与可核对的逐笔预扣结算。
+              面向聊天、生图、OCR 等云端 API 提供统一鉴权与可核对的逐笔预扣结算。
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               {session?.user ? (
@@ -97,7 +97,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
           {
             icon: Sparkles,
             title: '全云端多模态 API 统一网关',
-            desc: '百炼文本向量、重排、VL 多模态向量、火山方舟 Seedream 4.0 与百度智能云文档解析同一 API Key 通行。',
+            desc: '百炼文本向量、重排、VL 多模态向量、DeepSeek 4.1 Flash 聊天、Seedream 5.5 生图与 PaddleOCR-VL 1.6 文档解析同一 API Key 通行。',
           },
         ].map((item) => (
           <div key={item.title} className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
@@ -143,13 +143,13 @@ export function DocsPage() {
           在「控制台 → API Key」为当前个人账户或已获得应用席位的企业账户创建密钥（格式为 <code className="rounded bg-[#F3F8FA] px-1.5 py-0.5 font-mono text-xs">uh_live_...</code>）。
         </p>
         <pre className="overflow-x-auto rounded-xl bg-[#142B35] p-4 text-xs leading-relaxed text-[#F3F8FA]">
-{`curl -s https://gateway.unihub.example/v1/models \\
+{`curl -s https://llmrouter.quukk.com/v1/models \\
   -H "Authorization: Bearer uh_live_your_unified_api_key"`}
         </pre>
       </section>
 
       <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-3">
-        <h2 className="text-base font-bold text-[#142B35]">2. 支持的五类云端 API 能力与计量口径</h2>
+        <h2 className="text-base font-bold text-[#142B35]">2. 云端 API 能力与计量口径</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -160,11 +160,12 @@ export function DocsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#DEE8EC]">
+              <tr><td className="py-2.5 pr-4 font-mono text-xs">deepseek-flash</td><td className="py-2.5 pr-4">DeepSeek 4.1 Flash 聊天</td><td>输入与输出 tokens，按缓存命中和时段结算</td></tr>
               <tr><td className="py-2.5 pr-4 font-mono text-xs">text-embedding-v4</td><td className="py-2.5 pr-4">文本向量化</td><td>1K tokens（按官方输入用量计量）</td></tr>
               <tr><td className="py-2.5 pr-4 font-mono text-xs">gte-rerank-v2</td><td className="py-2.5 pr-4">语义重排序</td><td>1K tokens（按官方输入计费用量）</td></tr>
-              <tr><td className="py-2.5 pr-4 font-mono text-xs">seedream-4.0</td><td className="py-2.5 pr-4">图像生成</td><td>张（按实际成功生成张数结算）</td></tr>
+              <tr><td className="py-2.5 pr-4 font-mono text-xs">doubao-seedream-5-5-261028</td><td className="py-2.5 pr-4">Seedream 5.5 图像生成</td><td>张（按实际成功生成张数结算）</td></tr>
               <tr><td className="py-2.5 pr-4 font-mono text-xs">qwen3-vl-embedding</td><td className="py-2.5 pr-4">多模态向量</td><td>1K tokens（区分文本与视觉 Token）</td></tr>
-              <tr><td className="py-2.5 pr-4 font-mono text-xs">paddleocr-vl</td><td className="py-2.5 pr-4">文档解析（百度云 API）</td><td>页（按成功解析页数与官方单价结算）</td></tr>
+              <tr><td className="py-2.5 pr-4 font-mono text-xs">PaddleOCR-VL-1.6</td><td className="py-2.5 pr-4">文档解析（百度云 API）</td><td>页（按成功解析页数与官方单价结算）</td></tr>
             </tbody>
           </table>
         </div>

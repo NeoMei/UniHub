@@ -1,3 +1,4 @@
+import { deepSeekFlashRoute } from '../commerce/deepseek-pricing.js';
 import { applyDeclarativeSeed } from './apply-seed.js';
 
 export async function seedSuperWagie(pool, { operatorUserId, region, currency }) {
@@ -57,6 +58,7 @@ export async function seedSuperWagie(pool, { operatorUserId, region, currency })
       },
     ],
     routes: [
+      ...(!isUs ? [deepSeekFlashRoute] : []),
       {
         modelId: 'text-embedding-v4', routeId: 'ali:text-embedding-v4', operation: 'embedding',
         unit: '1K tokens', minBillableQty: '0.04', meterVersion: 'm_ali_emb_v4', routerRateVersion: 'r_ali_v1',
@@ -68,8 +70,8 @@ export async function seedSuperWagie(pool, { operatorUserId, region, currency })
         baseAmountDecimal: isUs ? '0.00014' : '0.001', unihubMultiplier: '1.10',
       },
       {
-        modelId: 'seedream-4.0', routeId: 'volc:seedream-4.0', operation: 'image_generation',
-        unit: '张', minBillableQty: '1', meterVersion: 'm_volc_seedream_v1', routerRateVersion: 'r_volc_v1',
+        modelId: 'doubao-seedream-5-5-261028', routeId: 'volc:doubao-seedream-5-5-261028', operation: 'image_generation',
+        unit: '张', minBillableQty: '1', meterVersion: 'm_volc_seedream_55_v1', routerRateVersion: 'r_volc_v1',
         baseAmountDecimal: isUs ? '0.03' : '0.20', unihubMultiplier: '1.15',
       },
       {
@@ -78,8 +80,8 @@ export async function seedSuperWagie(pool, { operatorUserId, region, currency })
         baseAmountDecimal: isUs ? '0.00028' : '0.002', unihubMultiplier: '1.10',
       },
       {
-        modelId: 'paddleocr-vl', routeId: 'baidu:paddleocr-vl', operation: 'ocr_parse',
-        unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_vl_v1', routerRateVersion: 'r_baidu_v1',
+        modelId: 'PaddleOCR-VL-1.6', routeId: 'baidu:PaddleOCR-VL-1.6', operation: 'ocr_parse',
+        unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1',
         baseAmountDecimal: isUs ? '0.005' : '0.03', unihubMultiplier: '1.20',
       },
     ],

@@ -26,6 +26,13 @@ func boundedNativeBody(r io.Reader) ([]byte, error) {
 	return b, err
 }
 
+func chatModelMatches(expected, actual string) bool {
+	if expected == deepSeekFlash {
+		return actual == deepSeekFlash || strings.EqualFold(actual, "DeepSeek-V4.1-Flash-1017")
+	}
+	return expected == deepSeekPro && actual == deepSeekPro
+}
+
 // Return zero counts for a content-only stream event. Never infer prompt or
 // completion counts from text. The cache buckets partition total prompt tokens.
 func readProFrame(payload []byte, chat proChat) (proCounts, error) {
@@ -53,7 +60,7 @@ func readProFrame(payload []byte, chat proChat) (proCounts, error) {
 		} `json:"usage"`
 	}
 	var zero proCounts
-	if common.Unmarshal(payload, &frame) != nil || frame.Model != deepSeekPro || (len(frame.Error) > 0 && string(frame.Error) != "null") {
+	if common.Unmarshal(payload, &frame) != nil || !chatModelMatches(chat.model, frame.Model) || (len(frame.Error) > 0 && string(frame.Error) != "null") {
 		return zero, errProEvidence
 	}
 	u := frame.Usage

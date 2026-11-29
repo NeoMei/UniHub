@@ -8,12 +8,21 @@ export const deepSeekProRoute = Object.freeze({
   unit: '1K tokens', minBillableQty: '0.001', baseAmountDecimal: '0.027', unihubMultiplier: '1',
 });
 
-export function deepSeekProPrices(route, version) {
-  if (version.currency !== 'CNY' || route.routeId !== deepSeekProRoute.routeId ||
-      route.routerRateVersion !== deepSeekProRoute.routerRateVersion || route.meterVersion !== deepSeekProRoute.meterVersion) return null;
-  return [
-    ['缓存命中输入', '0.15', '0.30'], ['缓存未命中输入', '4.5', '9'], ['输出', '13.5', '27'],
-  ].map(([label, offPeak, peak]) => {
+export const deepSeekFlashRoute = Object.freeze({
+  routeId: 'deepseek:deepseek-flash', modelId: 'deepseek-flash', operation: 'chat',
+  meterVersion: 'deepseek-v4.1-flash-chat-v1', routerRateVersion: 'deepseek-v4.1-flash-cn-20261017-v1',
+  unit: '1K tokens', minBillableQty: '0.001', baseAmountDecimal: '0.008', unihubMultiplier: '1',
+});
+
+export function deepSeekPrices(route, version) {
+  const flash = route.routeId === deepSeekFlashRoute.routeId;
+  const spec = flash ? deepSeekFlashRoute : deepSeekProRoute;
+  if (version.currency !== 'CNY' || route.routeId !== spec.routeId ||
+      route.routerRateVersion !== spec.routerRateVersion || route.meterVersion !== spec.meterVersion) return null;
+  const prices = flash
+    ? [['缓存命中输入', '0.02', '0.04'], ['缓存未命中输入', '1', '2'], ['输出', '4', '8']]
+    : [['缓存命中输入', '0.15', '0.30'], ['缓存未命中输入', '4.5', '9'], ['输出', '13.5', '27']];
+  return prices.map(([label, offPeak, peak]) => {
     const units = baseAmountDecimal => computeUnitLedgerUnits({
       baseAmountDecimal, unihubMultiplier: route.unihubMultiplier, creditsPerCurrency: version.creditsPerCurrency,
     });

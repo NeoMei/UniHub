@@ -1,0 +1,21 @@
+[Unit]
+Description=UniHub Wanliu billing bridge
+After=network-online.target unihub-v2-cn.service
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/opt/unihub/deployments/model-bridge/billing-bridge
+EnvironmentFile=/etc/unihub-models/service.env
+EnvironmentFile=-/etc/unihub-models/paddle.env
+EnvironmentFile=-/etc/unihub-models/native.env
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

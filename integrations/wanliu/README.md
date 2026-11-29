@@ -29,7 +29,7 @@ rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启�
 | `UNIHUB_GATEWAY_SERVICE_TOKEN` | 与 UniHub 配对的计费服务凭据 |
 | `UNIHUB_EXECUTOR_ID` | 当前实例标识 |
 | `UNIHUB_UPSTREAM_BASE_URL` | 万流原生根地址，可使用本进程回环地址 |
-| `UNIHUB_UPSTREAM_API_KEY` | 专用原生中继 Key，授权 DeepSeek Pro、限制来源与额度 |
+| `UNIHUB_UPSTREAM_API_KEY` | 专用原生中继 Key，授权 已启用的 DeepSeek 模型、限制来源与额度 |
 | `UNIHUB_OCR_UPSTREAM_BASE_URL`、`UNIHUB_OCR_UPSTREAM_API_KEY` | OCR 独立 provider 根地址与凭据，不复用同进程原生中继 Key |
 | `UNIHUB_OCR_UPSTREAM_PATH` | OCR provider 协议路径，默认 `/v1/ocr/parse` |
 | `UNIHUB_OCR_MAX_PAGES` | 单次 OCR 页数上界，默认 100；请求必须显式提供不超过此值的 `pages` |
@@ -44,3 +44,16 @@ rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启�
 安装 UniHub npm 依赖，准备 PostgreSQL 的 `initdb`、`postgres` 和本机可执行的候选网关。设置 `PG_BINDIR` 和 `WANLIU_GATEWAY_BIN` 后执行 `node integrations/wanliu/smoke.mjs --mock`。使用 `--real` 时设置原生入口和 QA 中继 Key。详见 `--help`。两种模式均创建一次性数据库和付款账户。真实模式发起一笔最多 8 个输出 tokens 的请求，报告返回的原生请求号、hold、预扣、结算、释放与前后余额。
 
 `node integrations/wanliu/smoke-routes.mjs` 使用相同环境变量启动真实 rc.52 原生 relay 与桥接进程，通过 setup/login API 创建一次性原生 token 和 Ali/Volc 渠道，验证五类外部路由、实际结算数量以及五类无上界请求的调度前拒绝。供应商与 OCR provider 均为本地一次性 HTTP 夹具，不发起付费调用。
+
+
+## 模型版本
+
+中国区聊天使用 `deepseek-flash`（DeepSeek-V4.1-Flash-1017），按缓存命中输入、未命中输入和输出分别计量。原有 Pro 使用独立费率。生图使用 `doubao-seedream-5-5-261028`，OCR 使用 `PaddleOCR-VL-1.6`。既有独立 OCR 服务仍可使用同步解析协议。
+
+百度 AI Studio 可直接配置 `UNIHUB_OCR_UPSTREAM_BASE_URL=https://paddleocr.aistudio-app.com`、`UNIHUB_OCR_UPSTREAM_PATH=/api/v2/ocr/jobs` 和独立服务密钥。客户端调用 `POST /v1/ocr/parse`，JSON 的 `document` 使用 PDF、PNG 或 JPEG 的 Base64 data URL，`pages` 填实际页数，请求体上限 4 MiB。网关校验输入，上传文件，轮询作业，并在提取页数与结果文件一致后按页结算。响应包含 `pages`、`markdown` 和 `usage.pages`。
+
+原生网关单独发布时，可在相同版本 New API 源码中复制 `service/wanliubilling` 和 `cmd/billing-bridge`，运行 `go build ./cmd/billing-bridge`。独立进程监听回环端口 14151（`UNIHUB_BRIDGE_PORT` 可覆盖），使用相同的生产计费配置。入口只转发 UniHub Key 的推理路径，服务同步接口仅走回环。独立配置 OCR 时也可单独提供 OCR 服务。
+
+已部署的实例可在 UniHub 工作目录运行 `node --env-file=.env src/seed/upgrade-model-routes.js` 发布新的个人和企业定价快照。该命令针对 SuperWagie 和 DocFlow AI 的当前版本，保留历史快照及独立应用的设置。网关按实际中继渠道和 OCR 服务配置提供模型。
+
+分机部署参考 `billing-bridge.service` 和 `bridge-location.conf`。在万流 HTTPS 入口，只将上述路径中使用 `Bearer uh_live_` 的请求通过受验证的 TLS 转给 UniHub 的该 location。万流原生 Key 继续使用原生入口。UniHub 的 `LLMROUTER_ADMIN_URL` 可设置为 `http://127.0.0.1:14151`。用 `--dry-run` 可预览目录升级影响的账户类型和模型。

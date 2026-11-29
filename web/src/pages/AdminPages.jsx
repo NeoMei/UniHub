@@ -1,3 +1,4 @@
+import { deepSeekFlashRoute } from '../../../src/commerce/deepseek-pricing.js';
 import React, { useEffect, useState } from 'react';
 import { History, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
 import { apiRequest, formatDateTime, formatMoney } from '../lib/api.js';
@@ -302,15 +303,16 @@ export function AdminPricingPage({ session }) {
           accountKind: kind,
           creditsPerCurrency: Number(cpc),
           routes: [
+            ...(!isUs ? [deepSeekFlashRoute] : []),
             { modelId: 'text-embedding-v4', routeId: 'ali:text-embedding-v4', operation: 'embedding', unit: '1K tokens', minBillableQty: '0.04', meterVersion: 'm_ali_emb_v4', routerRateVersion: 'r_ali_v1', baseAmountDecimal: isUs ? '0.00007' : '0.0005', unihubMultiplier: '1.00' },
             { modelId: 'gte-rerank-v2', routeId: 'ali:gte-rerank-v2', operation: 'rerank', unit: '1K tokens', minBillableQty: '0.1', meterVersion: 'm_ali_rerank_v2', routerRateVersion: 'r_ali_v1', baseAmountDecimal: isUs ? '0.00014' : '0.001', unihubMultiplier: '1.10' },
-            { modelId: 'seedream-4.0', routeId: 'volc:seedream-4.0', operation: 'image_generation', unit: '张', minBillableQty: '1', meterVersion: 'm_volc_seedream_v1', routerRateVersion: 'r_volc_v1', baseAmountDecimal: isUs ? '0.03' : '0.20', unihubMultiplier: '1.15' },
+            { modelId: 'doubao-seedream-5-5-261028', routeId: 'volc:doubao-seedream-5-5-261028', operation: 'image_generation', unit: '张', minBillableQty: '1', meterVersion: 'm_volc_seedream_55_v1', routerRateVersion: 'r_volc_v1', baseAmountDecimal: isUs ? '0.03' : '0.20', unihubMultiplier: '1.15' },
             { modelId: 'qwen3-vl-embedding', routeId: 'ali:qwen3-vl-embedding', operation: 'multimodal_embedding', unit: '1K tokens', minBillableQty: '0.1', meterVersion: 'm_ali_vl_emb_v1', routerRateVersion: 'r_ali_v1', baseAmountDecimal: isUs ? '0.00028' : '0.002', unihubMultiplier: '1.10' },
-            { modelId: 'paddleocr-vl', routeId: 'baidu:paddleocr-vl', operation: 'ocr_parse', unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_vl_v1', routerRateVersion: 'r_baidu_v1', baseAmountDecimal: isUs ? '0.005' : '0.03', unihubMultiplier: '1.20' },
+            { modelId: 'PaddleOCR-VL-1.6', routeId: 'baidu:PaddleOCR-VL-1.6', operation: 'ocr_parse', unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1', baseAmountDecimal: isUs ? '0.005' : '0.03', unihubMultiplier: '1.20' },
           ],
         },
       });
-      setMsg('已校验最小计费粒度并发布五类云端 API 路由定价版本。');
+      setMsg('已校验最小计费粒度并发布云端 API 路由定价版本。');
       await loadPricing();
     } catch (err) {
       setMsg(err.message);
@@ -340,7 +342,7 @@ export function AdminPricingPage({ session }) {
           <input type="number" value={cpc} onChange={(e) => setCpc(e.target.value)} className="w-40 rounded-xl border border-[#DEE8EC] px-3 py-1.5 text-sm" />
         </div>
         <button type="button" onClick={publishDefaultFiveRoutes} className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
-          发布全五类云端路由基线定价
+          发布云端路由基线定价
         </button>
       </div>
 
