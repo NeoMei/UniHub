@@ -9,3 +9,5 @@ psql --no-psqlrc -f unihub-login.sql
 ```
 
 可在 Logto 自带的 Sign-in experience 和 Languages 设置中维护这些字段。上线时应同时验证从 UniHub 发起的真实登录交互、直接打开登录页的返回目标、公开 discovery 的 issuer 和运营租户的原有外观。
+
+在 `auth.quukk.com` 的 TLS server 中引入 `customer-pages.conf`。该部署已关闭客户租户的原生 Account Center，旧账号页面链接统一打开 UniHub「授权安全」。开发用 Demo、OIDC 端点、Management API 以及 UniHub 运营方的 `/auth/account` 继续由各自原生路由提供。
