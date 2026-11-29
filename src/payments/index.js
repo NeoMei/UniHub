@@ -4,6 +4,7 @@ import {
   createPaymentOrder,
   listCashLedger,
   listPaymentOrders,
+  mapPayment,
   readWallet,
   serializePayment,
   serializeWallet,
@@ -14,7 +15,7 @@ import {
   verifyStripeWebhook,
   verifyWechatV3,
 } from './verifiers.js';
-import { createProviderCheckoutSession } from './providers.js';
+import { createProviderCheckoutSession, providerCheckoutConfigured } from './providers.js';
 
 async function activeAccount(pool, session) {
   const { rows: [account] } = await pool.query(`
@@ -101,6 +102,7 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
       const body = request.body ?? {};
       let payment;
       let status = 201;
+      const production = paymentConfig.allowSandboxSettle === false;
       if (body.paymentOrderId !== undefined) {
         if (!isUuid(body.paymentOrderId)) throw new BillingError('invalid_payment_order', 400);
         const { rows: [existing] } = await pool.query(
@@ -112,48 +114,52 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
         if (existing.region !== region || existing.currency !== currency) {
           throw new BillingError('region_currency_mismatch', 400);
         }
-        payment = {
-          id: existing.id,
-          accountId: existing.account_id,
-          initiatorUserId: existing.initiator_user_id,
-          region: existing.region,
-          currency: existing.currency,
-          provider: existing.provider,
-          merchantId: existing.merchant_id,
-          providerTradeNo: existing.provider_trade_no,
-          amountMinor: BigInt(existing.amount_minor),
-          refundableMinor: BigInt(existing.refundable_minor),
-          status: existing.status,
-          pendingCheckout: existing.pending_checkout_json,
-          returnUrl: existing.return_url,
-          paidAt: existing.paid_at,
-          createdAt: existing.created_at,
-        };
+        payment = mapPayment(existing);
         status = 200;
+        if (production && !providerCheckoutConfigured(payment.provider, paymentConfig, {
+          returnUrl: payment.returnUrl ?? body.returnUrl ?? null,
+        })) {
+          throw new BillingError('payment_provider_unconfigured', 503);
+        }
       } else {
+        const provider = body.provider ?? defaultProvider(region);
+        const returnUrl = body.returnUrl ?? null;
+        if (production && !providerCheckoutConfigured(provider, paymentConfig, { returnUrl })) {
+          throw new BillingError('payment_provider_unconfigured', 503);
+        }
         payment = await createPaymentOrder(pool, {
           accountId: account.id,
           initiatorUserId: request.auth.userId,
           region,
           currency,
-          provider: body.provider ?? defaultProvider(region),
+          provider,
           merchant: body.merchantId ?? `${region}-default-merchant`,
           amountMinor: body.amountMinor,
           pendingCheckout: body.pendingCheckout ?? null,
-          returnUrl: body.returnUrl ?? null,
+          returnUrl,
         });
       }
-      const checkoutSession = await createProviderCheckoutSession(
-        payment.provider,
-        paymentConfig,
-        {
+      let checkoutSession;
+      try {
+        checkoutSession = await createProviderCheckoutSession(payment.provider, paymentConfig, {
           orderId: payment.id,
           amountMinor: payment.amountMinor,
           currency,
           description: 'UniHub Wallet Recharge',
           returnUrl: payment.returnUrl ?? body.returnUrl ?? null,
-        },
-      );
+        });
+      } catch {
+        throw new BillingError('payment_provider_checkout_failed', 502, {
+          paymentOrderId: payment.id,
+          paymentOrder: serializePayment(payment),
+        });
+      }
+      if (!checkoutSession && production) {
+        throw new BillingError('payment_provider_checkout_failed', 502, {
+          paymentOrderId: payment.id,
+          paymentOrder: serializePayment(payment),
+        });
+      }
       return reply.code(status).send({
         paymentOrder: serializePayment(payment),
         ...(checkoutSession ? { checkoutSession } : {}),

@@ -18,13 +18,14 @@ export async function runReconciliation(pool, { region, currency }) {
       )
       SELECT w.account_id AS "accountId", w.region, w.currency,
         w.available_minor::text AS "availableMinor",
+        w.refund_pending_minor::text AS "refundPendingMinor",
         w.arrears_minor::text AS "arrearsMinor",
-        (w.available_minor - w.arrears_minor)::text AS "netWalletMinor",
+        (w.available_minor + w.refund_pending_minor - w.arrears_minor)::text AS "netWalletMinor",
         COALESCE(l.net_minor, 0)::text AS "ledgerNetMinor"
       FROM wallet_accounts w
       LEFT JOIN ledger_totals l ON l.account_id = w.account_id
       WHERE w.region = $1 AND w.currency = $2
-        AND (w.available_minor - w.arrears_minor) <> COALESCE(l.net_minor, 0)`,
+        AND (w.available_minor + w.refund_pending_minor - w.arrears_minor) <> COALESCE(l.net_minor, 0)`,
     [region, currency]);
 
     const { rows: batchMismatches } = await connection.query(`
@@ -65,6 +66,7 @@ export async function runReconciliation(pool, { region, currency }) {
       SELECT
         count(*)::int AS "walletCount",
         COALESCE(sum(available_minor), 0)::text AS "totalAvailableMinor",
+        COALESCE(sum(refund_pending_minor), 0)::text AS "totalRefundPendingMinor",
         COALESCE(sum(arrears_minor), 0)::text AS "totalArrearsMinor"
       FROM wallet_accounts
       WHERE region = $1 AND currency = $2`, [region, currency]);
@@ -76,6 +78,7 @@ export async function runReconciliation(pool, { region, currency }) {
       checkedAt: new Date().toISOString(),
       walletCount: totals.walletCount,
       totalAvailableMinor: totals.totalAvailableMinor,
+      totalRefundPendingMinor: totals.totalRefundPendingMinor,
       totalArrearsMinor: totals.totalArrearsMinor,
       expiredUnresolvedHolds: expiredHoldsRow.count,
       cashMismatches,

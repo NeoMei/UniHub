@@ -149,6 +149,7 @@ export function readConfig(env) {
     workerConfig: {
       enabled: env.UNIHUB_WORKER_ENABLED !== 'false',
       outboxIntervalMs: positiveMs(env.UNIHUB_OUTBOX_INTERVAL_MS, 5000),
+      refundIntervalMs: positiveMs(env.UNIHUB_REFUND_INTERVAL_MS, 5000),
       holdReconcileIntervalMs: positiveMs(env.UNIHUB_HOLD_RECONCILE_INTERVAL_MS, 30_000),
       renewalIntervalMs: positiveMs(env.UNIHUB_RENEWAL_INTERVAL_MS, 60_000),
       creditExpireIntervalMs: positiveMs(env.UNIHUB_CREDIT_EXPIRE_INTERVAL_MS, 60_000),

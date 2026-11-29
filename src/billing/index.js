@@ -55,7 +55,7 @@ function writeResult(reply, result, success = 200) {
   return reply.code(success).send(result);
 }
 
-export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig = {} }) {
+export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig = {}, paymentConfig = {} }) {
   const lagoEnabled = Boolean(lagoConfig?.enabled && lagoConfig?.baseUrl);
 
   async function sendInsufficientFundsRecovery(reply, request, error) {
@@ -302,11 +302,14 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         amountMinor: body.amountMinor,
         operatorUserId: request.auth.userId,
         idempotencyKey: body.idempotencyKey,
+        paymentConfig,
       });
       return {
         paymentOrder: serializePayment(result.payment),
         wallet: serializeWallet(result.wallet),
         duplicate: result.duplicate,
+        status: result.status,
+        ...(result.refundRequest ? { refundRequest: result.refundRequest } : {}),
       };
     } catch (error) {
       return sendBillingError(reply, error);

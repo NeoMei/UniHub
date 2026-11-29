@@ -119,7 +119,7 @@ export async function buildApp({
   registerAppRoutes(app, pool, auth, write, isPlatformOperator);
   registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, { region, currency });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });
-  registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig });
+  registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, paymentConfig });
   registerGatewayKeyRoutes(app, pool, auth, write, { region, currency, routerAdminConfig });
   registerGatewayBillingRoutes(app, pool, { region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates });
   registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig });

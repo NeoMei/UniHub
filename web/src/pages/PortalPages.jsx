@@ -161,7 +161,7 @@ export function WalletPage({ session, onNavigate, handoff }) {
     const paymentOrders = po.data.paymentOrders ?? [];
     setOrders(paymentOrders);
     setLedger(l.data.entries ?? []);
-    const resumable = paymentOrders.find((o) => o.id === requestedPaymentOrderId && o.pendingCheckout && o.status === 'pending');
+    const resumable = paymentOrders.find((o) => o.id === requestedPaymentOrderId && o.status === 'pending');
     setResumableOrder(resumable ?? null);
     if (resumable) {
       setAmountYuan((Number(resumable.amountMinor) / 100).toFixed(2));
@@ -195,6 +195,11 @@ export function WalletPage({ session, onNavigate, handoff }) {
       await refresh();
     } catch (err) {
       setStatusMsg({ tone: 'error', text: err.message });
+      if (err.data?.paymentOrder?.id) {
+        const params = new URLSearchParams(window.location.search);
+        params.set('paymentOrderId', err.data.paymentOrder.id);
+        onNavigate(`/console/wallet?${params.toString()}`);
+      }
     }
   }
 
@@ -314,7 +319,9 @@ export function WalletPage({ session, onNavigate, handoff }) {
           <div className="text-sm font-bold text-[#142B35]">发起充值</div>
           {resumableOrder && (
             <div className="rounded-xl border border-[#087F8C]/30 bg-[#087F8C]/5 p-3 text-xs text-[#142B35]">
-              已恢复原商品「{resumableOrder.pendingCheckout.tierId}」的支付单，支付到账后可继续确认购买。
+              {resumableOrder.pendingCheckout
+                ? `已恢复原商品「${resumableOrder.pendingCheckout.tierId}」的支付单，支付到账后可继续确认购买。`
+                : '支付单已保留，金额与支付渠道已锁定。渠道下单中断时可重试同一支付单。'}
             </div>
           )}
           {!canRecharge && (
@@ -353,7 +360,7 @@ export function WalletPage({ session, onNavigate, handoff }) {
             disabled={!canRecharge}
             className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white hover:bg-[#066973] disabled:cursor-not-allowed disabled:bg-[#DEE8EC] disabled:text-[#142B35]/50"
           >
-            {resumableOrder ? '继续支付并返回商品' : '创建充值单'}
+            {resumableOrder ? (resumableOrder.pendingCheckout ? '继续支付并返回商品' : '重试支付单') : '创建充值单'}
           </button>
         </form>
       </div>
