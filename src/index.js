@@ -15,6 +15,7 @@ try {
     region: config.region,
     currency: config.currency,
     lagoConfig: config.lagoConfig,
+    paymentConfig: config.paymentConfig,
     workerConfig: config.workerConfig,
     logger: app.log,
   });

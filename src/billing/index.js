@@ -308,6 +308,8 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         paymentOrder: serializePayment(result.payment),
         wallet: serializeWallet(result.wallet),
         duplicate: result.duplicate,
+        status: result.status,
+        ...(result.refundRequest ? { refundRequest: result.refundRequest } : {}),
       };
     } catch (error) {
       return sendBillingError(reply, error);

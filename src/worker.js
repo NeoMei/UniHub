@@ -1,12 +1,14 @@
 import { expireCreditBatches } from './billing/credits.js';
 import { processPendingOutbox } from './billing/orders.js';
 import { processRenewalCycle } from './billing/subscriptions.js';
+import { processRefundRequests } from './billing/refund-processing.js';
 import { reconcileExpiredHolds } from './gateway/billing-v1.js';
 
 export function startBackgroundWorkers(pool, {
   region,
   currency,
   lagoConfig = {},
+  paymentConfig = {},
   workerConfig = {},
   logger = console,
 }) {
@@ -33,6 +35,7 @@ export function startBackgroundWorkers(pool, {
 
   const jobs = {
     outbox: () => processPendingOutbox(pool, { limit: 25, lagoConfig }),
+    refunds: () => processRefundRequests(pool, { limit: 25, paymentConfig }),
     holdReconcile: () => reconcileExpiredHolds(pool),
     creditExpire: () => expireCreditBatches(pool),
     renewals: () => processRenewalCycle(pool, {
@@ -44,6 +47,7 @@ export function startBackgroundWorkers(pool, {
 
   if (workerConfig.enabled !== false) {
     schedule('outbox', workerConfig.outboxIntervalMs ?? 5000, jobs.outbox);
+    schedule('refunds', workerConfig.refundIntervalMs ?? 5000, jobs.refunds);
     schedule('holdReconcile', workerConfig.holdReconcileIntervalMs ?? 30_000, jobs.holdReconcile);
     schedule('creditExpire', workerConfig.creditExpireIntervalMs ?? 60_000, jobs.creditExpire);
     schedule('renewals', workerConfig.renewalIntervalMs ?? 60_000, jobs.renewals);
@@ -52,6 +56,7 @@ export function startBackgroundWorkers(pool, {
   return {
     async runOnce() {
       await runGuarded('outbox', jobs.outbox);
+      await runGuarded('refunds', jobs.refunds);
       await runGuarded('holdReconcile', jobs.holdReconcile);
       await runGuarded('creditExpire', jobs.creditExpire);
       await runGuarded('renewals', jobs.renewals);

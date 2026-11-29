@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isUuid, transaction } from '../database.js';
 import { refundProviderPayment } from '../payments/providers.js';
 import { BillingError } from './errors.js';
+import { reserveRefundRequest } from './refund-processing.js';
 import { parseAmountMinor, providerAllowedForRegion } from './validation.js';
 
 function paymentTradeNo(value) {
@@ -19,6 +20,7 @@ function mapWallet(row) {
     region: row.region,
     currency: row.currency,
     availableMinor: BigInt(row.available_minor),
+    refundPendingMinor: BigInt(row.refund_pending_minor),
     arrearsMinor: BigInt(row.arrears_minor),
     frozenReason: row.frozen_reason,
     updatedAt: row.updated_at,
@@ -172,6 +174,7 @@ export function serializeWallet(value) {
   return value === null ? null : {
     ...value,
     availableMinor: value.availableMinor.toString(),
+    refundPendingMinor: value.refundPendingMinor.toString(),
     arrearsMinor: value.arrearsMinor.toString(),
   };
 }
@@ -234,7 +237,21 @@ export async function refundPaymentOrder(pool, {
     );
     if (!wallet) throw new BillingError('wallet_not_found', 404);
     if (existingLedger) {
-      return { payment: mapPayment(payment), wallet: mapWallet(wallet), duplicate: true };
+      return { payment: mapPayment(payment), wallet: mapWallet(wallet), duplicate: true, status: 'succeeded' };
+    }
+    const { rows: [existingRequest] } = await connection.query(
+      'SELECT * FROM refund_requests WHERE payment_order_id = $1 AND idempotency_key = $2',
+      [paymentOrderId, cleanKey],
+    );
+    if (existingRequest?.status === 'processing') {
+      if (BigInt(existingRequest.amount_minor) !== amount) throw new BillingError('refund_request_mismatch', 409);
+      return {
+        payment: mapPayment(payment), wallet: mapWallet(wallet), duplicate: true, status: 'processing',
+        refundRequest: { id: existingRequest.id, requestNo: existingRequest.request_no, status: 'processing' },
+      };
+    }
+    if (existingRequest?.status === 'failed') {
+      throw new BillingError('payment_provider_refund_failed', 502, { paymentOrderId, status: 'failed' });
     }
     if (payment.status !== 'succeeded') throw new BillingError('payment_not_refundable', 409);
     const refundable = BigInt(payment.refundable_minor);
@@ -242,7 +259,7 @@ export async function refundPaymentOrder(pool, {
     if (refundable < amount) throw new BillingError('refund_exceeds_refundable', 409);
     if (available < amount) throw new BillingError('insufficient_available_for_refund', 409);
 
-    await refundProviderPayment(payment.provider, paymentConfig, {
+    const providerResult = await refundProviderPayment(payment.provider, paymentConfig, {
       paymentOrderId: payment.id,
       providerTradeNo: payment.provider_trade_no,
       amountMinor: amount,
@@ -251,6 +268,17 @@ export async function refundPaymentOrder(pool, {
       currency: payment.currency,
       idempotencyKey: cleanKey,
     });
+
+    if (providerResult.status === 'processing') {
+      const reserved = await reserveRefundRequest(connection, {
+        payment, wallet, amount, cleanKey, providerResult,
+      });
+      return {
+        payment: mapPayment(reserved.payment), wallet: mapWallet(reserved.wallet), duplicate: false,
+        status: 'processing',
+        refundRequest: { id: reserved.request.id, requestNo: reserved.request.request_no, status: 'processing' },
+      };
+    }
 
     const nextRefundable = refundable - amount;
     const nextStatus = nextRefundable === 0n ? 'refunded' : 'succeeded';
@@ -272,7 +300,7 @@ export async function refundPaymentOrder(pool, {
       randomUUID(), wallet.account_id, payment.region, payment.currency, (-amount).toString(),
       nextAvailable.toString(), wallet.arrears_minor, payment.id, ledgerKey,
     ]);
-    return { payment: mapPayment(updatedPayment), wallet: mapWallet(updatedWallet), duplicate: false };
+    return { payment: mapPayment(updatedPayment), wallet: mapWallet(updatedWallet), duplicate: false, status: 'succeeded' };
   });
 }
 

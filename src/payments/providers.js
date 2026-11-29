@@ -209,16 +209,56 @@ async function createWechatRefund({
   });
   if (!verified.valid) throw new Error(`WeChat refund response signature invalid: ${verified.reason}`);
   const json = JSON.parse(rawBody);
-  if (json.status !== 'SUCCESS' || !json.refund_id || json.out_refund_no !== requestNo
+  if (!['SUCCESS', 'PROCESSING'].includes(json.status) || !json.refund_id || json.out_refund_no !== requestNo
     || json.transaction_id !== providerTradeNo || json.amount?.refund !== Number(amountMinor)
     || json.amount?.total !== Number(totalMinor) || json.amount?.currency !== 'CNY') {
     throw new Error('WeChat refund response mismatch');
   }
-  return { providerRefundId: json.refund_id, requestNo };
+  return {
+    status: json.status === 'SUCCESS' ? 'succeeded' : 'processing',
+    providerRefundId: json.refund_id,
+    requestNo,
+  };
+}
+
+async function queryWechatRefund({ config, providerTradeNo, amountMinor, totalMinor, currency, requestNo }) {
+  if (!config?.merchantId || !config?.certificateSerial || !config?.privateKey || !config?.platformPublicKeys) {
+    providerUnconfigured();
+  }
+  const baseUrl = String(config.apiBaseUrl ?? 'https://api.mch.weixin.qq.com').replace(/\/+$/, '');
+  const path = `/v3/refund/domestic/refunds/${requestNo}`;
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const nonce = randomBytes(16).toString('hex');
+  const signature = signRsaSha256(config.privateKey, `GET\n${path}\n${timestamp}\n${nonce}\n\n`);
+  const response = await fetch(`${baseUrl}${path}`, {
+    headers: {
+      accept: 'application/json',
+      authorization: `WECHATPAY2-SHA256-RSA2048 mchid="${config.merchantId}",nonce_str="${nonce}",timestamp="${timestamp}",serial_no="${config.certificateSerial}",signature="${signature}"`,
+    },
+  });
+  const rawBody = await response.text();
+  if (!response.ok) throw new Error(`WeChat refund query failed (${response.status})`);
+  const verified = verifyWechatV3({
+    headers: Object.fromEntries(response.headers.entries()), rawBody,
+    platformPublicKeys: config.platformPublicKeys,
+  });
+  if (!verified.valid) throw new Error('WeChat refund query signature invalid');
+  const json = JSON.parse(rawBody);
+  if (!['SUCCESS', 'PROCESSING', 'CLOSED', 'ABNORMAL'].includes(json.status)
+    || json.out_refund_no !== requestNo || json.transaction_id !== providerTradeNo
+    || json.amount?.refund !== Number(amountMinor) || json.amount?.total !== Number(totalMinor)
+    || json.amount?.currency !== currency) {
+    throw new Error('WeChat refund query response mismatch');
+  }
+  return {
+    status: json.status === 'SUCCESS' ? 'succeeded' : json.status === 'PROCESSING' ? 'processing' : 'failed',
+    providerRefundId: json.refund_id,
+    requestNo,
+  };
 }
 
 async function createAlipayRefund({
-  config, paymentOrderId, providerTradeNo, amountMinor, refundedBeforeMinor, currency, requestNo,
+  config, paymentOrderId, providerTradeNo, amountMinor, totalMinor, refundedBeforeMinor, currency, requestNo,
 }) {
   if (!config?.appId || !config?.privateKey || !config?.alipayPublicKey) providerUnconfigured();
   if (!providerTradeNo || currency !== 'CNY') throw new Error('Invalid Alipay refund source');
@@ -249,18 +289,51 @@ async function createAlipayRefund({
   if (!response.ok) throw new Error(`Alipay refund failed (${response.status})`);
   const json = JSON.parse(rawBody);
   const result = json.alipay_trade_refund_response;
-  if (result?.code !== '10000' || result?.fund_change !== 'Y') throw new Error('Alipay refund was not successful');
+  if (result?.code !== '10000') throw new Error('Alipay refund was not successful');
   const verified = verifyAlipayApiResponse({
     rawBody,
     responseKey: 'alipay_trade_refund_response',
     signature: json.sign,
     alipayPublicKey: config.alipayPublicKey,
   });
-  if (!verified.valid || result.trade_no !== providerTradeNo || result.out_trade_no !== paymentOrderId
-    || decimalMinor(result.refund_fee) !== refundedBeforeMinor + amountMinor) {
+  if (!verified.valid || result.trade_no !== providerTradeNo || result.out_trade_no !== paymentOrderId) {
     throw new Error('Alipay refund response mismatch');
   }
-  return { providerRefundId: `${providerTradeNo}:${requestNo}`, requestNo };
+  if (result.fund_change === 'Y') {
+    if (decimalMinor(result.refund_fee) !== refundedBeforeMinor + amountMinor) {
+      throw new Error('Alipay refund amount mismatch');
+    }
+    return { status: 'succeeded', providerRefundId: `${providerTradeNo}:${requestNo}`, requestNo };
+  }
+  if (result.fund_change !== 'N' && result.fund_change !== undefined) {
+    throw new Error('Alipay refund response mismatch');
+  }
+  const queryParams = {
+    app_id: config.appId, method: 'alipay.trade.fastpay.refund.query', format: 'JSON', charset: 'utf-8',
+    sign_type: 'RSA2', timestamp: formatChinaTime(new Date()), version: '1.0',
+    biz_content: JSON.stringify({ out_trade_no: paymentOrderId, trade_no: providerTradeNo, out_request_no: requestNo }),
+  };
+  const querySignString = Object.keys(queryParams).sort().map((key) => `${key}=${queryParams[key]}`).join('&');
+  queryParams.sign = signRsaSha256(config.privateKey, querySignString);
+  const queryResponse = await fetch(gatewayUrl, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(queryParams).toString(),
+  });
+  const queryRaw = await queryResponse.text();
+  if (!queryResponse.ok) throw new Error(`Alipay refund query failed (${queryResponse.status})`);
+  const queryJson = JSON.parse(queryRaw);
+  const query = queryJson.alipay_trade_fastpay_refund_query_response;
+  const queryVerified = verifyAlipayApiResponse({
+    rawBody: queryRaw, responseKey: 'alipay_trade_fastpay_refund_query_response',
+    signature: queryJson.sign, alipayPublicKey: config.alipayPublicKey,
+  });
+  if (!queryVerified.valid || query?.code !== '10000' || query?.refund_status !== 'REFUND_SUCCESS'
+    || query?.out_request_no !== requestNo || query?.trade_no !== providerTradeNo
+    || query?.out_trade_no !== paymentOrderId || decimalMinor(query?.refund_amount) !== amountMinor
+    || decimalMinor(query?.total_amount) !== totalMinor) {
+    throw new Error('Alipay refund query response mismatch');
+  }
+  return { status: 'succeeded', providerRefundId: `${providerTradeNo}:${requestNo}`, requestNo };
 }
 
 async function createStripeRefund({
@@ -294,7 +367,7 @@ async function createStripeRefund({
     || json.currency !== currency.toLowerCase()) {
     throw new Error('Stripe refund response mismatch');
   }
-  return { providerRefundId: json.id, requestNo };
+  return { status: 'succeeded', providerRefundId: json.id, requestNo };
 }
 
 export async function refundProviderPayment(provider, paymentConfig, params) {
@@ -310,6 +383,16 @@ export async function refundProviderPayment(provider, paymentConfig, params) {
   } catch (error) {
     if (error instanceof BillingError) throw error;
     throw new BillingError('payment_provider_refund_failed', 502);
+  }
+}
+
+export async function queryProviderRefund(provider, paymentConfig, params) {
+  try {
+    if (provider !== 'wechat') throw new BillingError('unsupported_payment_provider', 400);
+    return await queryWechatRefund({ ...params, config: paymentConfig?.[provider] });
+  } catch (error) {
+    if (error instanceof BillingError) throw error;
+    throw new BillingError('payment_provider_refund_query_failed', 502);
   }
 }
 
