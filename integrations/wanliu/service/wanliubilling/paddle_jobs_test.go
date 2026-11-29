@@ -70,7 +70,8 @@ func TestPaddleUploadAndCompletedJob(t *testing.T) {
 	require.Contains(t, string(data), `"markdown":"UNIHUB OCR 16"`)
 	_, err = paddleResult("job", 2, []byte(`{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"one"}}]}}`))
 	require.Error(t, err)
-	for _, bad := range []string{"https://example.org/result", "http://paddleocr-store-7.bj.bcebos.com/result", "https://name@paddleocr-store-7.bj.bcebos.com/result"} {
+	require.True(t, trustedPaddleArtifact("https://paddleocr-store-12.bj.bcebos.com/result"))
+	for _, bad := range []string{"https://paddleocr-store-2.other.example/result", "https://example.org/result", "http://paddleocr-store-7.bj.bcebos.com/result", "https://name@paddleocr-store-7.bj.bcebos.com/result"} {
 		require.False(t, trustedPaddleArtifact(bad))
 	}
 }

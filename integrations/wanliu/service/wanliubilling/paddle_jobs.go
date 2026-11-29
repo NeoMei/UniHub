@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -54,7 +55,7 @@ func preparePaddleUpload(raw []byte, pages int64) (body []byte, contentType stri
 			}
 		}()
 		reader, err := pdf.NewReader(bytes.NewReader(file), int64(len(file)))
-		if err != nil || int64(reader.NumPage()) != pages {
+		if err != nil || int64(reader.NumPage()) != pages || !paddlePDFPagesMatch(reader, pages) {
 			return nil, "", errUnboundedRequest
 		}
 		name = "document.pdf"
@@ -88,6 +89,45 @@ func preparePaddleUpload(raw []byte, pages int64) (body []byte, contentType stri
 	return out.Bytes(), writer.FormDataContentType(), nil
 }
 
+// Walk the page tree as well as checking the PDF's declared count. Bound both
+// depth and work so malformed or self-referential documents fail before upload.
+func paddlePDFPagesMatch(reader *pdf.Reader, count int64) bool {
+	type entry struct {
+		value pdf.Value
+		depth int
+	}
+	pending := []entry{{reader.Trailer().Key("Root").Key("Pages"), 0}}
+	var pages int64
+	budget := int(count)*16 + 64
+	for len(pending) > 0 {
+		budget--
+		last := len(pending) - 1
+		item := pending[last]
+		pending = pending[:last]
+		if budget < 0 || item.depth > 64 {
+			return false
+		}
+		switch item.value.Key("Type").Name() {
+		case "Page":
+			pages++
+			if pages > count {
+				return false
+			}
+		case "Pages":
+			kids := item.value.Key("Kids")
+			if kids.Len() < 1 || kids.Len() > budget-len(pending) {
+				return false
+			}
+			for i := 0; i < kids.Len(); i++ {
+				pending = append(pending, entry{kids.Index(i), item.depth + 1})
+			}
+		default:
+			return false
+		}
+	}
+	return pages == count
+}
+
 type paddleEnvelope struct {
 	Code *int `json:"code"`
 	Data struct {
@@ -117,16 +157,15 @@ func readPaddleEnvelope(client *http.Client, req *http.Request) (paddleEnvelope,
 	return env, nil
 }
 
+// AI Studio rotates result shards within its Beijing object-storage bucket pool.
+var paddleResultHost = regexp.MustCompile(`^paddleocr-store(-([1-9]|[12][0-9]|30))?[.]bj[.]bcebos[.]com$`)
+
 func trustedPaddleArtifact(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" {
 		return false
 	}
-	switch u.Host {
-	case "paddleocr-store.bj.bcebos.com", "paddleocr-store-2.bj.bcebos.com", "paddleocr-store-6.bj.bcebos.com", "paddleocr-store-7.bj.bcebos.com":
-		return true
-	}
-	return false
+	return paddleResultHost.MatchString(u.Host)
 }
 
 func (client *Client) runPaddleJob(req *http.Request, reserved int64, holdID, dispatchRef string) (*http.Response, error) {
