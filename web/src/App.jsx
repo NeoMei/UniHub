@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PortalShell, PublicHeader } from './components/Layout.jsx';
 import { apiRequest } from './lib/api.js';
 import { AboutPage, BrandPage, DocsPage, HomePage } from './pages/PublicPages.jsx';
@@ -28,6 +28,7 @@ export default function App() {
   const [handoff, setHandoff] = useState(null);
   const [handoffError, setHandoffError] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const handoffRequestRef = useRef({ id: 0, search: null, promise: null });
 
   async function refreshSession() {
     try {
@@ -38,35 +39,54 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    const onPop = () => setRoute(window.location.pathname || '/');
-    window.addEventListener('popstate', onPop);
-    const search = window.location.search;
+  function syncHandoff(search) {
     const params = new URLSearchParams(search);
     const hasHandoff = ['app_id', 'redirect_uri', 'action'].some((key) => params.has(key));
-    const handoffRequest = hasHandoff
-      ? apiRequest(`/api/handoff${search}`)
-        .then((res) => setHandoff(res.data.handoff))
-        .catch(() => setHandoffError(true))
-      : Promise.resolve();
+    const current = handoffRequestRef.current;
+    if (!hasHandoff) {
+      handoffRequestRef.current = { id: current.id + 1, search: '', promise: null };
+      setHandoff(null);
+      setHandoffError(false);
+      return Promise.resolve();
+    }
+    if (current.search === search && current.promise) return current.promise;
+
+    const id = current.id + 1;
+    setHandoff(null);
+    setHandoffError(false);
+    const promise = apiRequest(`/api/handoff${search}`)
+      .then((res) => {
+        if (handoffRequestRef.current.id === id) setHandoff(res.data.handoff);
+      })
+      .catch(() => {
+        if (handoffRequestRef.current.id === id) setHandoffError(true);
+      });
+    handoffRequestRef.current = { id, search, promise };
+    return promise;
+  }
+
+  useEffect(() => {
+    const onPop = () => {
+      setRoute(window.location.pathname || '/');
+      syncHandoff(window.location.search);
+    };
+    window.addEventListener('popstate', onPop);
     Promise.all([
       apiRequest('/api/apps/public').then((res) => {
         setPublicApps(res.data.apps ?? []);
         setRegionInfo({ region: res.data.region, currency: res.data.currency });
       }).catch(() => {}),
       refreshSession(),
-      handoffRequest,
+      syncHandoff(window.location.search),
     ]).finally(() => setLoaded(true));
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   function navigate(nextPath) {
+    const nextUrl = new URL(nextPath, window.location.origin);
     window.history.pushState({}, '', nextPath);
-    setRoute(nextPath.split('?')[0]);
-    if (!nextPath.includes('app_id=')) {
-      setHandoff(null);
-      setHandoffError(false);
-    }
+    setRoute(nextUrl.pathname || '/');
+    syncHandoff(nextUrl.search);
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
