@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../database.js';
-import { queryProviderRefund } from '../payments/providers.js';
+import { queryProviderRefund, refundProviderPayment, refundRequestNo } from '../payments/providers.js';
 
-export async function reserveRefundRequest(connection, { payment, wallet, amount, cleanKey, requestNo }) {
+export async function reserveRefundRequest(connection, { payment, wallet, amount, cleanKey, requestNo, refundedBeforeMinor }) {
   const { rows: [request] } = await connection.query(`
     INSERT INTO refund_requests (
       id, payment_order_id, account_id, provider, provider_trade_no, request_no,
-      idempotency_key, amount_minor, status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'processing') RETURNING *`, [
+      idempotency_key, amount_minor, status, refunded_before_minor
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'processing', $9) RETURNING *`, [
     randomUUID(), payment.id, payment.account_id, payment.provider, payment.provider_trade_no,
-    requestNo, cleanKey, amount.toString(),
+    requestNo, cleanKey, amount.toString(), refundedBeforeMinor.toString(),
   ]);
   const { rows: [updatedWallet] } = await connection.query(`
     UPDATE wallet_accounts SET available_minor = available_minor - $1,
@@ -40,10 +40,15 @@ export async function applyRefundProviderResult(pool, requestId, providerResult,
     if (pending < amount) throw new Error('Refund reservation exceeds wallet pending balance');
     const nextPending = pending - amount;
     if (providerResult.status === 'failed') {
+      const arrears = BigInt(wallet.arrears_minor);
+      const arrearsApplied = arrears < amount ? arrears : amount;
+      const availableIncrease = amount - arrearsApplied;
+      const nextArrears = arrears - arrearsApplied;
+      const nextFrozen = nextArrears === 0n ? null : wallet.frozen_reason ?? 'arrears';
       await connection.query(`
-        UPDATE wallet_accounts SET available_minor = available_minor + $1,
-          refund_pending_minor = $2, updated_at = statement_timestamp() WHERE account_id = $3`,
-        [amount.toString(), nextPending.toString(), wallet.account_id]);
+        UPDATE wallet_accounts SET available_minor = available_minor + $1, arrears_minor = $2,
+          frozen_reason = $3, refund_pending_minor = $4, updated_at = statement_timestamp() WHERE account_id = $5`,
+        [availableIncrease.toString(), nextArrears.toString(), nextFrozen, nextPending.toString(), wallet.account_id]);
       if (payment.status !== 'chargeback') {
         await connection.query(`
           UPDATE payment_orders SET refundable_minor = refundable_minor + $1,
@@ -101,6 +106,17 @@ export async function processRefundRequests(pool, { paymentConfig = {}, limit = 
         paymentOrderId: candidate.payment_order_id, amountMinor: BigInt(candidate.amount_minor),
         totalMinor: BigInt(candidate.payment_amount_minor), currency: candidate.currency, requestNo: candidate.request_no,
       });
+      if (providerResult.status === 'not_found') {
+        if (refundRequestNo(candidate.payment_order_id, candidate.idempotency_key) !== candidate.request_no) {
+          throw new Error('Persisted refund request number mismatch');
+        }
+        providerResult = await refundProviderPayment(candidate.provider, paymentConfig, {
+          paymentOrderId: candidate.payment_order_id, providerTradeNo: candidate.provider_trade_no,
+          amountMinor: BigInt(candidate.amount_minor), totalMinor: BigInt(candidate.payment_amount_minor),
+          refundedBeforeMinor: BigInt(candidate.refunded_before_minor), currency: candidate.currency,
+          idempotencyKey: candidate.idempotency_key,
+        });
+      }
     } catch {
       result.errors += 1;
       continue;

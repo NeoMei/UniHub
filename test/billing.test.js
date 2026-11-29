@@ -176,14 +176,14 @@ async function readRequestBody(request) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function sendWechatJson(response, value, { privateKey, serial, invalidSignature = false }) {
+function sendWechatJson(response, value, { privateKey, serial, invalidSignature = false, httpStatus = 200 }) {
   const rawBody = JSON.stringify(value);
   const timestamp = String(Math.floor(Date.now() / 1000));
   const nonce = randomBytes(8).toString('hex');
   const signer = createSign('RSA-SHA256');
   signer.update(`${timestamp}\n${nonce}\n${rawBody}\n`, 'utf8');
   signer.end();
-  response.writeHead(200, {
+  response.writeHead(httpStatus, {
     'content-type': 'application/json',
     'wechatpay-timestamp': timestamp,
     'wechatpay-nonce': nonce,
@@ -451,6 +451,7 @@ test('微信运营退款验签成功后才记账，失败重试和内部重放�
   const platformKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const serial = 'WX-REFUND-PLATFORM';
   const refundRequests = [];
+  let queryCalls = 0;
   let authorizationValid = true;
   const provider = createServer(async (request, response) => {
     const raw = await readRequestBody(request);
@@ -460,8 +461,14 @@ test('微信运营退款验签成功后才记账，失败重试和内部重放�
       });
     }
     if (request.url.startsWith('/v3/refund/domestic/refunds/')) {
+      queryCalls += 1;
       const requestNo = request.url.split('/').at(-1);
       const body = refundRequests.find((item) => item.body.out_refund_no === requestNo).body;
+      if (queryCalls === 1) {
+        return sendWechatJson(response, { code: 'RESOURCE_NOT_EXISTS', message: 'refund not found' }, {
+          privateKey: platformKeys.privateKey, serial, httpStatus: 404,
+        });
+      }
       return sendWechatJson(response, {
         refund_id: 'wx-refund-1', out_refund_no: requestNo, transaction_id: body.transaction_id,
         status: 'SUCCESS', amount: { total: 1000, refund: 400, currency: 'CNY' },
@@ -528,25 +535,34 @@ test('微信运营退款验签成功后才记账，失败重试和内部重放�
   assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.refundPendingMinor, '0');
   assert.equal((await ctx.req(user, 'GET', `/api/wallet/payment-orders/${paymentId}`)).json().paymentOrder.refundableMinor, '600');
   assert.equal(authorizationValid, true);
-  assert.equal(refundRequests.length, 1);
+  assert.equal(refundRequests.length, 2);
+  assert.equal(refundRequests[0].body.out_refund_no, refundRequests[1].body.out_refund_no);
   assert.deepEqual(refundRequests[0].body.amount, { refund: 400, total: 1000, currency: 'CNY' });
   assert.equal(refundRequests[0].body.transaction_id, 'wx-transaction-refund-1');
 
   const duplicate = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
   assert.equal(duplicate.json().duplicate, true);
   assert.equal(duplicate.json().wallet.availableMinor, '600');
-  assert.equal(refundRequests.length, 1);
+  assert.equal(refundRequests.length, 2);
 });
 
 test('Stripe 运营退款使用官方鉴权和幂等键，外部失败不扣内部余额', async (t) => {
   const refundForms = [];
   const idempotencyKeys = [];
+  let storedRefund;
+  let listCalls = 0;
   let authorization = '';
   const provider = createServer(async (request, response) => {
     const raw = await readRequestBody(request);
     if (request.url === '/v1/checkout/sessions') {
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(JSON.stringify({ id: 'cs_test_refund', url: 'https://checkout.stripe.test/pay/cs_test_refund' }));
+    }
+    if (request.url.startsWith('/v1/refunds?') && request.method === 'GET') {
+      listCalls += 1;
+      storedRefund.currency = listCalls === 1 ? 'eur' : 'usd';
+      response.writeHead(200, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ object: 'list', data: [storedRefund], has_more: false, url: '/v1/refunds' }));
     }
     if (request.url !== '/v1/refunds') {
       response.writeHead(404);
@@ -555,6 +571,13 @@ test('Stripe 运营退款使用官方鉴权和幂等键，外部失败不扣内�
     authorization = request.headers.authorization;
     idempotencyKeys.push(request.headers['idempotency-key']);
     refundForms.push(Object.fromEntries(new URLSearchParams(raw)));
+    storedRefund = {
+      id: 're_test_1', object: 'refund', amount: 700, balance_transaction: 'txn_test_1',
+      charge: null, created: 1_795_000_000, currency: 'usd', destination_details: null,
+      metadata: { refundRequestNo: refundForms.at(-1)['metadata[refundRequestNo]'] },
+      payment_intent: 'pi_test_refund', reason: null, receipt_number: null,
+      source_transfer_reversal: null, status: 'succeeded', transfer_reversal: null,
+    };
     if (Object.hasOwn(refundForms.at(-1), 'currency')) {
       response.writeHead(400, { 'content-type': 'application/json' });
       return response.end(JSON.stringify({ error: { code: 'parameter_unknown', param: 'currency' } }));
@@ -610,24 +633,23 @@ test('Stripe 运营退款使用官方鉴权和幂等键，外部失败不扣内�
   assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.refundPendingMinor, '0');
   assert.equal((await ctx.req(user, 'GET', `/api/wallet/payment-orders/${paymentId}`)).json().paymentOrder.refundableMinor, '1800');
   assert.equal(authorization, 'Bearer sk_test_local_refund');
-  assert.equal(refundForms[2].payment_intent, 'pi_test_refund');
-  assert.equal(refundForms[2].amount, '700');
-  assert.equal(refundForms[2].currency, undefined);
-  assert.equal(idempotencyKeys.length, 3);
-  assert.equal(idempotencyKeys[0], idempotencyKeys[1]);
-  assert.equal(idempotencyKeys[1], idempotencyKeys[2]);
+  assert.equal(refundForms[0].payment_intent, 'pi_test_refund');
+  assert.equal(refundForms[0].amount, '700');
+  assert.equal(refundForms[0].currency, undefined);
+  assert.equal(idempotencyKeys.length, 1);
   assert.match(idempotencyKeys[0], /^[a-f0-9]{64}$/);
 
   const duplicate = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, refundInput);
   assert.equal(duplicate.json().duplicate, true);
   assert.equal(duplicate.json().wallet.availableMinor, '1800');
-  assert.equal(refundForms.length, 3);
+  assert.equal(refundForms.length, 1);
 });
 
 test('Stripe 丢响应无退款 ID 时保留预留，pending 经 worker 成功且 canceled 释放', async (t) => {
   const refunds = new Map();
   const postKeys = [];
   let posts = 0;
+  let listCalls = 0;
   const provider = createServer(async (request, response) => {
     const raw = await readRequestBody(request);
     if (request.url === '/v1/checkout/sessions') {
@@ -643,7 +665,8 @@ test('Stripe 丢响应无退款 ID 时保留预留，pending 经 worker 成功�
       if (!refund) {
         refund = {
           id: `re_async_${refunds.size + 1}`, object: 'refund', amount: Number(form.amount), currency: 'usd',
-          payment_intent: form.payment_intent, charge: null, metadata: {},
+          payment_intent: form.payment_intent, charge: null,
+          metadata: { refundRequestNo: form['metadata[refundRequestNo]'] },
           status: Number(form.amount) === 50 ? 'canceled' : 'pending',
         };
         refunds.set(key, refund);
@@ -654,6 +677,11 @@ test('Stripe 丢响应无退款 ID 时保留预留，pending 经 worker 成功�
       }
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(JSON.stringify(refund));
+    }
+    if (request.url.startsWith('/v1/refunds?') && request.method === 'GET') {
+      listCalls += 1;
+      response.writeHead(200, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ object: 'list', data: [...refunds.values()], has_more: false, url: '/v1/refunds' }));
     }
     if (request.url.startsWith('/v1/refunds/') && request.method === 'GET') {
       const id = request.url.split('/').at(-1);
@@ -699,6 +727,8 @@ test('Stripe 丢响应无退款 ID 时保留预留，pending 经 worker 成功�
   const pending = await processRefundRequests(ctx.pool, { paymentConfig, pollIntervalMs: 0 });
   assert.equal(pending.processing, 1);
   assert.equal(new Set(postKeys).size, 1);
+  assert.equal(posts, 1);
+  assert.equal(listCalls, 1);
   const { rows: [identified] } = await ctx.pool.query('SELECT * FROM refund_requests');
   assert.equal(identified.provider_refund_id, 're_async_1');
   assert.equal(identified.poll_attempts, 1);
@@ -709,13 +739,24 @@ test('Stripe 丢响应无退款 ID 时保留预留，pending 经 worker 成功�
   assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.refundPendingMinor, '0');
   assert.equal((await ctx.pool.query("SELECT 1 FROM cash_ledger_entries WHERE entry_type = 'original_refund'")).rowCount, 1);
 
+  await ctx.pool.query(
+    "UPDATE wallet_accounts SET available_minor = available_minor + 100, arrears_minor = 100, frozen_reason = 'chargeback_arrears'",
+  );
   const canceled = await ctx.req(operator, 'POST', endpoint, {
     amountMinor: 50, idempotencyKey: 'stripe-cancel',
   });
   assert.equal(canceled.json().status, 'failed');
-  assert.equal(canceled.json().wallet.availableMinor, '1800');
+  assert.equal(canceled.json().wallet.availableMinor, '1850');
+  assert.equal(canceled.json().wallet.arrearsMinor, '50');
+  assert.equal(canceled.json().wallet.frozenReason, 'chargeback_arrears');
   assert.equal(canceled.json().wallet.refundPendingMinor, '0');
   assert.equal((await ctx.req(user, 'GET', `/api/wallet/payment-orders/${paymentId}`)).json().paymentOrder.refundableMinor, '1800');
+  const canceledAgain = await ctx.req(operator, 'POST', endpoint, {
+    amountMinor: 50, idempotencyKey: 'stripe-cancel-again',
+  });
+  assert.equal(canceledAgain.json().wallet.availableMinor, '1800');
+  assert.equal(canceledAgain.json().wallet.arrearsMinor, '0');
+  assert.equal(canceledAgain.json().wallet.frozenReason, null);
 });
 
 test('生产充值在渠道配置不足时明确失败且不留 pending 支付单', async (t) => {
@@ -807,6 +848,11 @@ test('微信 PROCESSING 退款预留余额并由 worker 幂等完成或释放', 
     if (request.url === '/v3/refund/domestic/refunds') {
       const body = JSON.parse(raw);
       postBodies.push(body);
+      if (body.amount.refund === 25) {
+        return sendWechatJson(response, { code: 'INVALID_REQUEST', message: 'terminal rejection' }, {
+          privateKey: platformKeys.privateKey, serial, httpStatus: 400,
+        });
+      }
       const status = postBodies.length === 3 ? 'ABNORMAL' : 'PROCESSING';
       queryStatuses.set(body.out_refund_no, status);
       await new Promise((resolve) => setTimeout(resolve, 30));
@@ -929,6 +975,13 @@ test('微信 PROCESSING 退款预留余额并由 worker 幂等完成或释放', 
   assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.refundPendingMinor, '0');
   assert.equal((await ctx.pool.query("SELECT 1 FROM cash_ledger_entries WHERE entry_type = 'original_refund'")).rowCount, 2);
 
+  const rejected = await ctx.req(operator, 'POST', `/api/admin/billing/payments/${paymentId}/refund`, {
+    amountMinor: 25, idempotencyKey: 'async-refund-rejected',
+  });
+  assert.equal(rejected.json().status, 'failed');
+  assert.equal(rejected.json().wallet.availableMinor, '500');
+  assert.equal(rejected.json().wallet.refundPendingMinor, '0');
+
   const { rows: [paymentRow] } = await ctx.pool.query('SELECT account_id FROM payment_orders WHERE id = $1', [paymentId]);
   for (let index = 0; index < 30; index += 1) {
     await ctx.pool.query(`
@@ -979,8 +1032,9 @@ test('支付宝丢响应重试在 fund_change=N 时验签查询后幂等入账',
       queryRequests.push({ raw, params, biz });
       return sendAlipayGatewayJson(response, 'alipay_trade_fastpay_refund_query_response', {
         code: '10000', msg: 'Success', trade_no: biz.trade_no, out_trade_no: biz.out_trade_no,
-        out_request_no: biz.out_request_no, total_amount: '100.00', refund_amount: '30.00',
-        refund_status: 'REFUND_SUCCESS',
+        out_request_no: biz.out_request_no, total_amount: '100.00',
+        refund_amount: queryCalls === 2 ? '0.00' : '30.00',
+        ...(queryCalls === 2 ? {} : { refund_status: 'REFUND_SUCCESS' }),
       }, keys.privateKey, queryCalls === 1);
     }
     response.writeHead(404);
@@ -1033,8 +1087,8 @@ test('支付宝丢响应重试在 fund_change=N 时验签查询后幂等入账',
   assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.availableMinor, '7000');
   assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.refundPendingMinor, '0');
   assert.equal((await ctx.req(user, 'GET', `/api/wallet/payment-orders/${paymentId}`)).json().paymentOrder.refundableMinor, '7000');
-  assert.equal(refundRequests.length, 1);
-  assert.equal(queryCalls, 2);
+  assert.equal(refundRequests.length, 2);
+  assert.equal(queryCalls, 3);
   assert.equal(queryRequests[1].biz.out_request_no, refundRequests[0].biz.out_request_no);
   assert.equal(queryRequests[1].biz.trade_no, 'ali-query-trade');
   const querySignString = Object.keys(queryRequests[1].params).filter((key) => key !== 'sign').sort()
@@ -1043,14 +1097,10 @@ test('支付宝丢响应重试在 fund_change=N 时验签查询后幂等入账',
   verifier.update(querySignString, 'utf8');
   verifier.end();
   assert.equal(verifier.verify(keys.publicKey, Buffer.from(queryRequests[1].params.sign, 'base64')), true);
-  const directN = await ctx.req(operator, 'POST', endpoint, { amountMinor: 3000, idempotencyKey: 'alipay-query-retry-2' });
-  assert.equal(directN.statusCode, 200, directN.body);
-  assert.equal(directN.json().status, 'succeeded');
-  assert.equal(directN.json().wallet.availableMinor, '4000');
-  assert.equal(directN.json().wallet.refundPendingMinor, '0');
   assert.equal(refundRequests.length, 2);
   assert.equal(queryCalls, 3);
-  assert.equal((await ctx.pool.query("SELECT 1 FROM cash_ledger_entries WHERE entry_type = 'original_refund'")).rowCount, 2);
+  assert.equal(refundRequests[0].biz.out_request_no, refundRequests[1].biz.out_request_no);
+  assert.equal((await ctx.pool.query("SELECT 1 FROM cash_ledger_entries WHERE entry_type = 'original_refund'")).rowCount, 1);
 });
 
 test('Stage 2b (2b-2): 扣款后未发分崩溃恢复(outbox幂等)、账本不可变触发器与资金/积分守恒核对', async (t) => {

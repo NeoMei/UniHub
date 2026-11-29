@@ -202,7 +202,19 @@ async function createWechatRefund({
     body,
   });
   const rawBody = await response.text();
-  if (!response.ok) throw new Error(`WeChat refund failed (${response.status})`);
+  if (!response.ok) {
+    if (response.status === 400) {
+      const verifiedError = verifyWechatV3({
+        headers: Object.fromEntries(response.headers.entries()), rawBody,
+        platformPublicKeys: config.platformPublicKeys,
+      });
+      const code = verifiedError.valid ? JSON.parse(rawBody).code : null;
+      if (['INVALID_REQUEST', 'PARAM_ERROR', 'INVALID_TRANSACTIONID', 'INVALID_OUT_TRADE_NO'].includes(code)) {
+        return { status: 'failed', requestNo };
+      }
+    }
+    throw new Error(`WeChat refund failed (${response.status})`);
+  }
   const verified = verifyWechatV3({
     headers: Object.fromEntries(response.headers.entries()), rawBody,
     platformPublicKeys: config.platformPublicKeys,
@@ -238,6 +250,14 @@ async function queryWechatRefund({ config, providerTradeNo, amountMinor, totalMi
     },
   });
   const rawBody = await response.text();
+  if (response.status === 404) {
+    const verifiedError = verifyWechatV3({
+      headers: Object.fromEntries(response.headers.entries()), rawBody,
+      platformPublicKeys: config.platformPublicKeys,
+    });
+    if (!verifiedError.valid) throw new Error('WeChat refund query error signature invalid');
+    if (JSON.parse(rawBody).code === 'RESOURCE_NOT_EXISTS') return { status: 'not_found', requestNo };
+  }
   if (!response.ok) throw new Error(`WeChat refund query failed (${response.status})`);
   const verified = verifyWechatV3({
     headers: Object.fromEntries(response.headers.entries()), rawBody,
@@ -291,13 +311,18 @@ async function createAlipayRefund({
   if (!response.ok) throw new Error(`Alipay refund failed (${response.status})`);
   const json = JSON.parse(rawBody);
   const result = json.alipay_trade_refund_response;
-  if (result?.code !== '10000') throw new Error('Alipay refund was not successful');
   const verified = verifyAlipayApiResponse({
     rawBody,
     responseKey: 'alipay_trade_refund_response',
     signature: json.sign,
     alipayPublicKey: config.alipayPublicKey,
   });
+  if (result?.code !== '10000') {
+    if (verified.valid && result?.sub_code && !['ACQ.SYSTEM_ERROR', 'ACQ.SYSTEM_BUSY'].includes(result.sub_code)) {
+      return { status: 'failed', requestNo };
+    }
+    throw new Error('Alipay refund was not successful');
+  }
   if (!verified.valid || result.trade_no !== providerTradeNo || result.out_trade_no !== paymentOrderId) {
     throw new Error('Alipay refund response mismatch');
   }
@@ -362,9 +387,13 @@ async function queryAlipayRefund({ config, paymentOrderId, providerTradeNo, amou
   });
   if (!verified.valid || query?.code !== '10000' || query?.out_request_no !== requestNo
     || query?.trade_no !== providerTradeNo || query?.out_trade_no !== paymentOrderId
-    || decimalMinor(query?.refund_amount) !== amountMinor || decimalMinor(query?.total_amount) !== totalMinor) {
+    || decimalMinor(query?.total_amount) !== totalMinor) {
     throw new Error('Alipay refund query response mismatch');
   }
+  if (!query.refund_status && decimalMinor(query.refund_amount) === 0n) {
+    return { status: 'not_found', requestNo };
+  }
+  if (decimalMinor(query?.refund_amount) !== amountMinor) throw new Error('Alipay refund query amount mismatch');
   return {
     status: query.refund_status === 'REFUND_SUCCESS' ? 'succeeded' : query.refund_status === 'REFUND_FAIL' ? 'failed' : 'processing',
     providerRefundId: `${providerTradeNo}:${requestNo}`,
@@ -396,7 +425,12 @@ async function createStripeRefund({
     body: form.toString(),
   });
   const rawBody = await response.text();
-  if (!response.ok) throw new Error(`Stripe refund failed (${response.status})`);
+  if (!response.ok) {
+    if (response.status === 400 && JSON.parse(rawBody).error?.type === 'invalid_request_error') {
+      return { status: 'failed', requestNo };
+    }
+    throw new Error(`Stripe refund failed (${response.status})`);
+  }
   const json = JSON.parse(rawBody);
   if (!json.id || json.object !== 'refund' || !['succeeded', 'pending', 'failed', 'canceled'].includes(json.status)
     || json[targetField] !== providerTradeNo || json.amount !== Number(amountMinor)
@@ -411,10 +445,31 @@ async function createStripeRefund({
 }
 
 async function queryStripeRefund(input) {
-  if (!input.providerRefundId) return createStripeRefund(input);
-  const { config, providerTradeNo, amountMinor, currency, providerRefundId } = input;
+  const { config, providerTradeNo, amountMinor, currency, requestNo } = input;
   if (!config?.secretKey) providerUnconfigured();
   const baseUrl = String(config.apiBaseUrl ?? 'https://api.stripe.com').replace(/\/+$/, '');
+  if (!input.providerRefundId) {
+    const source = providerTradeNo.startsWith('pi_') ? 'payment_intent' : 'charge';
+    const query = new URLSearchParams({ [source]: providerTradeNo, limit: '100' });
+    const listed = await fetch(`${baseUrl}/v1/refunds?${query}`, {
+      headers: { authorization: `Bearer ${config.secretKey}`, accept: 'application/json' },
+    });
+    const listRaw = await listed.text();
+    if (!listed.ok) throw new Error('Stripe refund list failed');
+    const list = JSON.parse(listRaw);
+    const matches = (list.data ?? []).filter((refund) => refund.metadata?.refundRequestNo === requestNo
+      && refund[source] === providerTradeNo && refund.amount === Number(amountMinor)
+      && refund.currency === currency.toLowerCase());
+    if (list.object !== 'list' || list.has_more || matches.length !== 1) {
+      throw new Error('Stripe refund could not be uniquely recovered');
+    }
+    const refund = matches[0];
+    return {
+      status: refund.status === 'succeeded' ? 'succeeded' : refund.status === 'pending' ? 'processing' : 'failed',
+      providerRefundId: refund.id, requestNo,
+    };
+  }
+  const providerRefundId = input.providerRefundId;
   const response = await fetch(`${baseUrl}/v1/refunds/${providerRefundId}`, {
     headers: { authorization: `Bearer ${config.secretKey}`, accept: 'application/json' },
   });

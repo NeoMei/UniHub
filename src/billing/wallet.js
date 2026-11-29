@@ -262,8 +262,11 @@ export async function refundPaymentOrder(pool, {
     const available = BigInt(wallet.available_minor);
     if (refundable < amount) throw new BillingError('refund_exceeds_refundable', 409);
     if (available < amount) throw new BillingError('insufficient_available_for_refund', 409);
-    const reserved = await reserveRefundRequest(connection, { payment, wallet, amount, cleanKey, requestNo });
-    return { ...reserved, created: true, refundedBeforeMinor: BigInt(payment.amount_minor) - refundable };
+    const refundedBeforeMinor = BigInt(payment.amount_minor) - refundable;
+    const reserved = await reserveRefundRequest(connection, {
+      payment, wallet, amount, cleanKey, requestNo, refundedBeforeMinor,
+    });
+    return { ...reserved, created: true, refundedBeforeMinor };
   });
   if (!reservation.created) return reservation;
   const pendingResult = () => ({
