@@ -457,12 +457,17 @@ async function queryStripeRefund(input) {
     const listRaw = await listed.text();
     if (!listed.ok) throw new Error('Stripe refund list failed');
     const list = JSON.parse(listRaw);
-    const matches = (list.data ?? []).filter((refund) => refund.metadata?.refundRequestNo === requestNo
-      && refund[source] === providerTradeNo && refund.amount === Number(amountMinor)
+    const identified = (list.data ?? []).filter((refund) => refund.metadata?.refundRequestNo === requestNo
+      && refund[source] === providerTradeNo);
+    const matches = identified.filter((refund) => refund.amount === Number(amountMinor)
       && refund.currency === currency.toLowerCase());
-    if (list.object !== 'list' || list.has_more || matches.length !== 1) {
+    if (list.object !== 'list' || list.has_more || matches.length > 1) {
       throw new Error('Stripe refund could not be uniquely recovered');
     }
+    if (identified.length > 0 && matches.length === 0) {
+      throw new Error('Stripe refund recovery amount or currency mismatch');
+    }
+    if (matches.length === 0) return { status: 'not_found', requestNo };
     const refund = matches[0];
     if (!['succeeded', 'pending', 'requires_action', 'failed', 'canceled'].includes(refund.status)) {
       throw new Error('Stripe refund recovery status mismatch');

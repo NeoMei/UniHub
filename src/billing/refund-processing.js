@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { transaction } from '../database.js';
 import { queryProviderRefund, refundProviderPayment, refundRequestNo } from '../payments/providers.js';
 
+const stripeReplayWindowMs = 23 * 60 * 60 * 1000;
+
 export async function reserveRefundRequest(connection, { payment, wallet, amount, cleanKey, requestNo, refundedBeforeMinor }) {
   const { rows: [request] } = await connection.query(`
     INSERT INTO refund_requests (
@@ -110,12 +112,17 @@ export async function processRefundRequests(pool, { paymentConfig = {}, limit = 
         if (refundRequestNo(candidate.payment_order_id, candidate.idempotency_key) !== candidate.request_no) {
           throw new Error('Persisted refund request number mismatch');
         }
-        providerResult = await refundProviderPayment(candidate.provider, paymentConfig, {
-          paymentOrderId: candidate.payment_order_id, providerTradeNo: candidate.provider_trade_no,
-          amountMinor: BigInt(candidate.amount_minor), totalMinor: BigInt(candidate.payment_amount_minor),
-          refundedBeforeMinor: BigInt(candidate.refunded_before_minor), currency: candidate.currency,
-          idempotencyKey: candidate.idempotency_key,
-        });
+        const stripeAge = Date.now() - new Date(candidate.created_at).getTime();
+        if (candidate.provider === 'stripe' && (!Number.isFinite(stripeAge) || stripeAge > stripeReplayWindowMs)) {
+          providerResult = { status: 'abnormal', requestNo: candidate.request_no };
+        } else {
+          providerResult = await refundProviderPayment(candidate.provider, paymentConfig, {
+            paymentOrderId: candidate.payment_order_id, providerTradeNo: candidate.provider_trade_no,
+            amountMinor: BigInt(candidate.amount_minor), totalMinor: BigInt(candidate.payment_amount_minor),
+            refundedBeforeMinor: BigInt(candidate.refunded_before_minor), currency: candidate.currency,
+            idempotencyKey: candidate.idempotency_key,
+          });
+        }
       }
     } catch {
       result.errors += 1;

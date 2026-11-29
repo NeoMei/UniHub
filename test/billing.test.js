@@ -724,14 +724,21 @@ test('Stripe 丢响应无退款 ID 时保留预留，pending 经 worker 成功�
   const { rows: [stored] } = await ctx.pool.query('SELECT * FROM refund_requests');
   assert.equal(stored.provider_refund_id, null);
 
+  refunds.clear();
+  await ctx.pool.query("UPDATE refund_requests SET created_at = statement_timestamp() - interval '25 hours'");
+  const expiredRetry = await processRefundRequests(ctx.pool, { paymentConfig, pollIntervalMs: 0 });
+  assert.equal(expiredRetry.abnormal, 1);
+  assert.equal(posts, 1, 'an expired Stripe idempotency key must not create a possibly duplicate refund');
+  await ctx.pool.query('UPDATE refund_requests SET created_at = statement_timestamp()');
+
   const pending = await processRefundRequests(ctx.pool, { paymentConfig, pollIntervalMs: 0 });
   assert.equal(pending.processing, 1);
   assert.equal(new Set(postKeys).size, 1);
-  assert.equal(posts, 1);
-  assert.equal(listCalls, 1);
+  assert.equal(posts, 2, 'a missing external refund is safely resubmitted inside the idempotency retention window');
+  assert.equal(listCalls, 2);
   const { rows: [identified] } = await ctx.pool.query('SELECT * FROM refund_requests');
   assert.equal(identified.provider_refund_id, 're_async_1');
-  assert.equal(identified.poll_attempts, 1);
+  assert.equal(identified.poll_attempts, 2);
   refunds.get(postKeys[0]).status = 'succeeded';
   const completed = await processRefundRequests(ctx.pool, { paymentConfig, pollIntervalMs: 0 });
   assert.equal(completed.succeeded, 1);
