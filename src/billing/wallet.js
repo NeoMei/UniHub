@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { isUuid, transaction } from '../database.js';
-import { refundProviderPayment } from '../payments/providers.js';
+import { refundProviderConfigured, refundProviderPayment, refundRequestNo } from '../payments/providers.js';
 import { BillingError } from './errors.js';
-import { reserveRefundRequest } from './refund-processing.js';
+import { applyRefundProviderResult, reserveRefundRequest } from './refund-processing.js';
 import { parseAmountMinor, providerAllowedForRegion } from './validation.js';
 
 function paymentTradeNo(value) {
@@ -224,7 +224,8 @@ export async function refundPaymentOrder(pool, {
     throw new BillingError('invalid_refund_request', 400);
   }
   const ledgerKey = `refund:${paymentOrderId}:${cleanKey}`;
-  return transaction(pool, async (connection) => {
+  const requestNo = refundRequestNo(paymentOrderId, cleanKey);
+  const reservation = await transaction(pool, async (connection) => {
     const { rows: [payment] } = await connection.query(
       'SELECT * FROM payment_orders WHERE id = $1 FOR UPDATE', [paymentOrderId],
     );
@@ -243,65 +244,52 @@ export async function refundPaymentOrder(pool, {
       'SELECT * FROM refund_requests WHERE payment_order_id = $1 AND idempotency_key = $2',
       [paymentOrderId, cleanKey],
     );
-    if (existingRequest?.status === 'processing') {
+    if (['processing', 'abnormal'].includes(existingRequest?.status)) {
       if (BigInt(existingRequest.amount_minor) !== amount) throw new BillingError('refund_request_mismatch', 409);
       return {
-        payment: mapPayment(payment), wallet: mapWallet(wallet), duplicate: true, status: 'processing',
-        refundRequest: { id: existingRequest.id, requestNo: existingRequest.request_no, status: 'processing' },
+        payment: mapPayment(payment), wallet: mapWallet(wallet), duplicate: true, status: existingRequest.status,
+        refundRequest: { id: existingRequest.id, requestNo: existingRequest.request_no, status: existingRequest.status },
       };
     }
     if (existingRequest?.status === 'failed') {
       throw new BillingError('payment_provider_refund_failed', 502, { paymentOrderId, status: 'failed' });
+    }
+    if (!refundProviderConfigured(payment.provider, paymentConfig)) {
+      throw new BillingError('payment_provider_unconfigured', 503);
     }
     if (payment.status !== 'succeeded') throw new BillingError('payment_not_refundable', 409);
     const refundable = BigInt(payment.refundable_minor);
     const available = BigInt(wallet.available_minor);
     if (refundable < amount) throw new BillingError('refund_exceeds_refundable', 409);
     if (available < amount) throw new BillingError('insufficient_available_for_refund', 409);
-
-    const providerResult = await refundProviderPayment(payment.provider, paymentConfig, {
-      paymentOrderId: payment.id,
-      providerTradeNo: payment.provider_trade_no,
+    const reserved = await reserveRefundRequest(connection, { payment, wallet, amount, cleanKey, requestNo });
+    return { ...reserved, created: true, refundedBeforeMinor: BigInt(payment.amount_minor) - refundable };
+  });
+  if (!reservation.created) return reservation;
+  const pendingResult = () => ({
+    payment: mapPayment(reservation.payment), wallet: mapWallet(reservation.wallet), duplicate: false, status: 'processing',
+    refundRequest: { id: reservation.request.id, requestNo, status: 'processing' },
+  });
+  let providerResult;
+  try {
+    providerResult = await refundProviderPayment(reservation.payment.provider, paymentConfig, {
+      paymentOrderId,
+      providerTradeNo: reservation.payment.provider_trade_no,
       amountMinor: amount,
-      totalMinor: BigInt(payment.amount_minor),
-      refundedBeforeMinor: BigInt(payment.amount_minor) - refundable,
-      currency: payment.currency,
+      totalMinor: BigInt(reservation.payment.amount_minor),
+      refundedBeforeMinor: reservation.refundedBeforeMinor,
+      currency: reservation.payment.currency,
       idempotencyKey: cleanKey,
     });
-
-    if (providerResult.status === 'processing') {
-      const reserved = await reserveRefundRequest(connection, {
-        payment, wallet, amount, cleanKey, providerResult,
-      });
-      return {
-        payment: mapPayment(reserved.payment), wallet: mapWallet(reserved.wallet), duplicate: false,
-        status: 'processing',
-        refundRequest: { id: reserved.request.id, requestNo: reserved.request.request_no, status: 'processing' },
-      };
-    }
-
-    const nextRefundable = refundable - amount;
-    const nextStatus = nextRefundable === 0n ? 'refunded' : 'succeeded';
-    const nextAvailable = available - amount;
-
-    const { rows: [updatedWallet] } = await connection.query(`
-      UPDATE wallet_accounts
-      SET available_minor = $1, updated_at = statement_timestamp()
-      WHERE account_id = $2 RETURNING *`, [nextAvailable.toString(), wallet.account_id]);
-    const { rows: [updatedPayment] } = await connection.query(`
-      UPDATE payment_orders
-      SET refundable_minor = $1, status = $2
-      WHERE id = $3 RETURNING *`, [nextRefundable.toString(), nextStatus, payment.id]);
-    await connection.query(`
-      INSERT INTO cash_ledger_entries (
-        id, account_id, region, currency, entry_type, delta_minor,
-        balance_after_minor, arrears_after_minor, ref_type, ref_id, idempotency_key
-      ) VALUES ($1, $2, $3, $4, 'original_refund', $5, $6, $7, 'refund_order', $8, $9)`, [
-      randomUUID(), wallet.account_id, payment.region, payment.currency, (-amount).toString(),
-      nextAvailable.toString(), wallet.arrears_minor, payment.id, ledgerKey,
-    ]);
-    return { payment: mapPayment(updatedPayment), wallet: mapWallet(updatedWallet), duplicate: false, status: 'succeeded' };
-  });
+  } catch {
+    return pendingResult();
+  }
+  const applied = await applyRefundProviderResult(pool, reservation.request.id, providerResult);
+  if (!applied) return pendingResult();
+  return {
+    payment: mapPayment(applied.payment), wallet: mapWallet(applied.wallet), duplicate: false, status: applied.outcome,
+    refundRequest: { id: applied.request.id, requestNo, status: applied.outcome },
+  };
 }
 
 export async function recordChargeback(pool, {
