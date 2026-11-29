@@ -150,7 +150,7 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
           orderId: payment.id,
           amountMinor: payment.amountMinor,
           currency,
-          description: body.description ?? 'UniHub Wallet Recharge',
+          description: 'UniHub Wallet Recharge',
           returnUrl: payment.returnUrl ?? body.returnUrl ?? null,
         },
       );
