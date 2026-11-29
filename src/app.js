@@ -362,8 +362,8 @@ export async function buildApp({
     const rawIdentifier = request.body?.identifier ?? request.body?.username;
     const password = request.body?.password;
     const viewModel = { ...form, capabilities, identifierType: requestedType, authMode: 'password', region };
-    const renderError = (status, message, field = '') => reply.code(status).type('text/html; charset=utf-8')
-      .send(renderLoginForm(viewModel, message, { field, identifierValue: typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '' }));
+    const renderError = (status, message, field = '', invalidCredentials = false) => reply.code(status).type('text/html; charset=utf-8')
+      .send(renderLoginForm(viewModel, message, { field, invalidCredentials, identifierValue: typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '' }));
 
     if (registering && !capabilities.registrationEnabled) {
       return renderError(403, '当前站点暂未开放自助注册。');
@@ -411,7 +411,7 @@ export async function buildApp({
         password,
       });
     } catch (error) {
-      return error instanceof ExperienceError ? renderError(error.status, error.message, registering ? error.field : '')
+      return error instanceof ExperienceError ? renderError(error.status, error.message, registering ? error.field : '', error.code === 'session.invalid_credentials')
         : renderError(502, '暂时无法连接认证服务，请稍后重试。');
     }
     if (result.mfaRequired) {
@@ -543,6 +543,10 @@ export async function buildApp({
     }, '', '验证码已发送，请注意查收。'));
   });
 
+  function isCreatedRegistration(pending) {
+    return pending.intent === 'register' && pending.progress.identified;
+  }
+
   app.post('/auth/code/resend', async (request, reply) => {
     reply.header('referrer-policy', 'strict-origin');
     const sessionVerify = request.session.get('verify');
@@ -560,12 +564,13 @@ export async function buildApp({
       .send(renderCodeVerifyForm({
         csrf: sessionVerify.csrf,
         verified: Boolean(pending.progress.verifiedId),
+        registered: isCreatedRegistration(pending),
         intent: pending.intent,
         identifierType: pending.identifierType,
         identifierValue: pending.displayIdentifier,
         requirePassword: pending.requirePassword,
         passwordPolicy: pending.passwordPolicy,
-        returnPath: pending.returnPath,
+        returnPath: isCreatedRegistration(pending) ? buildContextUrl('/login', pending) : pending.returnPath,
       }, message, notice));
 
     if (pending.progress.verifiedId || pending.busy) return renderVerify(409, '验证码已确认或正在处理，请继续当前流程。');
@@ -610,12 +615,13 @@ export async function buildApp({
         csrf: sessionVerify.csrf,
         field: pending.requirePassword ? field : '',
         verified: Boolean(pending.progress.verifiedId),
+        registered: isCreatedRegistration(pending),
         intent: pending.intent,
         identifierType: pending.identifierType,
         identifierValue: pending.displayIdentifier,
         requirePassword: pending.requirePassword,
         passwordPolicy: pending.passwordPolicy,
-        returnPath: pending.returnPath,
+        returnPath: isCreatedRegistration(pending) ? buildContextUrl('/login', pending) : pending.returnPath,
       }, message));
 
     const code = request.body?.code;
@@ -624,7 +630,10 @@ export async function buildApp({
     if (!pending.progress.verifiedId && (typeof code !== 'string' || !code.trim())) {
       return renderError(422, '请输入验证码。');
     }
-    if (pending.requirePassword) {
+    if (isCreatedRegistration(pending) && password !== undefined) {
+      return renderError(409, '账号已创建，此步骤仅用于继续登录。');
+    }
+    if (pending.requirePassword && !isCreatedRegistration(pending)) {
       if (typeof password !== 'string' || !password) {
         return renderError(422, pending.intent === 'forgot_password' ? '请输入新密码。' : '请设置登录密码。');
       }

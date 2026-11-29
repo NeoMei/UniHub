@@ -464,6 +464,7 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   let lastAuth;
   let lastEvent = '';
   let passwordStaged = false;
+  let failNextSubmit = false;
   let consumed = false;
   let identified = false;
   let idTokenClaims = { username: 'alice_cn' };
@@ -529,6 +530,9 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
         identified = false;
         return send(204);
       }
+      if (url.pathname === '/api/experience/verification/password') {
+        return send(422, { code: 'session.invalid_credentials' });
+      }
       if (url.pathname === '/api/experience/verification/new-password-identity') {
         return send(200, { verificationId: 'v-new' });
       }
@@ -562,6 +566,10 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
         return send(204);
       }
       if (url.pathname === '/api/experience/submit') {
+        if (failNextSubmit) {
+          failNextSubmit = false;
+          return send(503, {});
+        }
         if (lastEvent === 'ForgotPassword') return send(204);
         return send(200, { redirectTo: new URL('/oidc/auth/resume', url).href });
       }
@@ -642,6 +650,7 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   });
   assert.equal(sendRes.statusCode, 200);
   assert.match(sendRes.body, /验证码已发送/);
+  assert.match(sendRes.body, /name="username"[^>]*value="alice@example.com" autocomplete="username" readonly/);
 
   const resendEarly = await app.inject({
     method: 'POST', url: '/auth/code/resend', cookies: cookieOf(sendRes),
@@ -669,10 +678,18 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   assert.match(rejected.body, /无需重新获取验证码/);
   assert.doesNotMatch(rejected.body, /name="code"|12345678/);
 
-  const goodEmailReg = await app.inject({
+  failNextSubmit = true;
+  const interrupted = await app.inject({
     method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendRes),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(rejected), password: 'Password123!', confirmPassword: 'Password123!' },
+  });
+  assert.equal(interrupted.statusCode, 502);
+  assert.match(interrupted.body, /注册密码已保存/);
+  assert.doesNotMatch(interrupted.body, /name="password"|name="confirmPassword"/);
+  const goodEmailReg = await app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendRes),
+    headers: { origin: origin.origin }, payload: { csrf: csrfOf(interrupted) },
   });
   assert.equal(goodEmailReg.statusCode, 303);
   assert.match(goodEmailReg.headers.location, /^\/auth\/callback\?/);
@@ -685,6 +702,24 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   assert.equal(stale.statusCode, 410);
   assert.match(stale.body, /验证已过期/);
   assert.match(stale.body, /href="\/register">重新开始注册/);
+
+  const emailLogin = await app.inject('/login?method=email');
+  assert.match(emailLogin.body, /name="identifier"[^>]*autocomplete="username"/);
+  const invalid = await app.inject({
+    method: 'POST', url: '/login', cookies: cookieOf(emailLogin), headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(emailLogin), identifierType: 'email', identifier: 'alice@example.com', password: 'incorrect' },
+  });
+  assert.equal(invalid.statusCode, 422);
+  assert.match(invalid.body, /邮箱或密码不匹配/);
+  assert.match(invalid.body, /向此邮箱发送登录验证码/);
+  assert.match(invalid.body, /type="hidden" name="identifier" value="alice@example.com"/);
+  assert.doesNotMatch(invalid.body, /incorrect/);
+  const recovery = await app.inject({
+    method: 'POST', url: '/auth/code/send', cookies: cookieOf(emailLogin), headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(invalid), intent: 'login', identifierType: 'email', identifier: 'alice@example.com' },
+  });
+  assert.equal(recovery.statusCode, 200);
+  assert.match(recovery.body, /输入验证码登录/);
 
   // 3. Forgot password flow preserves context & redirects to /login?reset=1
   const forgot = await app.inject('/forgot-password?portal=llmrouter');

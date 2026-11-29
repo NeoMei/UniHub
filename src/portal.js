@@ -161,7 +161,7 @@ ${feedback}
 <input id="confirm-password" name="confirmPassword" type="password" minlength="${minLength}" autocomplete="new-password" required>`;
 }
 
-export function renderLoginForm(form, message = '', { notice = '', identifierValue = '', field = '' } = {}) {
+export function renderLoginForm(form, message = '', { notice = '', identifierValue = '', field = '', invalidCredentials = false } = {}) {
   const {
     registering,
     csrf,
@@ -234,7 +234,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <input type="hidden" name="identifierType" value="${escape(identifierType)}">
 <label for="${escape(inputName)}">${escape(meta.label)}</label>
-<input id="${escape(inputName)}" name="${escape(inputName)}" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
+<input id="${escape(inputName)}" name="${escape(inputName)}" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
 ${registering ? `<p class="field-hint">${escape(meta.hint)}</p>` : ''}
 ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.passwordPolicy, field === 'password' ? message : '') : `<label for="password">密码</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required>`}
@@ -242,8 +242,15 @@ ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.p
 <button type="submit">${registering ? '注册' : '登录'}</button></form>`;
   }
 
+  const recoveryForm = invalidCredentials && canSwitchAuthMode && !useCodeFlow && identifierValue
+    ? `<form method="post" action="/auth/code/send">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<input type="hidden" name="intent" value="login">
+<input type="hidden" name="identifierType" value="${escape(identifierType)}">
+<input type="hidden" name="identifier" value="${escape(identifierValue)}">
+<button type="submit" class="button-secondary">向此${identifierType === 'phone' ? '手机号' : '邮箱'}发送登录验证码</button></form>` : '';
   const auxLinks = [];
-  if (toggleModeUrl) {
+  if (toggleModeUrl && !recoveryForm) {
     auxLinks.push(`<a href="${escape(toggleModeUrl)}">${useCodeFlow ? '改用密码登录' : '改用验证码登录'}</a>`);
   }
   if (forgotUrl) {
@@ -258,7 +265,7 @@ ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.p
     title,
     heading: title,
     subtitle: registering ? '一个 UniHub 账号通行全系应用、钱包与模型 API Key。' : '',
-    bodyHtml: `${tabsHtml}${alertsHtml}${formHtml}${auxHtml}${footerHtml}`,
+    bodyHtml: `${tabsHtml}${alertsHtml}${formHtml}${recoveryForm}${auxHtml}${footerHtml}`,
   });
 }
 
@@ -334,6 +341,7 @@ export function renderCodeVerifyForm({
   identifierType,
   identifierValue,
   verified = false,
+  registered = false,
   field = '',
   requirePassword = false,
   passwordPolicy,
@@ -341,22 +349,30 @@ export function renderCodeVerifyForm({
 }, message = '', notice = '') {
   const isRegister = intent === 'register';
   const isForgot = intent === 'forgot_password';
-  const heading = isForgot ? '验证并重置密码' : isRegister ? '验证并完成注册' : '输入验证码登录';
+  const heading = registered ? '继续登录 UniHub' : isForgot ? '验证并重置密码' : isRegister ? '验证并完成注册' : '输入验证码登录';
   const title = `${heading} · UniHub`;
   const targetLabel = identifierType === 'phone' ? '手机号' : '邮箱';
-  const submitLabel = isForgot ? '重置密码' : isRegister ? '完成注册' : '验证并登录';
+  const submitLabel = registered ? '继续登录' : isForgot ? '重置密码' : isRegister ? '完成注册' : '验证并登录';
 
-  const passwordFields = requirePassword
+  const passwordFields = requirePassword && !registered
     ? newPasswordFields(isForgot ? '新密码' : '设置密码', isForgot ? '确认新密码' : '确认密码', passwordPolicy, field === 'password' ? message : '')
     : '';
+
+  const targetText = verified ? `已验证${targetLabel}` : `验证码已发送至${targetLabel}`;
+  const account = passwordFields
+    ? `<label for="verified-account">${targetText}</label>
+<input id="verified-account" name="username" type="${identifierType === 'phone' ? 'tel' : 'email'}" value="${escape(identifierValue)}" autocomplete="username" readonly>`
+    : `<p class="verify-target">${targetText}：<strong>${escape(identifierValue)}</strong></p>`;
 
   return renderIdentityShell({
     title,
     heading,
-    bodyHtml: `<p class="verify-target">${verified ? '已验证' : '验证码已发送至'}${escape(targetLabel)}：<strong>${escape(identifierValue)}</strong>${verified && field === 'password' ? '。可以直接修改密码，无需重新获取验证码。' : ''}</p>
+    bodyHtml: `${registered ? `<p role="status">账号已创建。${requirePassword ? '注册密码已保存。' : ''}</p>` : ''}
+${verified && field === 'password' ? '<p>可以直接修改密码，无需重新获取验证码。</p>' : ''}
 ${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message && field !== 'password' ? `<p role="alert">${escape(message)}</p>` : ''}
 <form method="post" action="/auth/code/verify">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
+${account}
 ${verified ? '' : `<label for="verify-code">验证码</label>
 <input id="verify-code" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>`}
 ${passwordFields}
@@ -364,7 +380,7 @@ ${passwordFields}
 ${verified ? '' : `<form method="post" action="/auth/code/resend">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <button type="submit" class="button-secondary">重新发送验证码</button></form>`}
-<p><a href="${escape(returnPath)}">返回修改账号</a></p>`,
+<p><a href="${escape(returnPath)}">${registered ? '前往登录页' : '返回修改账号'}</a></p>`,
   });
 }
 

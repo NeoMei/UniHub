@@ -348,7 +348,7 @@ test('登录注册失败路径与错密码后原表重试', async (t) => {
     payload: { csrf: loginCsrf, username: 'alice', password: 'wrong-password' },
   });
   assert.equal(wrongPass.statusCode, 422);
-  assert.match(wrongPass.body, /登录未完成/);
+  assert.match(wrongPass.body, /用户名或密码不匹配/);
 
   const retryOk = await env.app.inject({
     method: 'POST', url: '/login', cookies: loginCookies,
