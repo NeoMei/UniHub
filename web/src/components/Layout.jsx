@@ -180,7 +180,7 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
       </header>
 
       <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[220px_1fr]">
-        <aside className="space-y-1">
+        <aside className={isAdminRoute ? 'grid grid-cols-2 gap-1 lg:block lg:space-y-1' : 'space-y-1'}>
           {(isAdminRoute ? adminItems : portalItems).map((item) => {
             const Icon = item.icon;
             const active = route === item.href;
