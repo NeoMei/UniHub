@@ -143,6 +143,7 @@ export function readConfig(env) {
       apiKey: env.LAGO_API_KEY ?? '',
     },
     routerAdminConfig: {
+      statusBaseUrl: env.LLMROUTER_STATUS_BASE_URL || env.LLMROUTER_ADMIN_URL,
       publicOrigin: env.LLMROUTER_PUBLIC_ORIGIN || undefined,
       baseUrl: env.LLMROUTER_ADMIN_URL ?? '',
       token: env.LLMROUTER_ADMIN_TOKEN ?? '',

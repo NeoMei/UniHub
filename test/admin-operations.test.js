@@ -6,6 +6,7 @@ import Fastify from 'fastify';
 import pg from 'pg';
 import { migrateDatabase } from '../src/database.js';
 import { registerAdminIntegrationRoutes } from '../src/integrations/admin.js';
+import { readConfig } from '../src/config.js';
 import { probeSubsystems } from '../src/integrations/operations-health.js';
 import { registerRuntimeControlRoutes } from '../src/integrations/runtime-controls.js';
 import { registerChannelPolicy } from '../src/payments/channel-policy.js';
@@ -174,7 +175,21 @@ test('read-only health probes verify service responses and omit credentials or r
   await new Promise(ok => service.listen(0, '127.0.0.1', ok));
   t.after(() => new Promise(ok => service.close(ok)));
   origin = 'http://127.0.0.1:' + service.address().port;
-  const config = { issuer: origin + '/oidc', routerAdminConfig: { baseUrl: origin + '/router', token: 'test' }, lagoConfig: { baseUrl: origin + '/lago/api/v1', apiKey: 'test' } };
+  let bridgeCalls = 0;
+  const bridge = createServer((_req, res) => {
+    bridgeCalls++;
+    res.writeHead(404).end();
+  });
+  await new Promise(ok => bridge.listen(0, '127.0.0.1', ok));
+  t.after(() => new Promise(ok => bridge.close(ok)));
+  const env = {
+    UNIHUB_ORIGIN: origin, LOGTO_ISSUER: origin + '/oidc', LOGTO_CLIENT_ID: 'test', LOGTO_CLIENT_SECRET: 'test',
+    UNIHUB_SESSION_KEY: Buffer.alloc(32).toString('base64url'), DATABASE_URL: 'postgresql://localhost/test',
+    UNIHUB_REGION: 'cn', UNIHUB_CURRENCY: 'CNY', LAGO_API_URL: origin + '/lago/api/v1', LAGO_API_KEY: 'test',
+    LLMROUTER_STATUS_BASE_URL: origin + '/router', LLMROUTER_ADMIN_TOKEN: 'test',
+    LLMROUTER_ADMIN_URL: 'http://127.0.0.1:' + bridge.address().port,
+  };
+  const config = readConfig(env);
   assert.deepEqual(Object.values(await probeSubsystems({})).map(p => p.state), ['unconfigured','unconfigured','unconfigured']);
   for (const [next, expected] of [['ok','reachable'], ['invalid','invalid_response'], ['redirect','failed'], ['missing','unsupported']]) {
     mode = next;
@@ -182,7 +197,13 @@ test('read-only health probes verify service responses and omit credentials or r
     assert.deepEqual(Object.values(result).map(p => p.state), [expected, expected, expected]);
     assert.ok(result.router.checkedAt);
     if (next === 'ok') assert.equal(result.router.version, 'test-version');
+    if (next === 'missing') assert.equal(result.router.httpStatus, 404);
   }
-  assert.equal(calls.length, 12);
+  assert.equal(bridgeCalls, 0);
+  // Existing installations can serve both Key sync and status on the same gateway.
+  mode = 'ok';
+  const colocated = readConfig({ ...env, LLMROUTER_STATUS_BASE_URL: '', LLMROUTER_ADMIN_URL: origin + '/router' });
+  assert.equal((await probeSubsystems(colocated)).router.version, 'test-version');
+  assert.equal(calls.length, 15);
   assert.ok(calls.every(([method, path, auth]) => method === 'GET' && path !== '/unexpected' && !auth));
 });

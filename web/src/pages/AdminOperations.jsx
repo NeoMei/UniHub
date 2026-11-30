@@ -402,7 +402,7 @@ function Subsystems({ session }) {
     <Panel title="子系统只读探活" note="检查当前部署的服务端点，记录本次 HTTP 响应。"
       action={<button type="button" className="admin-action" disabled={health.loading} onClick={health.reload}>重新探活</button>}>
       <ReadState resource={health} title="只读探活">{health.data && <Fields entries={[
-        ['Logto · OIDC 发现', health.data.logto], ['LLMRouter · /api/status', health.data.router], ['Lago · /health', health.data.lago],
+        ['Logto · OIDC 发现', health.data.logto], ['LLMRouter 原生网关 · /api/status', health.data.router], ['Lago · /health', health.data.lago],
       ].map(([label, result]) => [label, [probeLabel(result), result.httpStatus && 'HTTP ' + result.httpStatus, result.version,
         result.checkedAt && formatDateTime(result.checkedAt)].filter(Boolean).join(' · ')])} />}</ReadState>
     </Panel>
