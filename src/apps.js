@@ -272,6 +272,40 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator) {
     return reply.code(204).send();
   });
 
+  app.get(`${appPath}/operators`, auth, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send(forbidden);
+    const { appId } = request.params;
+    if (!isUuid(appId)) return reply.code(400).send(appError);
+    const { rows } = await pool.query(`
+      SELECT u.id, u.name, u.email FROM app_operators o JOIN users u ON u.id = o.user_id
+      WHERE o.app_id = $1 ORDER BY u.name, u.id`, [appId]);
+    return { operators: rows };
+  });
+
+  // Email is not unique across identity providers. Require the user ID on ambiguity.
+  app.post(`${appPath}/operators`, write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send(forbidden);
+    const { appId } = request.params;
+    const email = request.body?.email;
+    if (!isUuid(appId) || typeof email !== 'string' || email.length > 320 ||
+        !/^[^\s@\0]+@[^\s@\0]+$/u.test(email)) return reply.code(400).send({ error: 'invalid_operator_email' });
+    const { rows: [result] } = await pool.query(`
+      WITH matches AS (
+        SELECT id FROM users WHERE lower(email) = lower($2) LIMIT 2
+      ), granted AS (
+        INSERT INTO app_operators (app_id, user_id)
+        SELECT a.id, m.id FROM apps a CROSS JOIN matches m
+        WHERE a.id = $1 AND (SELECT count(*) FROM matches) = 1
+        ON CONFLICT (app_id, user_id) DO UPDATE SET user_id = EXCLUDED.user_id
+        RETURNING user_id
+      )
+      SELECT (SELECT count(*)::int FROM matches) AS matches, EXISTS(SELECT 1 FROM granted) AS granted`,
+    [appId, email.trim()]);
+    if (result.matches > 1) return reply.code(409).send({ error: 'ambiguous_operator_email' });
+    if (!result.granted) return reply.code(404).send({ error: 'app_or_user_not_found' });
+    return reply.code(204).send();
+  });
+
   const operatorPath = `${appPath}/operators/:userId`;
   async function editOperator(request, reply) {
     if (!isPlatformOperator(request.auth)) return reply.code(403).send(forbidden);
