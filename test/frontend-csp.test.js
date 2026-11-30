@@ -152,11 +152,16 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.match(frame.body, /src="https:\/\/llmrouter\.quukk\.com\/dashboard"/);
   assert.match(frame.headers['content-security-policy'], /frame-src https:\/\/llmrouter\.quukk\.com;/);
   assert.equal((await app.inject({ url: '/login?portal=auth', cookies: op.cookies })).headers.location, '/auth');
-  const anonymous = await app.inject({
-    url: '/llmrouter', headers: { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
-  });
-  assert.equal(anonymous.statusCode, 401);
-  assert.match(anonymous.body, /href="\/login\?portal=llmrouter"/);
+  for (const portal of ['llmrouter', 'paylab', 'auth']) {
+    const headers = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    const url = portal === 'llmrouter' ? '/llmrouter' : '/internal/portals/login';
+    if (portal !== 'llmrouter') headers['x-original-uri'] = '/' + portal + '/?next=https://example.invalid';
+    const anonymous = await app.inject({ url, headers });
+    assert.equal(anonymous.statusCode, 303);
+    assert.equal(anonymous.headers.location, '/login?portal=' + portal);
+    assert.equal(anonymous.headers['cache-control'], 'no-store');
+    assert.equal((await app.inject({ url: anonymous.headers.location, cookies: op.cookies })).headers.location, '/' + portal);
+  }
   const apiDenied = await app.inject({
     url: '/internal/portals/login', headers: { 'x-original-uri': '/paylab/graphql' },
   });

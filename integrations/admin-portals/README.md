@@ -12,7 +12,7 @@
 | `/auth` | Logto 管理租户的控制台。UniHub 自身的 OIDC 客户端保留精确回调路径 `/auth/callback`。 |
 | `/paylab` | Lago 中文账单后台，浏览器通过同域子路径访问账单 API。 |
 
-UniHub 运营管理后台的「对账与运维配置」提供这三个入口。访问者先以列入 `UNIHUB_OPERATOR_SUBJECTS` 的身份登录 UniHub，然后使用对应后台的原生账号。未登录时，在原入口显示 UniHub 登录链接，点击后在新窗口完成身份认证。已登录的普通用户收到 403。
+UniHub 运营管理后台的「对账与运维配置」提供这三个入口。访问者先以列入 `UNIHUB_OPERATOR_SUBJECTS` 的身份登录 UniHub，然后使用对应后台的原生账号。浏览器直接打开入口时，未登录的访问者在当前标签页进入 UniHub 登录页，成功后返回原后台入口。未登录的接口请求返回 401。已登录的普通用户收到 403。
 
 将 `common.conf` 与两个后台各自的 location 片段包含在 UniHub 的 **HTTPS server** 内。该 server 需继续拒绝来自公网的 `/internal/` 请求。Nginx 通过内部子请求核验 UniHub 会话。OIDC 回调 `/auth/callback` 和验证码表单 `/auth/code/send`、`/auth/code/resend`、`/auth/code/verify` 精确转发到 UniHub。部署前运行 `nginx -t`。
 
