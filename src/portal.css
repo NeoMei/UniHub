@@ -165,3 +165,6 @@ h1 { margin: 0 0 24px; font-size: clamp(32px, 7vw, 44px); letter-spacing: -0.04e
   font-size: 14px;
   color: #142b35;
 }
+
+/* The no-script page loads this stylesheet alongside the server-rendered application. */
+.spa-rendered { display: none; }

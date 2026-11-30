@@ -87,6 +87,9 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.match(rootRes.headers['content-security-policy'], /script-src 'self'/);
   assert.doesNotMatch(rootRes.headers['content-security-policy'], /unsafe-inline/);
   assert.match(rootRes.body, /登录 UniHub/);
+  assert.match(rootRes.body.split('<template id="portal-data">')[0], /已有账号登录/);
+  assert.match(rootRes.body, /<noscript>[\s\S]*登录 UniHub[\s\S]*<\/noscript>/);
+  assert.doesNotMatch(rootRes.body, /<script(?![^>]*src=)/i);
 
   // 2. Check asset MIME serving & traversal rejection
   const logoRes = await app.inject('/assets/unihub-logo-v1.png');
@@ -155,10 +158,29 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.equal(member.isPlatformOperator, false);
   assert.deepEqual(member.operatorApps, []);
 
+  // The callback destination is the signed-in page before any client JS or API request.
+  const memberHome = await app.inject({ url: member.returnTo, cookies: member.cookies });
+  const firstPaint = memberHome.body.split('<template id="portal-data">')[0];
+  assert.match(firstPaint, /进入个人 \/ 企业控制台/);
+  assert.doesNotMatch(firstPaint, /正在加载 UniHub|企业名称|已有账号登录/);
+  assert.equal(memberHome.headers['cache-control'], 'no-store');
+  const boot = JSON.parse(memberHome.body.match(/<template id="portal-data">([^<]*)<\/template>/)[1]);
+  assert.deepEqual(boot.session, (await app.inject({ url: '/api/session', cookies: member.cookies })).json());
+  assert.deepEqual(boot.publicApps, pubApps.json().apps);
+  const failed = await app.inject('/?login=failed');
+  assert.match(failed.body.split('<template')[0], /role="alert"[^>]*>登录未完成/);
+
+  // & and replacement metacharacters must survive both HTML rendering and JSON bootstrapping.
+  await pool.query("UPDATE apps SET description = $1", ['A&B <团队> $&']);
+  const special = await app.inject('/');
+  assert.match(special.body.split('<template')[0], /A&amp;B &lt;团队&gt; \$&amp;/);
+  assert.equal(JSON.parse(special.body.match(/<template id="portal-data">([^<]*)<\/template>/)[1]).publicApps[0].description, 'A&B <团队> $&');
+
   // All SPA routes return 200 HTML shell
-  for (const spaUrl of ['/docs', '/about', '/brand', '/console', '/console/store', '/admin/commerce', '/invite/sample']) {
+  for (const spaUrl of ['/docs', '/about', '/brand', '/console', '/console/store', '/console/wallet?paymentOrderId=example', '/admin/commerce', '/invite/sample']) {
     const res = await app.inject({ url: spaUrl, cookies: member.cookies });
     assert.equal(res.statusCode, 200, spaUrl);
+    assert.match(res.body, /class="spa-rendered"/);
     assert.match(res.headers['content-type'], /text\/html/);
   }
 });

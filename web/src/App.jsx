@@ -20,15 +20,15 @@ import {
 } from './pages/AdminPages.jsx';
 import { InviteClaimPage } from './pages/FocusPages.jsx';
 
-export default function App() {
-  const [route, setRoute] = useState(() => window.location.pathname || '/');
-  const [locationSearch, setLocationSearch] = useState(() => window.location.search);
-  const [session, setSession] = useState(null);
-  const [publicApps, setPublicApps] = useState([]);
-  const [regionInfo, setRegionInfo] = useState({ region: 'cn', currency: 'CNY' });
-  const [handoff, setHandoff] = useState(null);
-  const [handoffError, setHandoffError] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+export default function App({ initialPage, location = window.location }) {
+  const [route, setRoute] = useState(() => location.pathname || '/');
+  const [locationSearch, setLocationSearch] = useState(() => location.search);
+  const [session, setSession] = useState(initialPage?.session ?? null);
+  const [publicApps, setPublicApps] = useState(initialPage?.publicApps ?? []);
+  const [regionInfo, setRegionInfo] = useState(initialPage?.regionInfo ?? { region: 'cn', currency: 'CNY' });
+  const [handoff, setHandoff] = useState(initialPage?.handoff ?? null);
+  const [handoffError, setHandoffError] = useState(initialPage?.handoffError ?? false);
+  const [loaded, setLoaded] = useState(Boolean(initialPage));
   const handoffRequestRef = useRef({ id: 0, search: null, promise: null });
 
   async function refreshSession() {
@@ -79,14 +79,16 @@ export default function App() {
       syncHandoff(window.location.search);
     };
     window.addEventListener('popstate', onPop);
-    Promise.all([
-      apiRequest('/api/apps/public').then((res) => {
-        setPublicApps(res.data.apps ?? []);
-        setRegionInfo({ region: res.data.region, currency: res.data.currency });
-      }).catch(() => {}),
-      refreshSession(),
-      syncHandoff(window.location.search),
-    ]).finally(() => setLoaded(true));
+    if (!initialPage) {
+      Promise.all([
+        apiRequest('/api/apps/public').then((res) => {
+          setPublicApps(res.data.apps ?? []);
+          setRegionInfo({ region: res.data.region, currency: res.data.currency });
+        }).catch(() => {}),
+        refreshSession(),
+        syncHandoff(window.location.search),
+      ]).finally(() => setLoaded(true));
+    }
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
@@ -141,7 +143,7 @@ export default function App() {
 
   if (route.startsWith('/console') && session?.user) {
     const consolePage = (() => {
-      if (route === '/console/wallet') return <WalletPage key={locationSearch} session={session} onNavigate={navigate} handoff={handoff} />;
+      if (route === '/console/wallet') return <WalletPage key={locationSearch} locationSearch={locationSearch} session={session} onNavigate={navigate} handoff={handoff} />;
       if (route === '/console/store') return <StorePage session={session} publicApps={publicApps} onNavigate={navigate} handoff={handoff} />;
       if (route === '/console/models') return <ModelsPage session={session} publicApps={publicApps} />;
       if (route === '/console/keys') return <KeysPage session={session} publicApps={publicApps} handoff={handoff} />;
@@ -199,6 +201,11 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F3F8FA] text-[#142B35]">
       <PublicHeader route={route} session={session} regionInfo={regionInfo} onNavigate={navigate} />
+      {route === '/' && new URLSearchParams(locationSearch).get('login') === 'failed' && (
+        <p role="alert" className="mx-auto max-w-6xl px-4 pt-4 text-sm text-red-700">
+          {session?.user ? '应用登录未完成，请从应用重试。' : '登录未完成，请重试。'}
+        </p>
+      )}
       {route === '/docs' && <DocsPage />}
       {route === '/about' && <AboutPage />}
       {route === '/brand' && <BrandPage />}
