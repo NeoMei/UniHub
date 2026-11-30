@@ -18,6 +18,14 @@ go build -o new-api .
 
 rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启动时用该版本支持的 `SERVER_BIND_ADDRESS=127.0.0.1` 指定监听接口。rc.51 使用 `HOST=127.0.0.1`。原生实例、数据库和前端构建步骤沿用各自的发布流程。
 
+万流原生网关 rc.52（源码版本 `fa08c7352`）的渠道列表测试需要在原生网关源码目录应用以下补丁。它让火山方舟 Seedream 的自动测试使用生图端点构造请求。应用后重新构建原生网关。
+
+```sh
+git apply --check "$integration/router-rc52-seedream-channel-test.patch"
+git apply "$integration/router-rc52-seedream-channel-test.patch"
+go test ./controller -run '^TestSeedreamChannelListTest$' -count=1
+```
+
 ## 生产设置
 
 | 配置 | 值 |
