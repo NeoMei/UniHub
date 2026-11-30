@@ -378,16 +378,9 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 		return nil, err
 	}
 	if c.cfg.UpstreamBaseURL != "" || !c.cfg.UpstreamSimulator {
-		enabled := make(map[string]bool)
-		if c.cfg.UpstreamBaseURL != "" {
-			enabled, err = c.relayModels(ctx)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if c.cfg.OCRUpstreamBaseURL != "" && c.cfg.OCRUpstreamAPIKey != "" {
-			enabled["PaddleOCR-VL-1.6"] = true
-			enabled["paddleocr-vl"] = !c.cfg.usesPaddleJobs()
+		enabled, err := c.enabledModels(ctx)
+		if err != nil {
+			return nil, err
 		}
 		visible := make([]CatalogModel, 0, len(res.Models))
 		for _, m := range res.Models {
@@ -419,41 +412,35 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 	return &res, nil
 }
 
-var productionRouteVersions = map[string][2]string{
-	"ali:text-embedding-v4":           {"m_ali_emb_v4", "r_ali_v1"},
-	"ali:gte-rerank-v2":               {"m_ali_rerank_v2", "r_ali_v1"},
-	"volc:seedream-4.0":               {"m_volc_seedream_v1", "r_volc_v1"},
-	"volc:doubao-seedream-5-5-261028": {"m_volc_seedream_55_v1", "r_volc_v1"},
-	"ali:qwen3-vl-embedding":          {"m_ali_vl_emb_v1", "r_ali_v1"},
-	"baidu:paddleocr-vl":              {"m_baidu_ocr_vl_v1", "r_baidu_v1"},
-	"baidu:PaddleOCR-VL-1.6":          {"m_baidu_ocr_16_v1", "r_baidu_v1"},
-}
-
 func (c *Client) supportedProductionRoutes(model CatalogModel, catalog CatalogResponse) []CatalogRoute {
 	supported := make([]CatalogRoute, 0, len(model.Routes))
 	for _, route := range model.Routes {
-		if tariff, ok := chatTariffs[model.ModelID]; ok && tariff.matches(&route) && catalog.Region == "cn" && catalog.Currency == "CNY" {
-			supported = append(supported, route)
-			continue
-		}
-		spec, ok := c.routes[route.RouteID]
-		versions := productionRouteVersions[route.RouteID]
-		if !ok || spec.ModelID != model.ModelID || spec.Operation != route.Operation ||
-			route.MeterVersion != versions[0] || route.RouterRateVersion != versions[1] {
-			continue
-		}
-		switch route.Operation {
-		case "embedding", "rerank", "image_generation", "multimodal_embedding", "ocr_parse":
-		default:
-			continue
-		}
-		if spec.IsPer1KTokens && route.Unit == "1K tokens" ||
-			route.Operation == "image_generation" && route.Unit == "张" ||
-			route.Operation == "ocr_parse" && route.Unit == "页" {
+		meter, ok := c.productionMeter(route.RouteID, catalog.Region, catalog.Currency)
+		if ok && meter.ModelID == model.ModelID && meter.Operation == route.Operation && meter.Unit == route.Unit &&
+			meter.MeterVersion == route.MeterVersion && meter.RouterRateVersion == route.RouterRateVersion {
 			supported = append(supported, route)
 		}
 	}
 	return supported
+}
+
+func (c *Client) enabledModels(ctx context.Context) (map[string]bool, error) {
+	enabled := make(map[string]bool)
+	if c.cfg.UpstreamBaseURL != "" {
+		if !c.cfg.UpstreamSimulator && (c.cfg.UpstreamAPIKey == "" || strings.HasPrefix(c.cfg.UpstreamAPIKey, "uh_live_")) {
+			return nil, fmt.Errorf("native relay credential unavailable")
+		}
+		models, err := c.relayModels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		enabled = models
+	}
+	// OCR dispatch uses its own provider, independently of native model listings.
+	ocr := c.cfg.OCRUpstreamBaseURL != "" && c.cfg.OCRUpstreamAPIKey != "" && !strings.HasPrefix(c.cfg.OCRUpstreamAPIKey, "uh_live_")
+	enabled[paddleModel] = ocr
+	enabled["paddleocr-vl"] = ocr && !c.cfg.usesPaddleJobs()
+	return enabled, nil
 }
 
 // relayModels reads the same model list the native relay credential can actually call.
