@@ -1,10 +1,12 @@
 # LLMRouter 计量目录对接
 
-2026-11-30 只读核对时，万流 `/api/status` 返回 `v1.0.0-rc.52+wanliu.c974a0d`。公开 `/api/pricing` 的 3 条报价带有 `pricing_version`、模型价格或倍率等字段，缺少逐路由的计量锁版、费率锁版和最小计量数量。该版本桥接器的 `/v1/models` 读取 UniHub 已发布且按 Key 过滤的目录，依赖已存在的应用售价版本。[运行版本](https://llmrouter.quukk.com/api/status) · [公开报价](https://llmrouter.quukk.com/api/pricing) · [桥接路由和目录处理源码](https://github.com/NeoMei/UniHub/blob/c974a0d/integrations/wanliu/service/wanliubilling/middleware.go)
+万流计费桥提供服务端只读接口 `GET /api/internal/unihub/route-catalog`。它使用原生中继凭据查询当前可用模型，结合独立 OCR 连接器配置和桥接器支持的生产计量合同，返回本网关可计量的路由。DeepSeek 的基础价取高峰输出每千 tokens 的价格，实际结算仍按时段及输入、输出分项计费。目录拉取不调用付费模型。
 
 ## 服务端配置
 
 在 UniHub 进程环境中指定 `LLMROUTER_ROUTE_CATALOG_URL`，值为运维核实过的只读计量目录**完整 URL**。目录需要服务鉴权时，设置 `LLMROUTER_ROUTE_CATALOG_TOKEN`，UniHub 用 `X-UniHub-Service-Token` 请求头传递。跨主机传输服务令牌应使用 HTTPS。现有 `LLMROUTER_ADMIN_URL/TOKEN` 继续供原有管理对接使用。
+
+使用随项目提供的独立计费桥时，先部署含该接口的桥接器，再将 `LLMROUTER_ROUTE_CATALOG_URL` 设为服务器内网的完整接口地址（同机默认端口示例见 `.env.example`），`LLMROUTER_ROUTE_CATALOG_TOKEN` 使用与桥接器配对的服务令牌。两个配置均由 UniHub 服务进程读取。个人和企业可查看相同的网关基础目录，各自的应用定价版本独立发布。原生中继目录读取失败时，接口返回错误，以便运营重试。
 
 平台管理员或应用授权运营点击“从 LLMRouter 拉取可路由模型”后，UniHub 后端向此 URL 发起 GET，附加 `appId`、`kind`（personal / enterprise）、`region` 和 `currency` 查询参数。请求超时为 5 秒，响应须直接返回 HTTP 200 和 JSON。目录负责返回相应范围内实际可路由、可计量的项目，空集合返回空数组。
 

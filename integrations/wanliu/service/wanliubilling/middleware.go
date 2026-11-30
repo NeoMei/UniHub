@@ -47,6 +47,7 @@ func Register(engine *gin.Engine, client *Client) {
 	}
 	engine.Use(Middleware(client))
 	engine.POST("/api/internal/unihub/keys/sync", HandleKeysSync(client))
+	engine.GET("/api/internal/unihub/route-catalog", client.routeCatalog)
 }
 
 func HandleKeysSync(client *Client) gin.HandlerFunc {
