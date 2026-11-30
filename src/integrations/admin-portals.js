@@ -1,10 +1,6 @@
 import { operatorPaths } from './operator-paths.js';
 
-const portals = new Map([
-  ['llmrouter', '万流 LLMRouter'],
-  ['auth', 'Logto 管理控制台'],
-  ['paylab', 'Lago 账单后台'],
-]);
+const portals = new Set(['llmrouter', 'auth', 'paylab']);
 
 export function portalDestination(name) {
   if (typeof name !== 'string') return '/';
@@ -13,17 +9,12 @@ export function portalDestination(name) {
 }
 
 function loginRequired(request, reply, name) {
-  reply.code(401);
-  if (!portals.has(name) || request.headers['sec-fetch-mode'] !== 'navigate' ||
-      request.headers['sec-fetch-dest'] !== 'document') {
-    return reply.send({ error: 'login_required' });
+  reply.header('cache-control', 'no-store');
+  if (portals.has(name) && request.headers['sec-fetch-mode'] === 'navigate' &&
+      request.headers['sec-fetch-dest'] === 'document') {
+    return reply.redirect(`/login?portal=${name}`, 303);
   }
-  return reply.type('text/html; charset=utf-8').send(`<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${portals.get(name)} · UniHub</title><link rel="stylesheet" href="/portal.css">
-<main class="portal"><h1>${portals.get(name)}</h1><p>请使用 UniHub 平台管理员账号登录。</p>
-<p><a class="action" href="/login?portal=${name}" target="_blank" rel="noopener">登录 UniHub（新窗口）</a></p>
-<p>登录成功后会打开后台，也可以刷新本页继续。</p></main></html>`);
+  return reply.code(401).send({ error: 'login_required' });
 }
 
 export function registerAdminPortals(app, auth, readUserSession, isPlatformOperator) {
