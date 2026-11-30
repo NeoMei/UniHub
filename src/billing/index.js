@@ -1,3 +1,5 @@
+import { readLagoEnabled } from '../integrations/runtime-controls.js';
+import { choosePaymentChannel } from '../payments/channel-policy.js';
 import { configuredMerchant } from '../payments/providers.js';
 import { isUuid } from '../database.js';
 import { BillingError, sendBillingError } from './errors.js';
@@ -59,7 +61,6 @@ function writeResult(reply, result, success = 200) {
 }
 
 export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig = {}, paymentConfig = {} }) {
-  const lagoEnabled = Boolean(lagoConfig?.enabled && lagoConfig?.baseUrl);
 
   async function sendInsufficientFundsRecovery(reply, request, error) {
     const account = await activeAccount(pool, request.auth);
@@ -76,7 +77,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
     }
     const body = request.body ?? {};
     const { createPaymentOrder } = await import('./wallet.js');
-    const provider = body.provider ?? (region === 'us' ? 'stripe' : 'wechat');
+    const provider = await choosePaymentChannel(pool, region, body.provider);
     const payment = await createPaymentOrder(pool, {
       accountId: account.id,
       initiatorUserId: request.auth.userId,
@@ -107,7 +108,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         region,
         currency,
         input: request.body,
-        lagoEnabled,
+        lagoEnabled: await readLagoEnabled(pool, lagoConfig),
       });
       return writeResult(reply, result, 201);
     } catch (error) {
@@ -378,7 +379,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         region,
         currency,
         autoRenew: body.autoRenew === true,
-        lagoEnabled,
+        lagoEnabled: await readLagoEnabled(pool, lagoConfig),
       }));
     } catch (error) {
       if (error instanceof BillingError && error.code === 'insufficient_funds') {
@@ -415,7 +416,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         deltaSeats: request.body?.deltaSeats,
         region,
         currency,
-        lagoEnabled,
+        lagoEnabled: await readLagoEnabled(pool, lagoConfig),
       }));
     } catch (error) {
       return sendBillingError(reply, error);
@@ -470,7 +471,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     try {
       const now = request.body?.now ? new Date(request.body.now) : new Date();
-      return processRenewalCycle(pool, { now, region, currency, lagoEnabled });
+      return processRenewalCycle(pool, { now, region, currency, lagoEnabled: await readLagoEnabled(pool, lagoConfig) });
     } catch (error) {
       return sendBillingError(reply, error);
     }

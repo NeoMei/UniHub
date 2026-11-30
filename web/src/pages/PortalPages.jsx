@@ -1,3 +1,4 @@
+import { GatewayEndpoint } from '../components/GatewayEndpoint.jsx';
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { AlertTriangle, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
@@ -34,12 +35,23 @@ function walletRecoveryPath(paymentOrderId, handoff) {
   return `/console/wallet?${params.toString()}`;
 }
 
+function checkoutError(error) {
+  const messages = {
+    membership_required: '该积分包仅供本应用的有效会员购买。',
+    membership_tier_too_low: '当前会员档位未达到该积分包的购买门槛。',
+    invalid_pack_eligibility: '该积分包的购买条件尚未配置完整，请联系应用运营。',
+    payment_channel_disabled: '本区暂无可用的充值渠道，请联系平台运营。',
+  };
+  return messages[error.code] ?? error.message;
+}
+
 export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
   const [wallet, setWallet] = useState(null);
   const [orders, setOrders] = useState([]);
   const [ledger, setLedger] = useState([]);
   const [amountYuan, setAmountYuan] = useState('100');
-  const [provider, setProvider] = useState(session.region === 'us' ? 'stripe' : 'wechat');
+  const [provider, setProvider] = useState('');
+  const [enabledProviders, setEnabledProviders] = useState(null);
   const [statusMsg, setStatusMsg] = useState(null);
   const [checkoutSession, setCheckoutSession] = useState(null);
   const [pendingOrder, setPendingOrder] = useState(null);
@@ -48,10 +60,6 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
 
   const canRecharge = session.activeAccount?.kind !== 'enterprise' || Boolean(session.activeAccount?.canRecharge);
 
-  useEffect(() => {
-    setProvider(session.region === 'us' ? 'stripe' : 'wechat');
-  }, [session.region]);
-
   async function refresh() {
     const [w, po, l] = await Promise.all([
       apiRequest('/api/wallet'),
@@ -59,6 +67,9 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
       apiRequest('/api/wallet/ledger'),
     ]);
     setWallet(w.data.wallet);
+    const enabled = w.data.enabledProviders;
+    setEnabledProviders(enabled);
+    setProvider(current => enabled.includes(current) ? current : enabled[0] ?? '');
     const paymentOrders = po.data.paymentOrders ?? [];
     setOrders(paymentOrders);
     setLedger(l.data.entries ?? []);
@@ -127,6 +138,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
       await refresh();
     } catch (err) {
       const paymentErrors = {
+        payment_channel_disabled: '该支付渠道已停用，请刷新钱包选择其他渠道。',
         payment_provider_unconfigured: '该支付渠道暂不可用，请选择其他渠道。',
         payment_provider_checkout_failed: '支付渠道未返回收款码，请使用原订单重试。',
       };
@@ -166,7 +178,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
       setPendingOrder(null);
       await refresh();
     } catch (err) {
-      setStatusMsg({ tone: 'error', text: err.message });
+      setStatusMsg({ tone: 'error', text: checkoutError(err) });
     }
   }
 
@@ -184,9 +196,11 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
     }
   }
 
-  const providers = session.region === 'us'
+  const regionalProviders = session.region === 'us'
     ? [{ value: 'stripe', label: 'Stripe (USD)' }]
     : [{ value: 'wechat', label: '微信支付 (CNY)' }, { value: 'alipay', label: '支付宝 (CNY)' }];
+
+  const providers = regionalProviders.filter(p => enabledProviders?.includes(p.value) || p.value === resumableOrder?.provider);
 
   return (
     <div className="space-y-6">
@@ -287,13 +301,14 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
                 disabled={!canRecharge || Boolean(resumableOrder)}
                 className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm disabled:bg-[#F3F8FA]"
               >
+                {!providers.length && <option value="">{enabledProviders ? '暂无启用渠道' : '正在读取渠道…'}</option>}
                 {providers.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
               </select>
             </div>
           </div>
           <button
             type="submit"
-            disabled={!canRecharge}
+            disabled={!canRecharge || !provider}
             className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white hover:bg-[#066973] disabled:cursor-not-allowed disabled:bg-[#DEE8EC] disabled:text-[#142B35]/50"
           >
             {resumableOrder ? (resumableOrder.pendingCheckout ? '继续支付并返回商品' : '重试支付单') : '创建充值单'}
@@ -399,7 +414,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
 
   useEffect(() => {
     setLowBalanceInfo(null);
-    loadStore().catch((err) => setStatusMsg({ tone: 'error', text: err.message }));
+    loadStore().catch((err) => setStatusMsg({ tone: 'error', text: checkoutError(err) }));
   }, [appId, session.activeAccountId]);
 
   const currentSub = subs.find((s) => s.appId === appId && s.status === 'active') ?? null;
@@ -419,7 +434,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
       if (err.status === 402) {
         setLowBalanceInfo(err.data);
       } else {
-        setStatusMsg({ tone: 'error', text: err.message });
+        setStatusMsg({ tone: 'error', text: checkoutError(err) });
       }
     }
   }
@@ -433,7 +448,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
       });
       setUpgradeQuote({ card, quote: res.data });
     } catch (err) {
-      setStatusMsg({ tone: 'error', text: err.message });
+      setStatusMsg({ tone: 'error', text: checkoutError(err) });
     }
   }
 
@@ -456,7 +471,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
         setUpgradeQuote(null);
         setLowBalanceInfo(err.data);
       } else {
-        setStatusMsg({ tone: 'error', text: err.message });
+        setStatusMsg({ tone: 'error', text: checkoutError(err) });
       }
     }
   }
@@ -471,7 +486,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
       });
       setExpandQuote(res.data);
     } catch (err) {
-      setStatusMsg({ tone: 'error', text: err.message });
+      setStatusMsg({ tone: 'error', text: checkoutError(err) });
     }
   }
 
@@ -487,7 +502,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
       setExpandQuote(null);
       await loadStore();
     } catch (err) {
-      setStatusMsg({ tone: 'error', text: err.message });
+      setStatusMsg({ tone: 'error', text: checkoutError(err) });
     }
   }
 
@@ -772,6 +787,11 @@ export function KeysPage({ session, publicApps, handoff }) {
           {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
       </div>
+
+      <section className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2">
+        <h2 className="font-semibold">模型网关接入地址</h2>
+        <GatewayEndpoint />
+      </section>
 
       {statusMsg && <StatusAlert message={statusMsg.text} tone={statusMsg.tone} onClose={() => setStatusMsg(null)} />}
 

@@ -12,12 +12,12 @@ import {
   StorePage,
   WalletPage,
 } from './pages/PortalPages.jsx';
-import {
-  AdminAppsPage,
-  AdminCommercePage,
-  AdminOperationsPage,
-  AdminPricingPage,
-} from './pages/AdminPages.jsx';
+import { AdminShell } from './components/AdminShell.jsx';
+import { adminRoute, appAdminPath } from './lib/admin-navigation.js';
+import { AdminProductsPage } from './pages/AdminProducts.jsx';
+import { AdminApplicationsPage } from './pages/AdminApplications.jsx';
+import { AdminPricingPage } from './pages/AdminPricing.jsx';
+import { AdminOverviewPage, AdminReconciliationPage, AdminSubsystemsPage, AdminPaymentsPage } from './pages/AdminOperations.jsx';
 import { InviteClaimPage } from './pages/FocusPages.jsx';
 
 export default function App({ initialPage, location = window.location }) {
@@ -165,36 +165,29 @@ export default function App({ initialPage, location = window.location }) {
   }
 
   if (route.startsWith('/admin') && session?.user) {
-    const canAccessAdmin = Boolean(session?.isPlatformOperator || (session?.operatorApps?.length ?? 0) > 0);
-    const adminPage = (() => {
-      if (!canAccessAdmin) {
-        return (
-          <div className="rounded-2xl border border-red-200 bg-white p-6 space-y-3">
-            <h1 className="text-lg font-bold text-[#142B35]">无运营管理权限</h1>
-            <p className="text-sm text-[#142B35]/70">当前身份仅具备门户客户权限，未授权访问运营或平台管理控制台。</p>
-            <button type="button" onClick={() => navigate('/console')} className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
-              返回控制台首页
-            </button>
-          </div>
-        );
-      }
-      if (route === '/admin/apps') return <AdminAppsPage session={session} />;
-      if (route === '/admin/pricing') return <AdminPricingPage session={session} />;
-      if (route === '/admin/operations') {
-        return session.isPlatformOperator
-          ? <AdminOperationsPage session={session} />
-          : (
-            <div className="rounded-2xl border border-amber-200 bg-white p-6 text-sm text-[#142B35]/80">
-              平台对账与运行配置仅限平台超级运营主体访问。
-            </div>
-          );
-      }
-      return <AdminCommercePage session={session} />;
-    })();
+    const { page, appId } = adminRoute(route.replace(/\/+$/, ''), session);
+    const defaultId = (session.isPlatformOperator ? publicApps : session.operatorApps)?.[0]?.id;
+    const kind = new URLSearchParams(locationSearch).get('kind') === 'enterprise' ? 'enterprise' : 'personal';
+    const props = { session, onNavigate: navigate, appId: appId ?? defaultId, kind,
+      onAppChange: id => navigate(appAdminPath(page, id, kind)),
+      onKindChange: (value, id) => navigate(appAdminPath(page, id || appId, value)),
+    };
+    const pages = {
+      overview: AdminOverviewPage, apps: AdminApplicationsPage, products: AdminProductsPage,
+      routes: AdminPricingPage, reconciliation: AdminReconciliationPage,
+      subsystems: AdminSubsystemsPage, payments: AdminPaymentsPage,
+    };
+    const Page = pages[page];
     return (
-      <PortalShell route={route} session={session} onNavigate={navigate} onSwitchAccount={switchAccount}>
-        {adminPage}
-      </PortalShell>
+      <AdminShell page={page} session={session} appId={appId || defaultId} kind={kind} onNavigate={navigate}>
+        {Page ? <Page {...props} /> : (
+          <section className="admin-empty">
+            <h1 className="admin-title">{page === 'forbidden' ? '无运营管理权限' : '未找到后台页面'}</h1>
+            <p className="my-3">{page === 'forbidden' ? '当前账号没有此页面或应用的管理权限。' : '该后台地址不存在。'}</p>
+            <a href="/console" className="admin-action">返回门户控制台</a>
+          </section>
+        )}
+      </AdminShell>
     );
   }
 

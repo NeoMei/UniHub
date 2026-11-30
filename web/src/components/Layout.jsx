@@ -2,12 +2,10 @@ import React from 'react';
 import {
   Building2,
   CreditCard,
-  FileText,
   KeyRound,
   LayoutDashboard,
   LogOut,
   ShieldCheck,
-  Sliders,
   Sparkles,
   Store,
   Wallet,
@@ -91,7 +89,6 @@ export function PublicHeader({ route, session, regionInfo, onNavigate }) {
 }
 
 export function PortalShell({ route, session, onNavigate, onSwitchAccount, children }) {
-  const isAdminRoute = route.startsWith('/admin');
   const canAccessAdmin = Boolean(session?.isPlatformOperator || (session?.operatorApps?.length ?? 0) > 0);
   const portalItems = [
     { href: '/console', label: '概览', icon: LayoutDashboard },
@@ -103,13 +100,6 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
     { href: '/console/enterprise', label: '企业席位', icon: Building2 },
     { href: '/console/security', label: '授权安全', icon: ShieldCheck },
   ];
-  const adminItems = [
-    { href: '/admin/apps', label: '应用与运营授权', icon: Sliders },
-    { href: '/admin/commerce', label: '商品与单卡上下架', icon: Store },
-    { href: '/admin/pricing', label: '模型路由与售价', icon: Sparkles },
-    ...(session?.isPlatformOperator ? [{ href: '/admin/operations', label: '对账与运维配置', icon: FileText }] : []),
-  ];
-
   const activeAccount = session?.activeAccount;
   const roleLabel = activeAccount?.kind === 'enterprise'
     ? ROLE_LABELS[activeAccount.role] ?? '企业成员'
@@ -150,15 +140,11 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
 
             {canAccessAdmin && (
               <NavLink
-                href={isAdminRoute ? '/console' : '/admin/commerce'}
+                href="/admin"
                 onNavigate={onNavigate}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                  isAdminRoute
-                    ? 'border-[#087F8C] bg-[#087F8C]/10 text-[#087F8C]'
-                    : 'border-[#DEE8EC] bg-white text-[#142B35] hover:border-[#087F8C]'
-                }`}
+                className="rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium hover:border-[#087F8C]"
               >
-                {isAdminRoute ? '返回门户控制台' : '运营管理后台'}
+                运营管理后台
               </NavLink>
             )}
 
@@ -180,8 +166,8 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
       </header>
 
       <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[220px_1fr]">
-        <aside className={isAdminRoute ? 'grid grid-cols-2 gap-1 lg:block lg:space-y-1' : 'space-y-1'}>
-          {(isAdminRoute ? adminItems : portalItems).map((item) => {
+        <aside className="space-y-1">
+          {portalItems.map((item) => {
             const Icon = item.icon;
             const active = route === item.href;
             return (

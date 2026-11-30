@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
     "build:web": "npm --prefix web run build",
-    "test": "node --test"
+    "test": "node --test",
+    "test:admin-ui": "npm run build:web && UNIHUB_BROWSER_TEST=1 node --test test/frontend-csp.test.js"
   },
   "dependencies": {
     "@fastify/secure-session": "8.4.2",

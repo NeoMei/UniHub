@@ -1,3 +1,4 @@
+import { choosePaymentChannel, readChannelPolicy } from './channel-policy.js';
 import { isUuid } from '../database.js';
 import { BillingError, sendBillingError } from '../billing/errors.js';
 import {
@@ -26,10 +27,6 @@ async function activeAccount(pool, session) {
   [session.activeAccountId, session.userId]);
   if (!account) throw new BillingError('account_forbidden', 403);
   return account;
-}
-
-function defaultProvider(region) {
-  return region === 'us' ? 'stripe' : 'wechat';
 }
 
 function parseYuanToMinor(value) {
@@ -137,7 +134,7 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
           throw new BillingError('payment_provider_unconfigured', 503);
         }
       } else {
-        const provider = body.provider ?? defaultProvider(region);
+        const provider = await choosePaymentChannel(pool, region, body.provider);
         const returnUrl = body.returnUrl ?? null;
         if (production && !providerCheckoutConfigured(provider, paymentConfig, { returnUrl })) {
           throw new BillingError('payment_provider_unconfigured', 503);
@@ -187,8 +184,8 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
   app.get('/api/wallet', auth, async (request, reply) => {
     try {
       const account = await activeAccount(pool, request.auth);
-      const wallet = await readWallet(pool, account.id);
-      return { accountId: account.id, wallet: serializeWallet(wallet) };
+      const [wallet, channels] = await Promise.all([readWallet(pool, account.id), readChannelPolicy(pool, region)]);
+      return { accountId: account.id, wallet: serializeWallet(wallet), enabledProviders: Object.keys(channels).filter(key => channels[key]) };
     } catch (error) {
       return sendBillingError(reply, error);
     }

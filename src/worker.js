@@ -1,3 +1,5 @@
+import './integrations/lago.js';
+import { readLagoEnabled } from './integrations/runtime-controls.js';
 import { expireCreditBatches } from './billing/credits.js';
 import { processPendingOutbox } from './billing/orders.js';
 import { processRenewalCycle } from './billing/subscriptions.js';
@@ -38,10 +40,10 @@ export function startBackgroundWorkers(pool, {
     refunds: () => processRefundRequests(pool, { limit: 25, paymentConfig }),
     holdReconcile: () => reconcileExpiredHolds(pool),
     creditExpire: () => expireCreditBatches(pool),
-    renewals: () => processRenewalCycle(pool, {
+    renewals: async () => processRenewalCycle(pool, {
       region,
       currency,
-      lagoEnabled: Boolean(lagoConfig?.enabled && lagoConfig?.baseUrl),
+      lagoEnabled: await readLagoEnabled(pool, lagoConfig),
     }),
   };
 
