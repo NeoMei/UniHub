@@ -295,7 +295,7 @@ export async function listProductBalances(pool, accountId) {
     ), latest_subscription AS (
       SELECT DISTINCT ON (app_id) app_id, status, tier_id, seat_count, period_end, source_order_id
       FROM app_subscriptions WHERE account_id = $1
-      ORDER BY app_id, (status = 'active') DESC, period_end DESC, updated_at DESC, id
+      ORDER BY app_id, (status = 'active') DESC, period_start DESC, updated_at DESC, id
     )
     SELECT a.id, a.name, a.enabled,
       CASE WHEN s.app_id IS NOT NULL THEN json_build_object(
