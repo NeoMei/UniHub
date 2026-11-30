@@ -30,7 +30,7 @@ export function NavLink({ href, onNavigate, active, className = '', children }) 
   );
 }
 
-export function PublicHeader({ route, session, regionInfo, onNavigate }) {
+export function PublicHeader({ route, session, regionInfo, onNavigate, loginQuery = '' }) {
   const regionLabel = regionInfo?.region === 'us' ? 'US · USD ($)' : 'CN · CNY (¥)';
   return (
     <header className="sticky top-0 z-30 border-b border-[#DEE8EC] bg-white/95 backdrop-blur">
@@ -69,13 +69,13 @@ export function PublicHeader({ route, session, regionInfo, onNavigate }) {
           ) : (
             <div className="flex items-center gap-2">
               <a
-                href="/login"
+                href={'/login' + loginQuery}
                 className="rounded-lg border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm font-medium text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
               >
                 登录
               </a>
               <a
-                href="/register"
+                href={'/register' + loginQuery}
                 className="rounded-lg bg-[#087F8C] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#066973]"
               >
                 注册账号

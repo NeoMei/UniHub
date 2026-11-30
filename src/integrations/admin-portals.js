@@ -1,3 +1,5 @@
+import { operatorPaths } from './operator-paths.js';
+
 const portals = new Map([
   ['llmrouter', '万流 LLMRouter'],
   ['auth', 'Logto 管理控制台'],
@@ -5,7 +7,9 @@ const portals = new Map([
 ]);
 
 export function portalDestination(name) {
-  return portals.has(name) ? '/' + name : '/';
+  if (typeof name !== 'string') return '/';
+  const path = '/' + name;
+  return portals.has(name) || operatorPaths.has(path) ? path : '/';
 }
 
 function loginRequired(request, reply, name) {

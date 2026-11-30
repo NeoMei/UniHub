@@ -1,5 +1,11 @@
 # UniHub 管理后台入口
 
+平台管理员登录 UniHub 后，在 `/admin/integrations/subsystems` 进入统一用户目录、模型路由与售价、Lago 组织账单。用户目录显示已登录过 UniHub 的身份和应用运营授权。组织账单通过服务端 REST 接口读取组织与发票，可进入对账页处理 UniHub 出账队列。
+
+默认账单组织沿用部署的 `LAGO_API_URL` 与 `LAGO_API_KEY`。同一 Lago 实例的其他组织可将组织 UUID 和具备组织及发票读取权限的 API Key 配置到服务端 `LAGO_OPERATIONS_ORG_KEYS_JSON`（JSON 对象）。变更后重启 UniHub。每个凭据通过 `GET /organizations` 核对归属，再读取该组织的发票。新增的读取凭据仅供管理页查询，异步出账继续使用部署的默认组织。平台权限沿用 OIDC 签发方和主体配置。
+
+以下是「原生后台（独立账号）」里的高级运维入口。
+
 | UniHub 路径 | 浏览器打开的后台 |
 | --- | --- |
 | `/llmrouter` | 万流的原生控制台。页面使用独立来源 `https://llmrouter.quukk.com/dashboard`，在框架内登录及切换渠道。刷新外层地址会回到控制台首页。 |

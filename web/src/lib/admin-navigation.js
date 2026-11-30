@@ -4,6 +4,8 @@ const platformPages = {
   '/admin/reconciliation': 'reconciliation',
   '/admin/operations': 'reconciliation',
   '/admin/integrations/subsystems': 'subsystems',
+  '/admin/integrations/subsystems/users': 'users',
+  '/admin/integrations/subsystems/billing': 'billing',
   '/admin/integrations/payments': 'payments',
 };
 

@@ -29,7 +29,7 @@ const readContracts = {
   '/api/admin/settings?view=operations': data => Array.isArray(data.settings),
 };
 
-function useRead(url, validate = readContracts[url]) {
+export function useRead(url, validate = readContracts[url]) {
   const [result, setResult] = useState({ url, loading: true });
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -77,7 +77,7 @@ function useAction(session) {
   return { ...state, run };
 }
 
-function PlatformPage({ session, onNavigate, view: View }) {
+export function PlatformPage({ session, onNavigate, view: View }) {
   if (!session?.isPlatformOperator) return <p className="admin-empty">此页面需要平台管理员权限。</p>;
   return <View key={JSON.stringify([session.user?.id, session.region, session.currency])} session={session} onNavigate={onNavigate} />;
 }
@@ -95,7 +95,7 @@ export function AdminPaymentsPage({ session, onNavigate }) {
   return <PlatformPage session={session} onNavigate={onNavigate} view={Payments} />;
 }
 
-function Link({ href, onNavigate, children, className = 'admin-action' }) {
+export function Link({ href, onNavigate, children, className = 'admin-action' }) {
   return <a href={href} className={className} onClick={e => {
     if (onNavigate && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
       e.preventDefault();
@@ -104,13 +104,13 @@ function Link({ href, onNavigate, children, className = 'admin-action' }) {
   }}>{children}</a>;
 }
 
-function Header({ title, description, children }) {
+export function Header({ title, description, children }) {
   return <header className="ops-header"><div><h1 className="admin-title">{title}</h1><p>{description}</p></div>
     {children && <div className="ops-actions">{children}</div>}
   </header>;
 }
 
-function Panel({ title, note, action, children, id }) {
+export function Panel({ title, note, action, children, id }) {
   return <section className="ops-panel" id={id}><header className="ops-panel-head">
     <div><h2>{title}</h2>{note && <p>{note}</p>}</div>{action}
   </header>{children}</section>;
@@ -145,7 +145,7 @@ function numberMetric(resource, key, suffix) {
   return resource.data?.[key] == null ? waiting(resource) : resource.data[key] + suffix;
 }
 
-function ReadState({ resource, title, empty = false, children }) {
+export function ReadState({ resource, title, empty = false, children }) {
   if (resource.loading) return <p role="status" className="ops-state">正在读取{title}…</p>;
   if (!resource.data || resource.error) return <div className="ops-state" role="alert">{title}数据不可用
     <button type="button" className="ops-link" onClick={resource.reload}>重新读取</button></div>;
@@ -380,13 +380,13 @@ function PortalLink({ href, children }) {
   return <a className="admin-action" href={href} target="_blank" rel="noopener noreferrer">{children} ↗</a>;
 }
 
-function Subsystems({ session }) {
+function Subsystems({ session, onNavigate }) {
   const status = useRead(integrationsUrl);
   const probe = useAction(session);
   const health = useRead(healthUrl);
   const data = status.data;
   return <div className="admin-page ops-page">
-    <Header title="子系统对接" description="查看部署基线、对接端点与凭据挂载，进入各子系统原生后台。">
+    <Header title="子系统对接" description="使用 UniHub 平台管理员账号管理用户、模型路由和组织账单。">
       <a className="admin-action" href="#open-source-notice">开源合规声明与 NOTICE</a>
     </Header>
     <Panel title="部署区运行基线" note="启动配置只读">
@@ -407,28 +407,28 @@ function Subsystems({ session }) {
         result.checkedAt && formatDateTime(result.checkedAt)].filter(Boolean).join(' · ')])} />}</ReadState>
     </Panel>
     <div className="ops-grid">
-      <Panel title="Logto OSS" note="身份认证与 OIDC 发现">
+      <Panel title="Logto OSS" note="身份认证与 OIDC 发现" action={<Link href="/admin/integrations/subsystems/users" onNavigate={onNavigate}>统一用户目录</Link>}>
         <Fields entries={[
           ['LOGTO_ISSUER', data?.logto.issuer], ['LOGTO_CLIENT_ID', data?.logto.clientId],
           ['客户端密钥', mount(data?.logto.secretMounted)], ['登录回调', data?.origin && new URL('/auth/callback', data.origin).href],
         ]} />
         <div className="ops-actions ops-pad"><button type="button" className="admin-action" disabled={!data?.logto.issuer || probe.busy}
           onClick={() => probe.run('/api/admin/integrations/logto/discovery', r => `OIDC 发现成功，签发方匹配 · ${formatDateTime(r.checkedAt)}`)}>
-          {probe.busy ? '正在探测…' : '测试 OIDC 发现'}</button><PortalLink href="/auth">打开 Logto 原后台</PortalLink></div>
+          {probe.busy ? '正在探测…' : '测试 OIDC 发现'}</button></div>
         <Feedback state={probe} />
       </Panel>
-      <Panel title="LLMRouter" note="模型网关与计量版本">
+      <Panel title="LLMRouter" note="模型网关与计量版本" action={<Link href="/admin/pricing" onNavigate={onNavigate}>管理模型路由与售价</Link>}>
         <Fields entries={[
           ['内网管理端点', data?.router.adminEndpoint], ['兼容 gateway_version', data?.router.versions?.join('、') || null],
           ['管理凭据 / 计费凭据', `${mount(data?.router.tokenMounted)} / ${mount(data?.router.billingTokenMounted)}`],
           ['换算来源币种', data?.router.fxCurrencies?.join('、') || (data?.router.fxCurrencies ? '仅本币' : null)],
           ['默认预扣 / 证据时限', '300 秒 / 3,600 秒（可按请求指定）'], ['计量目录', '可在模型路由与售价页拉取已配置的目录'],
-        ]} /><div className="ops-actions ops-pad"><PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink></div>
+        ]} />
       </Panel>
     </div>
-    <Panel title="Lago OSS" note="企业账单异步出账" action={<PortalLink href="/paylab/">打开 Lago 原后台</PortalLink>}>
+    <Panel title="Lago OSS" note="企业账单异步出账" action={<Link href="/admin/integrations/subsystems/billing" onNavigate={onNavigate} className="admin-action primary">管理组织账单</Link>}>
       <Fields entries={[
-        ['后台 API（同域）', <code>POST /paylab/api/graphql</code>],
+        ['管理范围', '全部已接入的 Lago 组织'],
         ['出账 API Key', mount(data?.lago.keyMounted)],
       ]} />
       <details className="ops-inset"><summary>服务端出账连接</summary>
@@ -436,6 +436,10 @@ function Subsystems({ session }) {
         <code>{data?.lago.apiEndpoint ?? unavailable}</code>
       </details>
     </Panel>
+    <details className="ops-inset"><summary>原生后台（独立账号）</summary>
+      <div className="ops-actions ops-pad"><PortalLink href="/auth">打开 Logto 原后台</PortalLink>
+        <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink><PortalLink href="/paylab/">打开 Lago 原后台</PortalLink></div>
+    </details>
     <AdminRuntimeControls session={session} onSaved={status.reload} />
     <details className="ops-inset"><summary>其他非密钥运行参数</summary><Settings session={session} /></details>
     <Panel id="open-source-notice" title="开源合规声明与 NOTICE">

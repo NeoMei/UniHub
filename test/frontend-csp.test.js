@@ -30,12 +30,31 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   let issuer;
   let subject = 'operator';
   const experience = mockExperience((url) => { attempt = url; }, 'valid-code');
+  const firstOrg = '00000000-0000-4000-8000-000000000001';
+  const secondOrg = '00000000-0000-4000-8000-000000000002';
+  const wrongOrg = '00000000-0000-4000-8000-000000000003';
+  const invoiceRequests = [];
   const provider = createServer(async (request, response) => {
     if (await experience(request, response)) return;
     const send = (status, value) => {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
     };
+    if (request.url.startsWith('/oidc/private-lago/api/v1/')) {
+      const key = request.headers.authorization;
+      if (!['Bearer first-key', 'Bearer second-key'].includes(key)) return send(401, {});
+      const second = key === 'Bearer second-key';
+      const org = { lago_id: second ? secondOrg : firstOrg, name: second ? '乙组织' : '甲组织' };
+      if (request.url.endsWith('/organizations')) return send(200, { organization: org });
+      if (request.url.endsWith('/invoices?per_page=25&page=1')) {
+        invoiceRequests.push(org.lago_id);
+        return send(200, { invoices: [{ lago_id: org.lago_id, number: second ? 'INV-B' : 'INV-A',
+          status: 'finalized', payment_status: 'succeeded', issuing_date: '2026-12-01',
+          total_amount_cents: 2500, currency: 'CNY', file_url: 'private-file-url' }],
+          meta: { current_page: 1, next_page: null, total_count: 1 } });
+      }
+      return send(404, {});
+    }
     if (request.url === '/oidc/.well-known/openid-configuration') {
       return send(200, {
         issuer, authorization_endpoint: `${issuer}/auth`, token_endpoint: `${issuer}/token`,
@@ -74,7 +93,8 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     origin: new URL('http://127.0.0.1:14000'), issuer: new URL(issuer), clientId,
     clientSecret: 'fixture-client-secret', sessionKey: randomBytes(32),
     pool, region: 'cn', currency: 'CNY', operatorSubjects: new Set(['operator']),
-    lagoConfig: { baseUrl: issuer + '/private-lago' },
+    lagoConfig: { baseUrl: issuer + '/private-lago', apiKey: 'first-key',
+      organizationKeys: { [secondOrg]: 'second-key', [wrongOrg]: 'second-key' } },
   });
   t.after(() => app.close());
 
@@ -118,8 +138,13 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     return { cookies, returnTo: cbRes.headers.location, ...sessionRes.json() };
   }
 
-  const op = await signIn('operator', 'paylab');
-  assert.equal(op.returnTo, '/paylab');
+  const billPath = '/admin/integrations/subsystems/billing';
+  const anonymousBilling = await app.inject(billPath);
+  const billingReturn = '?portal=' + encodeURIComponent(billPath.slice(1));
+  const anonymousPage = anonymousBilling.body.split('<template id="portal-data">')[0];
+  for (const path of ['/login', '/register']) assert.equal(anonymousPage.split('href="' + path + billingReturn + '"').length - 1, 2);
+  const op = await signIn('operator', billPath.slice(1));
+  assert.equal(op.returnTo, billPath);
   assert.equal((await app.inject('/internal/portals/operator')).statusCode, 401);
   assert.equal((await app.inject({ url: '/internal/portals/operator', cookies: op.cookies })).statusCode, 204);
   const frame = await app.inject({ url: '/llmrouter', cookies: op.cookies });
@@ -187,6 +212,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     ['/admin', '运营总览'], ['/admin/apps', '接入应用管理'],
     [`/admin/apps/${appId}/products`, '商品卡配置'], [`/admin/apps/${appId}/routes`, '模型路由与售价'],
     ['/admin/reconciliation', '账务核对与巡检'], ['/admin/integrations/subsystems', '子系统对接'],
+    [billPath, 'Lago 组织账单'], ['/admin/integrations/subsystems/users', '统一用户目录'],
     ['/admin/integrations/payments', '支付渠道配置'],
   ]);
   for (const [url, title] of operatorPages) {
@@ -201,11 +227,33 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     cookies: op.cookies, headers: { 'x-csrf-token': op.csrf },
   });
   assert.ok(grant.statusCode < 300, grant.body);
+  const userApi = '/api/admin/operations/users';
+  const orgApi = '/api/admin/operations/lago/organizations';
+  const invoices = orgApi + '/' + secondOrg + '/invoices';
+  for (const url of [userApi, orgApi, invoices]) {
+    assert.equal((await app.inject(url)).statusCode, 401);
+    assert.equal((await app.inject({ url, cookies: member.cookies })).statusCode, 403);
+  }
+  const get = url => app.inject({ url, cookies: op.cookies });
+  const directory = (await get(userApi)).json().users;
+  assert.equal(directory.find(u => u.id === op.user.id).platformOperator, true);
+  assert.equal(directory.find(u => u.id === member.user.id).operatorApps, 1);
+  const connected = await get(orgApi);
+  assert.equal(connected.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(connected.json(), { organizations: [{ id: firstOrg, name: '甲组织' }, { id: secondOrg, name: '乙组织' }], unavailableCount: 1 });
+  assert.equal((await get(orgApi + '/' + wrongOrg + '/invoices')).statusCode, 502);
+  assert.equal((await get(orgApi + '/00000000-0000-4000-8000-000000000099/invoices')).statusCode, 404);
+  assert.equal((await get(invoices + '?page=-1')).statusCode, 400);
+  assert.deepEqual(invoiceRequests, []);
+  const live = await get(invoices);
+  assert.equal(live.json().invoices[0].number, 'INV-B');
+  assert.doesNotMatch(live.body, /private-file-url|second-key/);
+  assert.deepEqual(invoiceRequests, [secondOrg]);
   const scopedPage = await markup('/admin', member.cookies);
   assert.match(scopedPage, /<h1[^>]*>商品卡配置<\/h1>/);
   assert.equal((scopedPage.match(/class="operator-nav-item"/g) ?? []).length, 2);
   assert.doesNotMatch(scopedPage, /接入应用管理|切换付款账户|运营总览/);
-  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products']) {
+  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', billPath, '/admin/integrations/subsystems/users']) {
     assert.match(await markup(url, member.cookies), /无运营管理权限/);
   }
   assert.match(await markup('/admin/not-a-page', op.cookies), /未找到后台页面/);

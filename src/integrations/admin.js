@@ -5,6 +5,7 @@ import { readChannelPolicy } from '../payments/channel-policy.js';
 import { providerCheckoutConfigured } from '../payments/providers.js';
 import { saveProxyDisplayDomain, readLagoEnabled } from './runtime-controls.js';
 import { registerReconciliationReviewRoutes } from './reconciliation-review.js';
+import { registerOperatorDirectory } from './operator-directory.js';
 import { probeLogto, probeSubsystems } from './operations-health.js';
 import { syncOrderToLago } from './lago.js';
 
@@ -49,6 +50,7 @@ function paymentStatus(provider, config) {
 export function registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, config) {
   const { region, currency, lagoConfig = {} } = config;
 
+  registerOperatorDirectory(app, pool, auth, isPlatformOperator, config);
   registerReconciliationReviewRoutes(app, pool, auth, write, isPlatformOperator, config);
 
   app.get('/api/admin/integrations/health', auth, async (request, reply) => {

@@ -17,6 +17,8 @@ import { adminRoute, appAdminPath } from './lib/admin-navigation.js';
 import { AdminProductsPage } from './pages/AdminProducts.jsx';
 import { AdminApplicationsPage } from './pages/AdminApplications.jsx';
 import { AdminPricingPage } from './pages/AdminPricing.jsx';
+import { OperatorUsersPage, OperatorBillingPage } from './pages/OperatorDirectory.jsx';
+import { operatorLoginQuery } from '../../src/integrations/operator-paths.js';
 import { AdminOverviewPage, AdminReconciliationPage, AdminSubsystemsPage, AdminPaymentsPage } from './pages/AdminOperations.jsx';
 import { InviteClaimPage } from './pages/FocusPages.jsx';
 
@@ -122,17 +124,18 @@ export default function App({ initialPage, location = window.location }) {
 
   const isConsoleOrAdmin = route.startsWith('/console') || route.startsWith('/admin');
   if (isConsoleOrAdmin && !session?.user) {
+    const loginQuery = operatorLoginQuery(route);
     return (
       <div className="min-h-screen bg-[#F3F8FA]">
-        <PublicHeader route={route} session={session} regionInfo={regionInfo} onNavigate={navigate} />
+        <PublicHeader route={route} session={session} regionInfo={regionInfo} onNavigate={navigate} loginQuery={loginQuery} />
         <div className="mx-auto max-w-md px-4 py-16 text-center space-y-4">
           <h1 className="text-xl font-bold text-[#142B35]">需要登录 UniHub</h1>
           <p className="text-sm text-[#142B35]/70">请先完成统一身份认证后再访问控制台或运营管理后台。</p>
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <a href="/login" className="inline-block rounded-xl bg-[#087F8C] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#066973]">
+            <a href={`/login${loginQuery}`} className="inline-block rounded-xl bg-[#087F8C] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#066973]">
               前往登录 UniHub
             </a>
-            <a href="/register" className="inline-block rounded-xl border border-[#087F8C] bg-white px-6 py-2.5 text-sm font-semibold text-[#087F8C] hover:bg-[#F3F8FA]">
+            <a href={`/register${loginQuery}`} className="inline-block rounded-xl border border-[#087F8C] bg-white px-6 py-2.5 text-sm font-semibold text-[#087F8C] hover:bg-[#F3F8FA]">
               注册新账号
             </a>
           </div>
@@ -175,11 +178,11 @@ export default function App({ initialPage, location = window.location }) {
     const pages = {
       overview: AdminOverviewPage, apps: AdminApplicationsPage, products: AdminProductsPage,
       routes: AdminPricingPage, reconciliation: AdminReconciliationPage,
-      subsystems: AdminSubsystemsPage, payments: AdminPaymentsPage,
+      subsystems: AdminSubsystemsPage, users: OperatorUsersPage, billing: OperatorBillingPage, payments: AdminPaymentsPage,
     };
     const Page = pages[page];
     return (
-      <AdminShell page={page} session={session} appId={appId || defaultId} kind={kind} onNavigate={navigate}>
+      <AdminShell page={['users', 'billing'].includes(page) ? 'subsystems' : page} session={session} appId={appId || defaultId} kind={kind} onNavigate={navigate}>
         {Page ? <Page {...props} /> : (
           <section className="admin-empty">
             <h1 className="admin-title">{page === 'forbidden' ? '无运营管理权限' : '未找到后台页面'}</h1>

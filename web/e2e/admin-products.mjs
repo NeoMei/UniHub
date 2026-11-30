@@ -82,15 +82,22 @@ export async function verifyProductWorkflow({ app, pool, operator }) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.goto(origin + '/admin/integrations/subsystems');
     const lago = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Lago OSS', exact: true }) });
-    const portal = lago.getByRole('link', { name: /打开 Lago 原后台/ });
-    assert.equal(await portal.evaluate(link => link.href), origin + '/paylab/');
-    await lago.getByText('POST /paylab/api/graphql', { exact: true }).waitFor();
+    const portal = lago.getByRole('link', { name: '管理组织账单' });
+    assert.equal(await portal.evaluate(link => link.href), origin + '/admin/integrations/subsystems/billing');
     const privateEndpoint = lago.locator('details code');
     await privateEndpoint.filter({ hasText: '/private-lago' }).waitFor({ state: 'attached' });
     assert.equal(await privateEndpoint.isVisible(), false);
-    await lago.getByText('服务端出账连接', { exact: true }).click();
-    assert.ok(await privateEndpoint.isVisible());
-    assert.equal(await lago.getByRole('link').count(), 1);
+    await portal.click();
+    await page.getByText('INV-A', { exact: true }).waitFor();
+    await page.getByRole('combobox', { name: 'Lago 组织' }).selectOption({ label: '乙组织' });
+    await page.getByText('INV-B', { exact: true }).waitFor();
+    assert.equal(await page.getByText('INV-A', { exact: true }).count(), 0);
+    await page.getByRole('link', { name: '返回子系统对接' }).click();
+    await page.getByRole('link', { name: '统一用户目录' }).click();
+    await page.getByRole('cell', { name: 'operator@example.test' }).waitFor();
+    await page.getByRole('link', { name: '返回子系统对接' }).click();
+    await page.getByRole('link', { name: '管理模型路由与售价' }).click();
+    await page.getByRole('heading', { name: '模型路由与售价' }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     for (const path of ['/', '/console', '/console/store', '/console/wallet', '/console/keys']) {
       await page.goto(origin + path);

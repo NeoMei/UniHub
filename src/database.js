@@ -1,9 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { validateRegion } from './config.js';
 
-export function isUuid(value) {
-  return typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
-}
+export { isUuid } from './uuid.js';
 
 export async function transaction(pool, run) {
   const connection = await pool.connect();
