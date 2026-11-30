@@ -1,0 +1,107 @@
+diff --git a/plugins/alibaba_responses_test.go b/plugins/alibaba_responses_test.go
+index e1931c014..ebc870ce5 100644
+--- a/plugins/alibaba_responses_test.go
++++ b/plugins/alibaba_responses_test.go
+@@ -43,7 +43,7 @@ func TestAlibabaResponsesProtocol(t *testing.T) {
+ 	})
+ 
+ 	t.Run("selects image and video usage profiles for every declared model", func(t *testing.T) {
+-		require.Len(t, plugin.Meta.UsageProfiles, 9)
++		require.Len(t, plugin.Meta.UsageProfiles, 10)
+ 		covered := make(map[string]bool)
+ 		for _, profile := range plugin.Meta.UsageProfiles {
+ 			for _, name := range profile.Models {
+@@ -66,6 +66,8 @@ func TestAlibabaResponsesProtocol(t *testing.T) {
+ 				assert.Equal(t, "boolean", schema["prompt_extend"].Type, name)
+ 			case isImage:
+ 				assert.Equal(t, map[string]jsplugin.UsageFieldSchema{"image_count": plugin.Meta.UsageSchema["image_count"]}, schema, name)
++			case name == "wan3.0-video-prime":
++				assert.ElementsMatch(t, []string{"seconds", "resolution", "served_model"}, keysOf(schema), name)
+ 			case name == "wan2.6-i2v-flash":
+ 				assert.ElementsMatch(t, []string{"seconds", "resolution", "audio"}, keysOf(schema), name)
+ 				assert.Equal(t, plugin.Meta.UsageSchema["seconds"], schema["seconds"], name)
+@@ -400,6 +402,9 @@ func TestAlibabaWanModelCapabilities(t *testing.T) {
+ 			schema, _ := plugin.Meta.UsageForModel(tc.model)
+ 			assert.Equal(t, tc.allowed, schema["resolution"].Enum)
+ 			wantFacts := map[string]any{"seconds": tc.seconds, "resolution": tc.resolution}
++			if tc.model == "wan3.0-video-prime" {
++				wantFacts["served_model"] = tc.model
++			}
+ 			if tc.model == "wan2.6-i2v-flash" {
+ 				wantFacts["audio"] = true // priced separately for silent output; defaults to audio
+ 			}
+diff --git a/plugins/alibaba_wan3_test.go b/plugins/alibaba_wan3_test.go
+index c0051d826..789c772bf 100644
+--- a/plugins/alibaba_wan3_test.go
++++ b/plugins/alibaba_wan3_test.go
+@@ -132,6 +132,22 @@ func TestAlibabaWan3(t *testing.T) {
+ 		assert.NotContains(t, input, "img_url")
+ 	})
+ 
++	t.Run("Prime reserves the requested model and settles on the served model", func(t *testing.T) {
++		const prime = "wan3.0-video-prime"
++		schema, _ := plugin.Meta.UsageForModel(prime)
++		require.ElementsMatch(t, []string{prime, "wan3.0-video"}, schema["served_model"].Enum)
++		ctx := submitCtx(prime, prime, map[string]any{"model": prime, "prompt": "a cat", "seconds": 2})
++		estimate, err := plugin.Engine.Call(t.Context(), "extractUsage", ctx)
++		require.NoError(t, err)
++		assert.Equal(t, prime, roundTrip(t, estimate)["served_model"])
++		for _, served := range []string{prime, "wan3.0-video"} {
++			usage := map[string]any{"served_model": served, "input_video_duration": 1, "output_video_duration": 2}
++			actual, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete", ctx, map[string]any{}, map[string]any{"usage": usage})
++			require.NoError(t, err)
++			assert.Equal(t, map[string]any{"seconds": float64(3), "served_model": served}, roundTrip(t, actual))
++		}
++	})
++
+ 	t.Run("completion facts read the wan3.0 usage block", func(t *testing.T) {
+ 		value, callErr := plugin.Engine.Call(t.Context(), "extractUsageOnComplete", map[string]any{}, map[string]any{}, map[string]any{
+ 			"output": map[string]any{"task_status": "SUCCEEDED", "video_url": "https://upstream.example/v.mp4"},
+diff --git a/plugins/tasks/alibaba/plugin.js b/plugins/tasks/alibaba/plugin.js
+index 4dcb1dc33..34a034da1 100644
+--- a/plugins/tasks/alibaba/plugin.js
++++ b/plugins/tasks/alibaba/plugin.js
+@@ -202,10 +202,17 @@ function wanVideoUsageProfiles() {
+     const key = modelKey(model);
+     const resolutions = WAN_MODELS[key].resolutions;
+     const audio = WAN_AUDIO_VIDEO_MODELS.includes(key);
+-    const shape = resolutions.join("/") + (audio ? "+audio" : "");
++    const prime = key === "wan3.0-video-prime";
++    const shape = resolutions.join("/") + (audio ? "+audio" : "") + (prime ? "+served_model" : "");
+     let profile = profiles.find((entry) => entry.shape === shape);
+     if (!profile) {
+       profile = { shape: shape, models: [], schema: wanVideoUsageSchema(resolutions, audio) };
++      if (prime) {
++        profile.schema.served_model = {
++          enum: ["wan3.0-video-prime", "wan3.0-video"],
++          description: { en: "Model that served the video", zh: "实际生成视频的模型" },
++        };
++      }
+       profiles.push(profile);
+     }
+     profile.models.push(model);
+@@ -222,7 +229,7 @@ export const meta = {
+     en: "Alibaba Cloud Bailian image and video generation (Wan, Qwen-Image, Z-Image)",
+     zh: "阿里云百炼图片与视频生成（万相、千问图像、Z-Image）",
+   },
+-  version: "1.5.0",
++  version: "1.5.1-wanliu.1",
+   author: { name: "QuantumNous" },
+   channelTypes: [17],
+   // Literal metadata also supports the dashboard's static script preview.
+@@ -1208,6 +1215,7 @@ export function extractUsage(ctx) {
+   }
+   const resolution = body.parameters.size ? videoSize(body.parameters.size).resolution : body.parameters.resolution;
+   const facts = { seconds: seconds, resolution: resolution };
++  if (modelKey(body.model) === "wan3.0-video-prime") facts.served_model = "wan3.0-video-prime";
+   if (WAN_AUDIO_VIDEO_MODELS.includes(modelKey(body.model))) facts.audio = body.parameters.audio !== false;
+   return facts;
+ }
+@@ -1229,6 +1237,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
+   const facts = {};
+   const model = modelKey(task && (task.upstreamModel || task.model));
+   if (model === "wan3.0-video" || model === "wan3.0-video-prime" || (!model && usage.input_video_duration != null)) {
++    if (model === "wan3.0-video-prime" && usage.served_model != null) facts.served_model = usage.served_model;
+     const inputSeconds = usage.input_video_duration;
+     const outputSeconds = usage.output_video_duration ?? usage.duration;
+     // Partial Wan3 statistics cannot establish the total billable duration.
