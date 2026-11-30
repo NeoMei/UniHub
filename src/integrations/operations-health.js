@@ -32,7 +32,7 @@ export function probeLogto(issuer) {
 export async function probeSubsystems(config) {
   const [logto, router, lago] = await Promise.all([
     probeLogto(config.issuer),
-    probe(config.routerAdminConfig?.baseUrl, '/api/status', data => {
+    probe(config.routerAdminConfig?.statusBaseUrl, '/api/status', data => {
       const version = data?.data?.version;
       return data?.success === true && typeof version === 'string' && version.trim() && version.length <= 128 ? { version } : null;
     }),

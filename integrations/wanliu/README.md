@@ -34,6 +34,7 @@ rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启�
 | `UNIHUB_OCR_UPSTREAM_PATH` | OCR provider 协议路径，默认 `/v1/ocr/parse` |
 | `UNIHUB_OCR_MAX_PAGES` | 单次 OCR 页数上界，默认 100；请求必须显式提供不超过此值的 `pages` |
 | UniHub 的 `LLMROUTER_ADMIN_URL`、`LLMROUTER_ADMIN_TOKEN` | 指向万流私有入口，用计费服务凭据同步 Key 变更 |
+| UniHub 的 `LLMROUTER_STATUS_BASE_URL` | 运维后台从此根地址读取原生网关的 `/api/status`。分机部署时设为实际网关（如 `https://llmrouter.quukk.com`）。同址部署可省略，默认使用 `LLMROUTER_ADMIN_URL`。 |
 
 在目标应用的国内定价版本中追加 Pro 路由，并保留现有路由。定义见 `src/commerce/deepseek-pricing.js`。目录显示高峰和空闲分项价。网关以高峰价预扣输入上界与输出限额，再用供应商实际回报的缓存命中、未命中和输出 tokens 按适用时段结算。默认日历覆盖 2026–2027 年。传输结果或用量无法确认时，保留 hold 供 UniHub 对账。可按返回的 hold ID 和原生请求号检查两侧日志。客户端重试同一逻辑请求须复用 `X-Request-Id`。
 
