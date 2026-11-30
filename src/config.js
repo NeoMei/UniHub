@@ -1,3 +1,5 @@
+import { isUuid } from './uuid.js';
+
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
 const regionalCurrencies = new Map([['cn', 'CNY'], ['us', 'USD']]);
 
@@ -31,6 +33,18 @@ function positiveMs(value, fallback) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 500) throw new Error('Worker interval must be >= 500ms');
   return n;
+}
+
+function readLagoOrganizationKeys(value) {
+  if (!value) return {};
+  const invalid = () => new Error('LAGO_OPERATIONS_ORG_KEYS_JSON must map organization UUIDs to API keys');
+  let keys;
+  try { keys = JSON.parse(value); } catch { throw invalid(); }
+  if (!keys || typeof keys !== 'object' || Array.isArray(keys)) throw invalid();
+  for (const [id, key] of Object.entries(keys)) {
+    if (!isUuid(id) || id !== id.toLowerCase() || typeof key !== 'string' || !key || /[^!-~]/.test(key)) throw invalid();
+  }
+  return keys;
 }
 
 function readPaymentConfig(env) {
@@ -141,6 +155,7 @@ export function readConfig(env) {
       enabled: env.LAGO_ENABLED === 'true',
       baseUrl: env.LAGO_API_URL ?? '',
       apiKey: env.LAGO_API_KEY ?? '',
+      organizationKeys: readLagoOrganizationKeys(env.LAGO_OPERATIONS_ORG_KEYS_JSON),
     },
     routerAdminConfig: {
       statusBaseUrl: env.LLMROUTER_STATUS_BASE_URL || env.LLMROUTER_ADMIN_URL,
