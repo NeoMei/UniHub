@@ -80,6 +80,17 @@ export async function verifyProductWorkflow({ app, pool, operator }) {
     await page.getByRole('button', { name: /编辑 企业/ }).first().waitFor();
     assert.ok(await page.getByRole('radio', { name: '企业版' }).isChecked());
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.goto(origin + '/admin/integrations/subsystems');
+    const lago = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Lago OSS', exact: true }) });
+    const portal = lago.getByRole('link', { name: /打开 Lago 原后台/ });
+    assert.equal(await portal.evaluate(link => link.href), origin + '/paylab/');
+    await lago.getByText('POST /paylab/api/graphql', { exact: true }).waitFor();
+    const privateEndpoint = lago.locator('details code');
+    await privateEndpoint.filter({ hasText: '/private-lago' }).waitFor({ state: 'attached' });
+    assert.equal(await privateEndpoint.isVisible(), false);
+    await lago.getByText('服务端出账连接', { exact: true }).click();
+    assert.ok(await privateEndpoint.isVisible());
+    assert.equal(await lago.getByRole('link').count(), 1);
     await page.setViewportSize({ width: 390, height: 844 });
     for (const path of ['/', '/console', '/console/store', '/console/wallet', '/console/keys']) {
       await page.goto(origin + path);

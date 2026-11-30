@@ -426,11 +426,15 @@ function Subsystems({ session }) {
         ]} /><div className="ops-actions ops-pad"><PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink></div>
       </Panel>
     </div>
-    <Panel title="Lago OSS" note="企业账单异步出账" action={<PortalLink href="/paylab">打开 Lago 原后台</PortalLink>}>
+    <Panel title="Lago OSS" note="企业账单异步出账" action={<PortalLink href="/paylab/">打开 Lago 原后台</PortalLink>}>
       <Fields entries={[
-        ['内网 API 端点', data?.lago.apiEndpoint],
-        ['API Key', mount(data?.lago.keyMounted)],
+        ['后台 API（同域）', <code>POST /paylab/api/graphql</code>],
+        ['出账 API Key', mount(data?.lago.keyMounted)],
       ]} />
+      <details className="ops-inset"><summary>服务端出账连接</summary>
+        <p>UniHub 服务器通过此地址向 Lago 推送账单。</p>
+        <code>{data?.lago.apiEndpoint ?? unavailable}</code>
+      </details>
     </Panel>
     <AdminRuntimeControls session={session} onSaved={status.reload} />
     <details className="ops-inset"><summary>其他非密钥运行参数</summary><Settings session={session} /></details>

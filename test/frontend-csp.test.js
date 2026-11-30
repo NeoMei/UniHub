@@ -74,6 +74,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     origin: new URL('http://127.0.0.1:14000'), issuer: new URL(issuer), clientId,
     clientSecret: 'fixture-client-secret', sessionKey: randomBytes(32),
     pool, region: 'cn', currency: 'CNY', operatorSubjects: new Set(['operator']),
+    lagoConfig: { baseUrl: issuer + '/private-lago' },
   });
   t.after(() => app.close());
 
