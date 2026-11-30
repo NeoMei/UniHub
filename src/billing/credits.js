@@ -286,6 +286,34 @@ export async function creditBalance(pool, { accountId, appId }) {
   };
 }
 
+export async function listProductBalances(pool, accountId) {
+  // Group each ledger before joining it to subscriptions so older plans cannot multiply the balance.
+  const { rows } = await pool.query(`
+    WITH balances AS (
+      SELECT app_id, sum(available_units) AS available, sum(held_units) AS held, sum(settled_units) AS settled
+      FROM credit_batches WHERE account_id = $1 GROUP BY app_id
+    ), latest_subscription AS (
+      SELECT DISTINCT ON (app_id) app_id, status, tier_id, seat_count, period_end, source_order_id
+      FROM app_subscriptions WHERE account_id = $1
+      ORDER BY app_id, (status = 'active') DESC, period_end DESC, updated_at DESC, id
+    )
+    SELECT a.id, a.name, a.enabled,
+      CASE WHEN s.app_id IS NOT NULL THEN json_build_object(
+        'status', s.status, 'planName', COALESCE(NULLIF(o.snapshot_json #>> '{card,display,name}', ''), s.tier_id),
+        'seatCount', s.seat_count, 'periodEnd', s.period_end
+      ) END AS subscription,
+      COALESCE(b.available, 0)::text AS "availableUnits",
+      COALESCE(b.held, 0)::text AS "heldUnits",
+      COALESCE(b.settled, 0)::text AS "settledUnits"
+    FROM apps a
+    LEFT JOIN balances b ON b.app_id = a.id
+    LEFT JOIN latest_subscription s ON s.app_id = a.id
+    LEFT JOIN commerce_orders o ON o.id = s.source_order_id
+    WHERE s.status = 'active' OR b.available > 0 OR b.held > 0
+    ORDER BY (s.status = 'active') DESC NULLS LAST, a.name, a.id`, [accountId]);
+  return rows;
+}
+
 export async function expireCreditBatches(pool, { now = new Date() } = {}) {
   return transaction(pool, async (connection) => {
     const { rows: expiredRows } = await connection.query(`

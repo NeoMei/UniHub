@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { AlertTriangle, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, Sparkles, Trash2, Wallet } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { apiRequest, formatCredits, formatDateTime, formatMoney, ROLE_LABELS } from '../lib/api.js';
 import { NavLink } from '../components/Layout.jsx';
 import { HandoffActions } from './FocusPages.jsx';
@@ -32,106 +32,6 @@ function walletRecoveryPath(paymentOrderId, handoff) {
   const params = new URLSearchParams(handoff ? window.location.search : '');
   params.set('paymentOrderId', paymentOrderId);
   return `/console/wallet?${params.toString()}`;
-}
-
-export function ConsoleOverview({ session, publicApps, onNavigate }) {
-  const [wallet, setWallet] = useState(null);
-  const [subs, setSubs] = useState([]);
-  const [selectedAppId, setSelectedAppId] = useState(publicApps[0]?.id ?? '');
-  const [credits, setCredits] = useState(null);
-
-  useEffect(() => {
-    if (!selectedAppId && publicApps[0]?.id) setSelectedAppId(publicApps[0].id);
-  }, [publicApps, selectedAppId]);
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      apiRequest('/api/wallet'),
-      apiRequest('/api/billing/subscriptions'),
-    ]).then(([w, s]) => {
-      if (!active) return;
-      setWallet(w.data.wallet);
-      setSubs(s.data.subscriptions ?? []);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [session.activeAccountId]);
-
-  useEffect(() => {
-    if (!selectedAppId) return;
-    let active = true;
-    apiRequest(`/api/billing/credits?appId=${encodeURIComponent(selectedAppId)}`)
-      .then((res) => { if (active) setCredits(res.data.balance); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [selectedAppId, session.activeAccountId]);
-
-  const activeSubs = subs.filter((s) => s.status === 'active');
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-[#142B35]">控制台概览</h1>
-        <p className="text-sm text-[#142B35]/70">
-          当前付款账户：<span className="font-semibold">{session.activeAccount?.name}</span>
-          {session.activeAccount?.kind === 'enterprise' ? '（企业共享资金与共享积分池）' : '（个人独立账户）'}
-        </p>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-[#142B35]/65">
-            <span>可用现金余额</span>
-            <Wallet className="h-4 w-4 text-[#087F8C]" />
-          </div>
-          <div className="text-2xl font-bold tabular-nums text-[#142B35]">
-            {wallet ? formatMoney(wallet.availableMinor, session.currency) : '--'}
-          </div>
-          {wallet && BigInt(wallet.arrearsMinor) > 0n && (
-            <div className="text-xs font-medium text-red-600">
-              待补足欠款：{formatMoney(wallet.arrearsMinor, session.currency)}
-            </div>
-          )}
-          <NavLink href="/console/wallet" onNavigate={onNavigate} className="inline-block text-xs font-semibold text-[#087F8C] hover:underline">
-            去充值 / 查看账单流水 →
-          </NavLink>
-        </div>
-
-        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-[#142B35]/65">
-            <span>有效应用订阅</span>
-            <Sparkles className="h-4 w-4 text-[#087F8C]" />
-          </div>
-          <div className="text-2xl font-bold tabular-nums text-[#142B35]">{activeSubs.length}</div>
-          <div className="text-xs text-[#142B35]/65">
-            {activeSubs.map((s) => `${s.tierId}${s.seatCount > 1 ? ` (${s.seatCount}席)` : ''}`).join(' · ') || '暂无生效中订阅'}
-          </div>
-          <NavLink href="/console/store" onNavigate={onNavigate} className="inline-block text-xs font-semibold text-[#087F8C] hover:underline">
-            前往应用商店开通 / 升级 →
-          </NavLink>
-        </div>
-
-        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-[#142B35]/65">
-            <span>应用积分池余额</span>
-            <select
-              value={selectedAppId}
-              onChange={(e) => setSelectedAppId(e.target.value)}
-              className="rounded border border-[#DEE8EC] bg-[#F3F8FA] px-1.5 py-0.5 text-xs text-[#142B35]"
-            >
-              {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-          </div>
-          <div className="text-2xl font-bold tabular-nums text-[#142B35]">
-            {credits ? `${formatCredits(credits.availableUnits)} 积分` : '--'}
-          </div>
-          <div className="text-xs text-[#142B35]/65 tabular-nums">
-            在途预扣：{credits ? formatCredits(credits.heldUnits) : '0'} · 已结算：{credits ? formatCredits(credits.settledUnits) : '0'}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 export function WalletPage({ session, onNavigate, handoff }) {

@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { PortalShell, PublicHeader } from './components/Layout.jsx';
 import { apiRequest } from './lib/api.js';
 import { AboutPage, BrandPage, DocsPage, HomePage } from './pages/PublicPages.jsx';
+import { ConsoleOverview } from './pages/ConsoleOverview.jsx';
 import {
-  ConsoleOverview,
   EnterprisePage,
   KeysPage,
   ModelsPage,
@@ -148,7 +148,7 @@ export default function App() {
       if (route === '/console/orders') return <OrdersPage session={session} publicApps={publicApps} />;
       if (route === '/console/enterprise') return <EnterprisePage session={session} publicApps={publicApps} onRefreshSession={refreshSession} />;
       if (route === '/console/security') return <SecurityPage session={session} />;
-      return <ConsoleOverview session={session} publicApps={publicApps} onNavigate={navigate} />;
+      return <ConsoleOverview key={session.activeAccountId} session={session} onNavigate={navigate} />;
     })();
     return (
       <PortalShell route={route} session={session} onNavigate={navigate} onSwitchAccount={switchAccount}>
