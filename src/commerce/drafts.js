@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isUuid, transaction } from '../database.js';
-import { isValidAccountKind, parseEffectiveAt, validateDraftInput } from './validation.js';
+import { isValidAccountKind, normalizePackEligibility, parseEffectiveAt, validateDraftInput } from './validation.js';
 import { canManageApp, resolveCommerceVersion } from './versions.js';
 
 function makeVersionCode(prefix, appId, region, accountKind) {
@@ -43,22 +43,40 @@ function mapDraftRow(row) {
   };
 }
 
+// The API exposes millisecond timestamps. Use a free millisecond after acquiring the
+// shelf lock so that resolving a returned effectiveAt always includes that version.
+async function immediateVersionTime(connection, appId, accountKind, region) {
+  for (;;) {
+    const { rows: [time] } = await connection.query(`
+      SELECT instant FROM (SELECT date_trunc('milliseconds', statement_timestamp()) AS instant) clock
+      WHERE NOT EXISTS (
+        SELECT 1 FROM commerce_versions
+        WHERE app_id = $1 AND account_kind = $2 AND region = $3
+          AND effective_at >= instant AND effective_at < instant + interval '1 millisecond'
+      )`, [appId, accountKind, region]);
+    if (time) return time.instant;
+    await connection.query('SELECT pg_sleep(0.001)');
+  }
+}
+
 async function publishOrUnpublishSingleCard(pool, {
   appId, cardId, userId, region, currency, mode, effectiveAt,
 }) {
   return transaction(pool, async (connection) => {
+    // Serialize changes to the live shelf before reading its base snapshot.
+    await connection.query('SELECT id FROM apps WHERE id = $1 FOR NO KEY UPDATE', [appId]);
     const { rows: [target] } = await connection.query(`
       SELECT * FROM product_card_drafts
       WHERE id = $1 AND app_id = $2 AND region = $3
       FOR UPDATE`, [cardId, appId, region]);
     if (!target) return { status: 404, error: 'card_not_found' };
 
-    // Lock all drafts in same scope so concurrent single-card publish/unpublish serialize cleanly
-    await connection.query(`
-      SELECT id FROM product_card_drafts
-      WHERE app_id = $1 AND account_kind = $2 AND region = $3
-      ORDER BY id FOR UPDATE`, [appId, target.account_kind, region]);
-
+    if (mode === 'publish' && !normalizePackEligibility(target.product_type, target.rule_json)) {
+      return { status: 409, error: 'invalid_pack_eligibility' };
+    }
+    if (effectiveAt == null) {
+      effectiveAt = await immediateVersionTime(connection, appId, target.account_kind, region);
+    }
     const currentVersion = await resolveCommerceVersion(connection, {
       appId,
       accountKind: target.account_kind,
@@ -66,7 +84,10 @@ async function publishOrUnpublishSingleCard(pool, {
       at: effectiveAt,
     });
     const baseCards = Array.isArray(currentVersion?.cardsSnapshot) ? currentVersion.cardsSnapshot : [];
-    const filtered = baseCards.filter((c) => c.cardId !== target.id && c.tierId !== target.tier_id);
+    const filtered = baseCards.filter((c) => c.cardId !== target.id);
+    if (mode === 'publish' && filtered.some((c) => c.tierId === target.tier_id)) {
+      return { status: 409, error: 'tier_id_currently_published' };
+    }
     const nextCards = mode === 'publish'
       ? sortCardsSnapshot([...filtered, toCardSnapshot(target)])
       : sortCardsSnapshot(filtered);
@@ -213,6 +234,7 @@ export function registerProductDraftRoutes(app, pool, auth, write, isPlatformOpe
     const forceUnpublish = request.query?.forceUnpublish === 'true';
 
     const result = await transaction(pool, async (connection) => {
+      await connection.query('SELECT id FROM apps WHERE id = $1 FOR NO KEY UPDATE', [appId]);
       const { rows: [existing] } = await connection.query(
         'SELECT * FROM product_card_drafts WHERE id = $1 AND app_id = $2 AND region = $3 FOR UPDATE',
         [cardId, appId, region],
@@ -222,8 +244,9 @@ export function registerProductDraftRoutes(app, pool, auth, write, isPlatformOpe
         return { status: 409, error: 'card_currently_published' };
       }
       if (existing.publish_status === 'published' || existing.publish_status === 'modified') {
+        const instant = await immediateVersionTime(connection, appId, existing.account_kind, region);
         const currentVersion = await resolveCommerceVersion(connection, {
-          appId, accountKind: existing.account_kind, region, at: new Date(),
+          appId, accountKind: existing.account_kind, region, at: instant,
         });
         if (currentVersion) {
           const remaining = currentVersion.cardsSnapshot.filter((c) => c.cardId !== existing.id);
@@ -231,10 +254,10 @@ export function registerProductDraftRoutes(app, pool, auth, write, isPlatformOpe
             INSERT INTO commerce_versions (
               id, version_code, app_id, account_kind, region, currency,
               effective_at, cards_snapshot, change_summary, published_by
-            ) VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp(), $7::jsonb, $8, $9)`, [
+            ) VALUES ($1, $2, $3, $4, $5, $6, $10, $7::jsonb, $8, $9)`, [
             randomUUID(), makeVersionCode('ver', appId, region, existing.account_kind),
             appId, existing.account_kind, region, currency,
-            JSON.stringify(remaining), `删除并下架「${existing.display_json?.name ?? existing.tier_id}」`, request.auth.userId,
+            JSON.stringify(remaining), `删除并下架「${existing.display_json?.name ?? existing.tier_id}」`, request.auth.userId, instant,
           ]);
         }
       }
@@ -246,35 +269,23 @@ export function registerProductDraftRoutes(app, pool, auth, write, isPlatformOpe
     return reply.code(result.status).send({ error: result.error });
   });
 
-  app.post('/api/admin/apps/:appId/product-drafts/:cardId/publish', writeOpts, async (request, reply) => {
-    const { appId, cardId } = request.params;
-    if (!isUuid(appId) || !isUuid(cardId)) return reply.code(400).send({ error: 'invalid_request' });
-    if (!(await canManageApp(pool, request.auth, appId, isPlatformOperator))) {
-      return reply.code(403).send({ error: 'app_forbidden' });
-    }
-    const effectiveAt = parseEffectiveAt(request.body?.effectiveAt);
-    if (!effectiveAt) return reply.code(400).send({ error: 'invalid_effective_at' });
+  for (const mode of ['publish', 'unpublish']) {
+    app.post(`/api/admin/apps/:appId/product-drafts/:cardId/${mode}`, writeOpts, async (request, reply) => {
+      const { appId, cardId } = request.params;
+      if (!isUuid(appId) || !isUuid(cardId)) return reply.code(400).send({ error: 'invalid_request' });
+      if (!(await canManageApp(pool, request.auth, appId, isPlatformOperator))) {
+        return reply.code(403).send({ error: 'app_forbidden' });
+      }
+      const instant = request.body?.effectiveAt;
+      const immediate = instant == null || instant === '';
+      const effectiveAt = immediate ? null : parseEffectiveAt(instant);
+      if (!immediate && !effectiveAt) return reply.code(400).send({ error: 'invalid_effective_at' });
 
-    const result = await publishOrUnpublishSingleCard(pool, {
-      appId, cardId, userId: request.auth.userId, region, currency, mode: 'publish', effectiveAt,
+      const result = await publishOrUnpublishSingleCard(pool, {
+        appId, cardId, userId: request.auth.userId, region, currency, mode, effectiveAt,
+      });
+      if (result.error) return reply.code(result.status).send({ error: result.error });
+      return reply.code(201).send({ version: result.version, card: result.card });
     });
-    if (result.error) return reply.code(result.status).send({ error: result.error });
-    return reply.code(201).send({ version: result.version, card: result.card });
-  });
-
-  app.post('/api/admin/apps/:appId/product-drafts/:cardId/unpublish', writeOpts, async (request, reply) => {
-    const { appId, cardId } = request.params;
-    if (!isUuid(appId) || !isUuid(cardId)) return reply.code(400).send({ error: 'invalid_request' });
-    if (!(await canManageApp(pool, request.auth, appId, isPlatformOperator))) {
-      return reply.code(403).send({ error: 'app_forbidden' });
-    }
-    const effectiveAt = parseEffectiveAt(request.body?.effectiveAt);
-    if (!effectiveAt) return reply.code(400).send({ error: 'invalid_effective_at' });
-
-    const result = await publishOrUnpublishSingleCard(pool, {
-      appId, cardId, userId: request.auth.userId, region, currency, mode: 'unpublish', effectiveAt,
-    });
-    if (result.error) return reply.code(result.status).send({ error: result.error });
-    return reply.code(201).send({ version: result.version, card: result.card });
-  });
+  }
 }

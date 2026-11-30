@@ -115,14 +115,14 @@ async function fixture(t, { region = 'cn', currency = 'CNY', paymentConfig = {} 
 }
 
 async function seedMembershipProduct(req, operator, appId, {
-  accountKind = 'personal', tierId = 'pro_monthly', priceMinor = 9900,
+  accountKind = 'personal', tierId = 'pro_monthly', tierRank = 20, priceMinor = 9900,
   billingCycle = 'monthly', baseCredits = 2000, bonusCredits = 500, displayName = tierId,
 } = {}) {
   const draft = await req(operator, 'POST', `/api/admin/apps/${appId}/product-drafts`, {
     accountKind,
     productType: 'membership',
     tierId,
-    tierRank: 20,
+    tierRank,
     rule: { billingCycle, priceMinor, baseCredits, bonusCredits },
     display: { name: displayName, description: 'Membership plan', benefits: ['Unified API access'] },
   });
@@ -1401,4 +1401,158 @@ test('Stage 2b (2b-3 & 2b-4): 企业2席并发5人防超配、跨应用撤权隔
   );
   assert.equal(usageRow.held_units, '0');
   assert.equal(usageRow.settled_units, '600000');
+});
+
+test('积分包按生效订阅的成交 rank 校验，旧版本、充值返回及历史缺失门槛均无法放宽资格', async t => {
+  const { pool, req, signIn } = await fixture(t);
+  const operator = await signIn('operator');
+  const createApp = async name => (await req(operator, 'POST', '/api/admin/apps', {
+    name, redirectUris: ['https://test.example/callback'],
+  })).json().app.id;
+  const appId = await createApp('Rank fixture');
+  const otherId = await createApp('Independent scope');
+  const drafts = '/api/admin/apps/' + appId + '/product-drafts';
+  const pack = {
+    accountKind: 'personal', productType: 'credit_pack', tierId: 'credits', tierRank: 3,
+    rule: { priceMinor: 11, packCredits: 1, validDays: 10, packEligibility: 'any_user' },
+    display: { name: '测试积分包', description: '', benefits: [] },
+  };
+  const add = await req(operator, 'POST', drafts, pack);
+  assert.equal(add.statusCode, 201);
+  const url = drafts + '/' + add.json().card.id;
+  const publish = async () => {
+    const res = await req(operator, 'POST', url + '/publish', {});
+    assert.equal(res.statusCode, 201, res.body);
+    return res.json().version;
+  };
+  const openVersion = await publish();
+  const update = rule => req(operator, 'PUT', url, { ...pack, rule: { ...pack.rule, ...rule } });
+  const checkout = (user, args = {}) => req(user, 'POST', '/api/billing/checkout', { appId, tierId: 'credits', quantity: 1, ...args });
+  const settle = async (user, amountMinor) => {
+    const pay = await req(user, 'POST', '/api/wallet/recharges', { amountMinor });
+    const paid = await req(user, 'POST', '/api/wallet/payment-orders/' + pay.json().paymentOrder.id + '/sandbox-settle', { providerTradeNo: randomUUID() });
+    assert.equal(paid.statusCode, 200, paid.body);
+  };
+  const outsider = await signIn('no-membership');
+  const pending = await checkout(outsider, { versionId: openVersion.id });
+  assert.equal(pending.statusCode, 402, pending.body);
+  await settle(outsider, 1000);
+  assert.equal((await checkout(outsider)).statusCode, 201);
+  const threshold = { packEligibility: 'min_tier_pro', minTierRank: 37, priceMinor: 13 };
+  assert.equal((await update(threshold)).statusCode, 200);
+  const restricted = await publish();
+
+  async function balances(user) {
+    const { rows: [state] } = await pool.query(`
+      SELECT available_minor, (SELECT count(*) FROM commerce_orders) AS orders,
+        (SELECT count(*) FROM payment_orders) AS payments, (SELECT count(*) FROM billing_outbox) AS outbox,
+        (SELECT count(*) FROM cash_ledger_entries) AS cash, (SELECT count(*) FROM credit_batches) AS batches
+      FROM wallet_accounts WHERE account_id = $1`, [user.activeAccountId]);
+    return state;
+  }
+  async function denied(user, expected, args = {}, status = 403) {
+    const before = await balances(user);
+    const res = await checkout(user, args);
+    assert.equal(res.statusCode, status, res.body);
+    assert.equal(res.json().error, expected);
+    assert.deepEqual(await balances(user), before);
+  }
+  await denied(outsider, 'membership_required', pending.json().pendingCheckout);
+  await denied(outsider, 'membership_required', { minTierRank: 0, packEligibility: 'any_user' });
+
+  // Choose unrelated codes deliberately; only the subscription rank has meaning.
+  async function subscribe(userName, tierId, tierRank, targetApp = appId) {
+    const user = await signIn(userName);
+    await settle(user, 1000);
+    await seedMembershipProduct(req, operator, targetApp, { tierId, tierRank, priceMinor: 17 });
+    const res = await checkout(user, { appId: targetApp, tierId });
+    assert.equal(res.statusCode, 201, res.body);
+    const grant = await req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+    assert.equal(grant.statusCode, 200);
+    return user;
+  }
+  const low = await subscribe('rank-low', 'PRO_999', 36);
+  const equal = await subscribe('rank-equal', 'bravo', 37);
+  const high = await subscribe('rank-high', 'alpha', 81);
+  const elsewhere = await subscribe('other-member', 'bravo', 9000, otherId);
+  await denied(elsewhere, 'membership_required');
+  await denied(low, 'membership_tier_too_low');
+  await denied(low, 'membership_tier_too_low', { versionId: openVersion.id });
+  const pinned = await checkout(equal, { versionId: openVersion.id });
+  assert.equal(pinned.statusCode, 201, pinned.body);
+  assert.equal(pinned.json().order.paidMinor, '11');
+  const granted = await checkout(high, { versionId: restricted.id, orderType: 'credit_pack' });
+  assert.equal(granted.statusCode, 201, granted.body);
+  assert.equal(granted.json().order.snapshot.card.rule.minTierRank, 37);
+
+  // Even if the draft rank changes, previously purchased subscriptions keep their rank.
+  await pool.query('UPDATE product_card_drafts SET tier_rank = 999 WHERE app_id = $1 AND tier_id = $2', [appId, 'PRO_999']);
+  const { rows: [reranked] } = await pool.query('SELECT id FROM product_card_drafts WHERE app_id = $1 AND tier_id = $2', [appId, 'PRO_999']);
+  assert.equal((await req(operator, 'POST', drafts + '/' + reranked.id + '/publish', {})).statusCode, 201);
+  await denied(low, 'membership_tier_too_low');
+  await pool.query("UPDATE app_subscriptions SET period_start = now() - interval '2 months', period_end = now() - interval '1 day' WHERE account_id = $1", [equal.activeAccountId]);
+  await denied(equal, 'membership_required');
+  assert.equal((await update({ packEligibility: 'active_member' })).statusCode, 200);
+  await publish();
+  await denied(equal, 'membership_required');
+  assert.equal((await checkout(low)).statusCode, 201);
+  await denied(low, 'membership_tier_too_low', { versionId: restricted.id });
+
+  // Reproduce a pre-field draft and immutable snapshot without migrating history.
+  await pool.query("UPDATE product_card_drafts SET rule_json = rule_json || '{\"packEligibility\":\"min_tier_pro\"}'::jsonb WHERE id = $1", [add.json().card.id]);
+  const { rows: [legacy] } = await pool.query(`
+    INSERT INTO commerce_versions (id, version_code, app_id, account_kind, region, currency, effective_at, cards_snapshot, published_by)
+    SELECT gen_random_uuid(), 'legacy_rank', app_id, account_kind, region, currency, statement_timestamp(),
+      jsonb_set(cards_snapshot, '{0,rule}', (cards_snapshot->0->'rule') - 'minTierRank'), published_by
+    FROM commerce_versions WHERE id = $1 RETURNING id`, [restricted.id]);
+  await denied(high, 'invalid_pack_eligibility', {}, 409);
+  assert.equal((await update({ packEligibility: 'min_tier_pro' })).statusCode, 400);
+  const invalidPub = await req(operator, 'POST', url + '/publish', {});
+  assert.equal(invalidPub.statusCode, 409);
+  assert.equal(invalidPub.json().error, 'invalid_pack_eligibility');
+  assert.equal((await req(operator, 'POST', url + '/unpublish', {})).statusCode, 201);
+  await denied(high, 'product_not_found', { versionId: restricted.id }, 404);
+  assert.equal((await update(threshold)).statusCode, 200);
+  await publish();
+  assert.equal((await checkout(high)).statusCode, 201);
+  await denied(high, 'invalid_pack_eligibility', { versionId: legacy.id }, 409);
+  const historical = (await req(operator, 'GET', '/api/commerce/versions/' + legacy.id)).json().version;
+  assert.equal(historical.cardsSnapshot[0].rule.packEligibility, 'min_tier_pro');
+  assert.ok(!Object.hasOwn(historical.cardsSnapshot[0].rule, 'minTierRank'));
+});
+
+test('同一用户个人与企业订阅独立判断，rank 0 仍要求当前付款账户有有效会员', async t => {
+  const { req, signIn } = await fixture(t);
+  const operator = await signIn('operator'), owner = await signIn('owner');
+  const appId = (await req(operator, 'POST', '/api/admin/apps', {
+    name: 'Two scopes', redirectUris: ['https://test.example/callback'],
+  })).json().app.id;
+  for (const accountKind of ['personal', 'enterprise']) {
+    await seedMembershipProduct(req, operator, appId, { accountKind, tierId: 'same-code', tierRank: 0, priceMinor: 0 });
+    const base = '/api/admin/apps/' + appId + '/product-drafts';
+    const add = await req(operator, 'POST', base, {
+      accountKind, productType: 'credit_pack', tierId: 'pack', tierRank: 500,
+      rule: { priceMinor: 0, packCredits: 2, validDays: 10, packEligibility: 'min_tier_pro', minTierRank: 0 },
+      display: { name: 'Rank zero', benefits: [] },
+    });
+    assert.equal(add.statusCode, 201, add.body);
+    assert.equal((await req(operator, 'POST', base + '/' + add.json().card.id + '/publish', {})).statusCode, 201);
+  }
+  const buy = (tierId, quantity = 1) => req(owner, 'POST', '/api/billing/checkout', { appId, tierId, quantity });
+  const grant = () => req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  assert.equal((await buy('same-code')).statusCode, 201);
+  await grant();
+  assert.equal((await buy('pack')).statusCode, 201);
+  const enterprise = await req(owner, 'POST', '/api/accounts/enterprises', { name: 'Rank check' });
+  const enterpriseId = enterprise.json().accountId;
+  assert.equal((await req(owner, 'POST', '/api/session/account', { accountId: enterpriseId })).statusCode, 200);
+  const denied = await buy('pack');
+  assert.equal(denied.statusCode, 403);
+  assert.equal(denied.json().error, 'membership_required');
+  assert.equal((await buy('same-code', 2)).statusCode, 201);
+  await grant();
+  const allowed = await buy('pack', 2);
+  assert.equal(allowed.statusCode, 201, allowed.body);
+  assert.equal(allowed.json().order.accountId, enterpriseId);
+  assert.equal(allowed.json().order.snapshot.card.rule.minTierRank, 0);
 });

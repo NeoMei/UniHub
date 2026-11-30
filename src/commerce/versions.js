@@ -10,13 +10,13 @@ export async function canManageApp(pool, session, appId, isPlatformOperator) {
   return rowCount === 1;
 }
 
-export async function resolveCommerceVersion(pool, { appId, accountKind, region, at = new Date() }) {
+export async function resolveCommerceVersion(pool, { appId, accountKind, region, at = null }) {
   const { rows: [version] } = await pool.query(`
     SELECT id, version_code AS "versionCode", app_id AS "appId", account_kind AS "accountKind",
       region, currency, effective_at AS "effectiveAt", cards_snapshot AS "cardsSnapshot",
       change_summary AS "changeSummary", published_by AS "publishedBy", published_at AS "publishedAt"
     FROM commerce_versions
-    WHERE app_id = $1 AND account_kind = $2 AND region = $3 AND effective_at <= $4
+    WHERE app_id = $1 AND account_kind = $2 AND region = $3 AND effective_at <= COALESCE($4::timestamptz, statement_timestamp())
     ORDER BY effective_at DESC
     LIMIT 1`, [appId, accountKind, region, at]);
   return version ?? null;
@@ -47,34 +47,42 @@ export function registerVersionRoutes(app, pool, auth, isPlatformOperator, { reg
     const kind = request.query?.kind;
     if (kind && !isValidAccountKind(kind)) return reply.code(400).send({ error: 'invalid_account_kind' });
 
+    const paged = (type === 'commerce' || type === 'pricing') && request.query?.offset !== undefined;
+    const offset = paged ? Number(request.query.offset) : 0;
+    if (!Number.isSafeInteger(offset) || offset < 0) return reply.code(400).send({ error: 'invalid_offset' });
+
     const versions = [];
-    if (type === 'all' || type === 'commerce') {
+    let total = 0;
+    for (const source of ['commerce', 'pricing']) {
+      if (type !== 'all' && type !== source) continue;
+      const commerce = source === 'commerce';
+      const table = commerce ? 'commerce_versions' : 'route_pricing_versions';
+      const itemCount = commerce ? 'jsonb_array_length(cards_snapshot)' : 'jsonb_array_length(routes_snapshot)';
+      const summary = commerce ? 'change_summary' : `('模型路由与售价（' || ${itemCount} || ' 条路由）')`;
+      const where = 'WHERE app_id = $1 AND region = $2 AND ($3::text IS NULL OR account_kind = $3)';
+      const scope = [appId, region, kind ?? null];
       const { rows } = await pool.query(`
-        SELECT id, version_code AS "versionCode", 'commerce' AS "versionType", app_id AS "appId",
+        SELECT id, version_code AS "versionCode", '${source}' AS "versionType", app_id AS "appId",
           account_kind AS "accountKind", region, currency, effective_at AS "effectiveAt",
-          change_summary AS "changeSummary", jsonb_array_length(cards_snapshot) AS "itemCount",
-          published_at AS "publishedAt"
-        FROM commerce_versions
-        WHERE app_id = $1 AND region = $2 AND ($3::text IS NULL OR account_kind = $3)
-        ORDER BY effective_at DESC, published_at DESC LIMIT 100`,
-      [appId, region, kind ?? null]);
-      versions.push(...rows);
+          ${summary} AS "changeSummary", ${itemCount} AS "itemCount", published_at AS "publishedAt"
+          ${paged ? ', count(*) OVER () AS total' : ''}
+        FROM ${table} ${where}
+        ORDER BY effective_at DESC, published_at DESC, id LIMIT 100 OFFSET $4`,
+      [...scope, offset]);
+      if (!paged) {
+        versions.push(...rows);
+        continue;
+      }
+      if (rows.length) {
+        total = Number(rows[0].total);
+        versions.push(...rows.map(({ total: _count, ...version }) => version));
+      } else if (offset > 0) {
+        const { rows: [count] } = await pool.query(`SELECT count(*) AS total FROM ${table} ${where}`, scope);
+        total = Number(count.total);
+      }
     }
-    if (type === 'all' || type === 'pricing') {
-      const { rows } = await pool.query(`
-        SELECT id, version_code AS "versionCode", 'pricing' AS "versionType", app_id AS "appId",
-          account_kind AS "accountKind", region, currency, effective_at AS "effectiveAt",
-          ('模型路由与售价（' || jsonb_array_length(routes_snapshot) || ' 条路由）') AS "changeSummary",
-          jsonb_array_length(routes_snapshot) AS "itemCount",
-          published_at AS "publishedAt"
-        FROM route_pricing_versions
-        WHERE app_id = $1 AND region = $2 AND ($3::text IS NULL OR account_kind = $3)
-        ORDER BY effective_at DESC, published_at DESC LIMIT 100`,
-      [appId, region, kind ?? null]);
-      versions.push(...rows);
-    }
-    versions.sort((a, b) => new Date(b.effectiveAt) - new Date(a.effectiveAt));
-    return { versions };
+    if (type === 'all') versions.sort((a, b) => new Date(b.effectiveAt) - new Date(a.effectiveAt));
+    return paged ? { versions, total } : { versions };
   });
 
   // Read immutable commerce snapshot by ID
