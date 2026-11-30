@@ -1,0 +1,53 @@
+.admin-ap { min-width: 0; color: #142b35; font-size: .83rem; line-height: 1.5; overflow-wrap: anywhere; }
+.admin-ap.ap-stack, .admin-ap .ap-stack, .admin-ap .ap-stack-small { display: grid; align-content: start; gap: 1rem; min-width: 0; }
+.admin-ap .ap-stack-small { gap: .35rem; }
+.admin-ap .ap-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1rem; }
+.admin-ap .ap-panel, .admin-ap .ap-dialog { min-width: 0; padding: 1.1rem 1.25rem; background: white; border: 1px solid #d5e1e4; border-radius: 12px; }
+.admin-ap .ap-row, .admin-ap .ap-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
+.admin-ap .ap-row { justify-content: space-between; }
+.admin-ap .ap-actions { align-items: end; }
+.admin-ap .ap-actions.end { justify-content: flex-end; }
+.admin-ap .ap-grow { flex: 1 1 12rem; min-width: 0; }
+.admin-ap h2 { font-size: 1rem; line-height: 1.4; font-weight: 680; }
+.admin-ap h3 { font-size: .86rem; font-weight: 640; }
+.admin-ap code, .admin-ap pre, .admin-ap .ap-mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .78rem; }
+.admin-ap pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto; }
+.admin-ap .ap-inset, .admin-ap pre, .admin-ap .ap-note { padding: .7rem .85rem; border-radius: 8px; background: #f2f7f8; color: #405b65; }
+.admin-ap .ap-checks, .admin-ap .ap-operators, .admin-ap .ap-steps { list-style: none; padding: 0; margin: 0; }
+.admin-ap .ap-checks, .admin-ap .ap-facts { display: grid; gap: .3rem .65rem; }
+.admin-ap .ap-facts { grid-template-columns: auto 1fr; }
+.admin-ap .ap-facts dt, .admin-ap .ap-muted, .admin-ap small { color: #4d646e; }
+.admin-ap .ap-operators li { border-top: 1px solid #e2ebed; padding: .55rem 0; }
+.admin-ap .ap-divider { border-top: 1px solid #dce6e8; padding-top: .8rem; }
+.admin-ap .ap-tag { display: inline-flex; align-items: center; width: fit-content; padding: .2rem .5rem; border-radius: 5px; background: #edf2f3; color: #405b65; font-size: .75rem; font-weight: 600; }
+.admin-ap .ap-tag[data-tone=good], .admin-ap .ap-note.good { background: #e6f5ed; color: #296346; }
+.admin-ap .ap-tag[data-tone=warn], .admin-ap .ap-note.warning { background: #fff4dc; color: #745015; }
+.admin-ap .ap-note.error { background: #fcf0ef; color: #963a33; }
+.admin-ap .ap-error { color: #963a33; }
+.admin-ap .ap-success { color: #296346; }
+.admin-ap .ap-steps { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .5rem; }
+.admin-ap .ap-steps li { border: 1px solid #d5e1e4; border-radius: 8px; padding: .65rem .75rem; background: #f5f8f9; color: #506770; }
+.admin-ap .ap-steps li[aria-current=step] { border-color: #75b5b8; color: #065d65; background: #e4f3f2; font-weight: 650; }
+.admin-ap .ap-steps li[data-done=true] { color: #296346; background: #edf7f0; }
+.admin-ap .ap-check { display: inline-flex; align-items: center; gap: .45rem; }
+.admin-ap input[type=checkbox] { accent-color: #086e78; width: 1rem; height: 1rem; flex: none; }
+.admin-ap textarea, .admin-ap .admin-field select, .admin-ap td input:not([type=checkbox]) { width: 100%; min-width: 0; padding: .45rem .6rem; background: white; border: 1px solid #bfced2; border-radius: 7px; font-size: .83rem; color: #142b35; }
+.admin-ap textarea { resize: vertical; }
+.admin-ap .admin-field select { height: 2.5rem; }
+.admin-ap .ap-pricing-fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: end; gap: .8rem; }
+.admin-ap .ap-table-scroll { display: block; min-width: 0; overflow-x: auto; }
+.admin-ap table { width: 100%; min-width: 54rem; text-align: left; border-collapse: collapse; }
+.admin-ap th, .admin-ap td { font-size: .77rem; padding: .65rem .5rem; vertical-align: top; border-bottom: 1px solid #dce6e8; }
+.admin-ap th { background: #f3f8f9; color: #4d646e; font-weight: 620; white-space: nowrap; }
+.admin-ap td small { display: block; font-size: .72rem; margin-top: .2rem; }
+.admin-ap td .ap-price { color: #086e78; }
+.admin-ap tr[data-enabled=false] td { background: #f8fafb; }
+.admin-ap td .ap-coeff { max-width: 5rem; }
+.admin-ap td summary { cursor: pointer; color: #086e78; }
+.admin-ap .ap-dialog { margin: auto; width: min(42rem, calc(100% - 2rem)); max-height: min(80vh, 48rem); overflow: auto; box-shadow: 0 12px 50px #142b3526; }
+.admin-ap .ap-dialog::backdrop { background: #142b3560; }
+@media (max-width: 780px) {
+  .admin-ap .ap-grid, .admin-ap .ap-pricing-fields { grid-template-columns: minmax(0,1fr); }
+  .admin-ap .ap-steps { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .admin-ap .ap-panel { padding: .9rem; }
+}

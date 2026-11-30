@@ -20,6 +20,8 @@ import { registerBillingRoutes } from './billing/index.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
 import { registerGatewayKeyRoutes } from './gateway/keys.js';
 import { portalDestination, registerAdminPortals } from './integrations/admin-portals.js';
+import { registerRuntimeControlRoutes } from './integrations/runtime-controls.js';
+import { registerChannelPolicy } from './payments/channel-policy.js';
 import { registerAdminIntegrationRoutes } from './integrations/admin.js';
 import { registerPaymentRoutes } from './payments/index.js';
 import { migrateDatabase } from './database.js';
@@ -137,7 +139,12 @@ export async function buildApp({
   registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, paymentConfig });
   registerGatewayKeyRoutes(app, pool, auth, write, { region, currency, routerAdminConfig });
   registerGatewayBillingRoutes(app, pool, { region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates });
-  registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig });
+  registerChannelPolicy(app, pool, write, isPlatformOperator, region);
+  registerRuntimeControlRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, routerAdminConfig });
+  registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, {
+    region, currency, origin, issuer, clientId, clientSecret, operatorSubjects, lagoConfig, paymentConfig,
+    routerAdminConfig, gatewayServiceToken, allowedGatewayVersions, fxRates,
+  });
 
   // Load the HTML and its matching renderer together for the lifetime of this service release.
   const webIndex = await readFile(path.join(webDistDir, 'index.html'), 'utf8').catch(error => {

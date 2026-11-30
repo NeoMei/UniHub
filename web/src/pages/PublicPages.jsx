@@ -1,3 +1,4 @@
+import { GatewayEndpoint } from '../components/GatewayEndpoint.jsx';
 import React from 'react';
 import { ArrowRight, CheckCircle2, Globe2, Layers, Shield, Sparkles } from 'lucide-react';
 import { NavLink } from '../components/Layout.jsx';
@@ -142,10 +143,7 @@ export function DocsPage() {
         <p className="text-sm text-[#142B35]/75">
           在「控制台 → API Key」为当前个人账户或已获得应用席位的企业账户创建密钥（格式为 <code className="rounded bg-[#F3F8FA] px-1.5 py-0.5 font-mono text-xs">uh_live_...</code>）。
         </p>
-        <pre className="overflow-x-auto rounded-xl bg-[#142B35] p-4 text-xs leading-relaxed text-[#F3F8FA]">
-{`curl -s https://llmrouter.quukk.com/v1/models \\
-  -H "Authorization: Bearer uh_live_your_unified_api_key"`}
-        </pre>
+        <GatewayEndpoint example />
       </section>
 
       <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-3">

@@ -30,3 +30,5 @@
 使用可以创建 Schema 的专用 PostgreSQL 测试数据库运行 `UNIHUB_TEST_DATABASE_URL=postgresql://… npm test`。测试用例创建并清理各自的 Schema，使用本地签名 OIDC 服务覆盖登录、退出和应用交接。
 
 [开源集成实施方案](docs/architecture.md) · [后台 API 评估](docs/integration-api-assessment.md) · [开发任务拆分](docs/superpowers/plans/2026-11-26-unihub-rebuild.md)
+
+运营后台的商品浏览器回归使用同一套独立 PostgreSQL 测试库。安装前端依赖后，在 `web` 目录运行 `npx playwright install chromium`，回到仓库根目录运行 `UNIHUB_TEST_DATABASE_URL=postgresql://… npm run test:admin-ui`。已有 Chromium 时，也可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定浏览器。该用例从后台编辑两张已上架商品，只发布其中一张，并从客户货架与不可变历史快照核对结果。

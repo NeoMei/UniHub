@@ -176,11 +176,63 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.match(special.body.split('<template')[0], /A&amp;B &lt;团队&gt; \$&amp;/);
   assert.equal(JSON.parse(special.body.match(/<template id="portal-data">([^<]*)<\/template>/)[1]).publicApps[0].description, 'A&B <团队> $&');
 
+  const appId = pubApps.json().apps[0].id;
+  async function markup(url, cookies) {
+    const res = await app.inject({ url, cookies });
+    assert.equal(res.statusCode, 200, url);
+    return res.body.split('<template id="portal-data">')[0];
+  }
+  const operatorPages = new Map([
+    ['/admin', '运营总览'], ['/admin/apps', '接入应用管理'],
+    [`/admin/apps/${appId}/products`, '商品卡配置'], [`/admin/apps/${appId}/routes`, '模型路由与售价'],
+    ['/admin/reconciliation', '账务核对与巡检'], ['/admin/integrations/subsystems', '子系统对接'],
+    ['/admin/integrations/payments', '支付渠道配置'],
+  ]);
+  for (const [url, title] of operatorPages) {
+    const page = await markup(url, op.cookies);
+    assert.match(page, new RegExp('<h1[^>]*>' + title + '</h1>'), url);
+    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 7);
+    assert.doesNotMatch(page, /切换付款账户/);
+  }
+  assert.match(await markup('/admin', member.cookies), /无运营管理权限/);
+  const grant = await app.inject({
+    method: 'PUT', url: `/api/admin/apps/${appId}/operators/${member.user.id}`,
+    cookies: op.cookies, headers: { 'x-csrf-token': op.csrf },
+  });
+  assert.ok(grant.statusCode < 300, grant.body);
+  const scopedPage = await markup('/admin', member.cookies);
+  assert.match(scopedPage, /<h1[^>]*>商品卡配置<\/h1>/);
+  assert.equal((scopedPage.match(/class="operator-nav-item"/g) ?? []).length, 2);
+  assert.doesNotMatch(scopedPage, /接入应用管理|切换付款账户|运营总览/);
+  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products']) {
+    assert.match(await markup(url, member.cookies), /无运营管理权限/);
+  }
+  assert.match(await markup('/admin/not-a-page', op.cookies), /未找到后台页面/);
+
+  const channel = enabled => app.inject({ method: 'POST', url: '/api/admin/payment-channels/wechat',
+    cookies: op.cookies, headers: { 'x-csrf-token': op.csrf }, payload: { enabled } });
+  assert.equal((await app.inject({ method: 'POST', url: '/api/admin/payment-channels/wechat',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf }, payload: { enabled: false } })).statusCode, 403);
+  assert.equal((await channel(false)).statusCode, 200);
+  assert.deepEqual((await app.inject({ url: '/api/wallet', cookies: member.cookies })).json().enabledProviders, ['alipay']);
+  const recharge = provider => app.inject({ method: 'POST', url: '/api/wallet/recharges',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf }, payload: { provider, amountMinor: 100 } });
+  assert.equal((await recharge('wechat')).json().error, 'payment_channel_disabled');
+  assert.equal((await recharge(undefined)).json().paymentOrder.provider, 'alipay');
+  assert.equal((await channel(true)).statusCode, 200);
+  assert.equal((await recharge('wechat')).statusCode, 201);
+
   // All SPA routes return 200 HTML shell
   for (const spaUrl of ['/docs', '/about', '/brand', '/console', '/console/store', '/console/wallet?paymentOrderId=example', '/admin/commerce', '/invite/sample']) {
     const res = await app.inject({ url: spaUrl, cookies: member.cookies });
     assert.equal(res.statusCode, 200, spaUrl);
     assert.match(res.body, /class="spa-rendered"/);
     assert.match(res.headers['content-type'], /text\/html/);
+  }
+
+  if (process.env.UNIHUB_BROWSER_TEST === '1') {
+    const { verifyProductWorkflow } = await import('../web/e2e/admin-products.mjs');
+    await t.test('浏览器商品编辑、独立发布、历史快照和移动端深链', () =>
+      verifyProductWorkflow({ app, pool, operator: op }));
   }
 });

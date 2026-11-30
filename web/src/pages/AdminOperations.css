@@ -1,0 +1,74 @@
+.ops-page {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  font-size: .84rem;
+  line-height: 1.5;
+  --ops-card: var(--card, #fff);
+  --ops-line: var(--card-border, #dee8ec);
+  --ops-soft: var(--muted-surface, #f3f8fa);
+  --ops-muted: var(--muted-foreground, #516872);
+}
+.ops-header, .ops-panel-head, .ops-row, .ops-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .55rem .9rem;
+}
+.ops-header, .ops-panel-head, .ops-row { justify-content: space-between; }
+.ops-page p, .ops-page small, .ops-metric > span, .ops-fields dt { color: var(--ops-muted); }
+.ops-page small, .ops-footnote { font-size: .75rem; }
+.ops-page .ops-header p { margin-top: .25rem; }
+.ops-panel, .ops-metric {
+  min-width: 0;
+  background: var(--ops-card);
+  border: 1px solid var(--ops-line);
+  border-radius: 12px;
+}
+.ops-panel-head, .ops-row, .ops-pad, .ops-fields, .ops-footnote, .ops-state, .ops-setting-form { padding: .85rem 1.05rem; }
+.ops-panel-head { border-bottom: 1px solid var(--ops-line); }
+.ops-panel-head h2 { font-size: .96rem; font-weight: 650; }
+.ops-panel-head p, .ops-row p, .ops-inset p, .ops-shortcut small { margin-top: .25rem; font-size: .77rem; }
+.ops-grid, .ops-metrics, .ops-fields, .ops-shortcuts, .ops-setting-form { display: grid; gap: .85rem; }
+.ops-metric { display: grid; align-content: start; gap: .3rem; padding: 1rem; }
+.ops-metric strong { font-size: 1.25rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.ops-metric [data-tone=good] { color: var(--success, #15703a); }
+.ops-metric [data-tone=warn] { color: var(--warning, #96540b); }
+.ops-shortcuts { padding: .85rem; }
+.ops-shortcut, .ops-info, .ops-inset, .ops-confirm { border-radius: 8px; background: var(--ops-soft); padding: .75rem .9rem; }
+.ops-shortcut { display: grid; align-content: center; border: 1px solid var(--ops-line); }
+.ops-shortcut:hover { border-color: var(--accent, #087f8c); }
+.ops-link { font-size: .8rem; color: var(--accent, #087f8c); cursor: pointer; }
+.ops-state .ops-link { margin-left: .75rem; }
+.ops-row + .ops-row, .ops-footnote, .ops-subhead { border-top: 1px solid var(--ops-line); }
+.ops-subhead { padding: .6rem 1.05rem; background: var(--ops-soft); font-size: .8rem; font-weight: 600; }
+.ops-badge { display: inline-block; margin: 0 .3rem; padding: .15rem .45rem; border-radius: 5px; font-size: .74rem; font-weight: 600; background: var(--ops-soft); }
+.ops-badge.warn, .ops-feedback.warn { color: #82460a; background: #fff4df; }
+.ops-badge.good { color: #236841; background: #e8f6ef; }
+.ops-feedback { padding: .65rem .9rem; background: #eef7f6; border-radius: 7px; }
+.ops-panel > .ops-feedback, .ops-inset, .ops-confirm { margin: .4rem 1rem .85rem; }
+.ops-info { border: 1px solid var(--ops-line); }
+.ops-fields div { min-width: 0; }
+.ops-fields dt { font-size: .75rem; }
+.ops-fields dd, .ops-page code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.ops-fields dd { margin-top: .25rem; font-size: .81rem; }
+.ops-page :is(p, h2, strong, small, .ops-row, .ops-state) { overflow-wrap: anywhere; }
+.ops-page summary { cursor: pointer; color: var(--accent, #087f8c); }
+.ops-row details { margin-top: .45rem; }
+.ops-inset pre { overflow-x: auto; max-height: 18rem; margin-top: .6rem; font-size: .74rem; }
+.ops-channel-status { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin-inline: 1.05rem; border-top: 1px solid var(--ops-line); padding-top: .7rem; font-size: .79rem; }
+.ops-confirm p { margin: .35rem 0 .6rem; }
+.ops-setting-form { align-items: end; }
+@media (min-width: 540px) {
+  .ops-metrics, .ops-fields, .ops-shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ops-setting-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+}
+@media (min-width: 960px) {
+  .ops-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ops-grid.overview { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .ops-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.ops-evidence { flex-basis: 100%; min-width: 0; }
+.ops-evidence > p, .ops-evidence .ops-inset { margin: .55rem 0 0; }
+.ops-evidence .ops-fields { padding-inline: 0; }
+.ops-evidence .ops-inset > strong { display: block; margin-top: .6rem; }
