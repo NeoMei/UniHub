@@ -59,15 +59,10 @@
 .ops-channel-status { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin-inline: 1.05rem; border-top: 1px solid var(--ops-line); padding-top: .7rem; font-size: .79rem; }
 .ops-confirm p { margin: .35rem 0 .6rem; }
 .ops-setting-form { align-items: end; }
-@media (min-width: 540px) {
-  .ops-metrics, .ops-fields, .ops-shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ops-setting-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
-}
-@media (min-width: 960px) {
-  .ops-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ops-grid.overview { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-  .ops-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
+.ops-fields, .ops-shortcuts, .ops-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ops-setting-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+.ops-grid.overview { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.ops-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .ops-evidence { flex-basis: 100%; min-width: 0; }
 .ops-evidence > p, .ops-evidence .ops-inset { margin: .55rem 0 0; }
 .ops-evidence .ops-fields { padding-inline: 0; }

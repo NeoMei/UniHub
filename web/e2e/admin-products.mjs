@@ -74,12 +74,18 @@ export async function verifyProductWorkflow({ app, pool, operator }) {
     await button('重新上架', card(publishedName)).waitFor();
     assert.ok(!(await storefront()).cards.some(c => c.cardId === first.cardId));
 
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole('radio', { name: '企业版' }).check();
     await page.reload();
     await page.getByRole('button', { name: /编辑 企业/ }).first().waitFor();
     assert.ok(await page.getByRole('radio', { name: '企业版' }).isChecked());
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const path of ['/', '/console', '/console/store', '/console/wallet', '/console/keys']) {
+      await page.goto(origin + path);
+      await page.waitForLoadState('networkidle');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, path);
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

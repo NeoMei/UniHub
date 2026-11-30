@@ -232,7 +232,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
 
   if (process.env.UNIHUB_BROWSER_TEST === '1') {
     const { verifyProductWorkflow } = await import('../web/e2e/admin-products.mjs');
-    await t.test('浏览器商品编辑、独立发布、历史快照和移动端深链', () =>
+    await t.test('桌面后台商品发布、历史快照、深链和手机用户门户', () =>
       verifyProductWorkflow({ app, pool, operator: op }));
   }
 });

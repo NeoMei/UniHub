@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { Blocks, CreditCard, FileCheck2, LayoutDashboard, LogOut, Package, Server, SlidersHorizontal } from 'lucide-react';
 import { adminGroups } from '../lib/admin-navigation.js';
 import { NavLink } from './Layout.jsx';
@@ -12,15 +12,6 @@ export function AdminShell({ page, session, appId, kind, onNavigate, children })
   const groups = adminGroups(session, appId, kind);
   const scope = session.isPlatformOperator ? '全平台与全部应用' : session.operatorApps?.map(app => app.name).join('、');
   const name = session.user?.name || session.user?.email || session.user?.id;
-  const navRef = useRef(null);
-  useEffect(() => {
-    const nav = navRef.current;
-    const current = nav.querySelector('[aria-current="page"]');
-    if (current && nav.scrollWidth > nav.clientWidth) {
-      const offset = current.getBoundingClientRect().left - nav.getBoundingClientRect().left;
-      if (offset < 0 || offset + current.offsetWidth > nav.clientWidth) nav.scrollLeft += offset;
-    }
-  }, [page]);
   return (
     <div className="operator-shell">
       <header className="operator-topbar">
@@ -41,7 +32,7 @@ export function AdminShell({ page, session, appId, kind, onNavigate, children })
       </header>
       <div className="operator-body">
         <aside className="operator-sidebar">
-          <nav ref={navRef} aria-label="运营后台导航">
+          <nav aria-label="运营后台导航">
             {groups.map(group => (
               <div key={group.label || 'overview'} className="operator-nav-group">
                 {group.label && <h2>{group.label}</h2>}

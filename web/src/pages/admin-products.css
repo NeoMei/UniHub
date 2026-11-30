@@ -82,8 +82,3 @@
 .pc-dialog { margin: auto; width: min(45rem, calc(100vw - 2rem)); max-height: 88dvh; overflow: auto; border: 1px solid #dee8ec; border-radius: .9rem; padding: 1.25rem; background: var(--card,white); }
 .pc-dialog::backdrop { background: rgb(12 35 46 / 45%); }
 @media (max-width: 1250px) { .pc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 1000px) { .pc-editor { grid-template-columns: minmax(0,1fr); } }
-@media (max-width: 650px) {
-  .pc-grid, .pc-fields { grid-template-columns: minmax(0,1fr); }
-  .pc-main, .pc-panel, .pc-dialog { padding: .8rem; }
-}

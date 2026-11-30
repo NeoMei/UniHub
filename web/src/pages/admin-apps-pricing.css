@@ -46,8 +46,3 @@
 .admin-ap td summary { cursor: pointer; color: #086e78; }
 .admin-ap .ap-dialog { margin: auto; width: min(42rem, calc(100% - 2rem)); max-height: min(80vh, 48rem); overflow: auto; box-shadow: 0 12px 50px #142b3526; }
 .admin-ap .ap-dialog::backdrop { background: #142b3560; }
-@media (max-width: 780px) {
-  .admin-ap .ap-grid, .admin-ap .ap-pricing-fields { grid-template-columns: minmax(0,1fr); }
-  .admin-ap .ap-steps { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .admin-ap .ap-panel { padding: .9rem; }
-}
