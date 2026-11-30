@@ -31,13 +31,21 @@ func TestWholesaleRouteCatalog(t *testing.T) {
 			return nil
 		}
 		var result struct {
-			Region, Currency string
-			Routes           []routeMeter
+			Region, Currency  string
+			Routes            []routeMeter
+			UnmeteredModelIDs []string `json:"unmeteredModelIds"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 		require.Equal(t, cfg.Region, result.Region)
 		require.Equal(t, cfg.Currency, result.Currency)
 		require.NotNil(t, result.Routes)
+		if cfg.UpstreamBaseURL == "" {
+			require.Empty(t, result.UnmeteredModelIDs)
+		} else {
+			require.Contains(t, result.UnmeteredModelIDs, "unknown")
+			require.NotContains(t, result.UnmeteredModelIDs, paddleModel)
+			require.NotContains(t, result.UnmeteredModelIDs, "doubao-seedream-5-5-261028")
+		}
 		return result.Routes
 	}
 	read(cfg, "CNY", "", 401)

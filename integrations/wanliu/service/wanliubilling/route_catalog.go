@@ -83,6 +83,17 @@ func (c *Client) routeCatalog(ctx *gin.Context) {
 			}
 		}
 	}
+	metered := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		metered[route.ModelID] = true
+	}
+	unmetered := make([]string, 0)
+	for id, available := range enabled {
+		if available && !metered[id] {
+			unmetered = append(unmetered, id)
+		}
+	}
+	sort.Strings(unmetered)
 	sort.Slice(routes, func(i, j int) bool { return routes[i].RouteID < routes[j].RouteID })
-	ctx.JSON(http.StatusOK, gin.H{"region": c.cfg.Region, "currency": c.cfg.Currency, "routes": routes})
+	ctx.JSON(http.StatusOK, gin.H{"region": c.cfg.Region, "currency": c.cfg.Currency, "routes": routes, "unmeteredModelIds": unmetered})
 }

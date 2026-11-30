@@ -15,6 +15,7 @@
 | 字段 | 约束与含义 |
 | --- | --- |
 | `region` / `currency` | 顶层字符串，必须与 UniHub 当前部署一致，使用 cn / CNY 或 us / USD |
+| `unmeteredModelIds` | 可选字符串数组。列出已发现、尚无生产计量路由的模型 ID，供运营核对网关覆盖范围 |
 | `routes` | 顶层数组，最多 2,000 条。每个元素表示一条路由 |
 | `routeId` / `modelId` | 非空字符串，各不超过 128 字符。同一响应内 routeId 唯一，modelId 可以复用 |
 | `operation` / `unit` | 非空字符串，各不超过 64 字符，表示可调用能力及一层单价对应的计量单位 |

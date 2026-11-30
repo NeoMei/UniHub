@@ -72,9 +72,16 @@ export function registerRoutePricingRoutes(app, pool, auth, write, isPlatformOpe
         redirect: 'error', signal: AbortSignal.timeout(5000),
       });
       if (!response.ok) return reply.code(502).send({ error: 'route_catalog_unavailable' });
-      const routes = catalogRoutes(await response.json(), region, currency);
-      if (!routes) return reply.code(502).send({ error: 'invalid_route_catalog' });
-      return { appId, accountKind: kind, region, currency, routes };
+      const payload = await response.json();
+      const routes = catalogRoutes(payload, region, currency);
+      const { unmeteredModelIds = [] } = payload ?? {};
+      if (!routes || !Array.isArray(unmeteredModelIds) || unmeteredModelIds.length > 2000 ||
+          unmeteredModelIds.some(id => typeof id !== 'string' || !id.trim() || id !== id.trim() || id.length > 128 || id.includes('\0'))) {
+        return reply.code(502).send({ error: 'invalid_route_catalog' });
+      }
+      const metered = new Set(routes.map(route => route.modelId));
+      return { appId, accountKind: kind, region, currency, routes,
+        unmeteredModelIds: [...new Set(unmeteredModelIds)].filter(id => !metered.has(id)).sort() };
     } catch {
       return reply.code(502).send({ error: 'route_catalog_unavailable' });
     }
