@@ -98,6 +98,18 @@ export async function verifyProductWorkflow({ app, pool, operator }) {
     await page.getByRole('link', { name: '返回子系统对接' }).click();
     await page.getByRole('link', { name: '管理模型路由与售价' }).click();
     await page.getByRole('heading', { name: '模型路由与售价' }).waitFor();
+    let unmeteredModelIds = ['glm-5.3', 'k3.1-pro'];
+    await page.route('**/route-pricing/catalog?*', route => route.fulfill({
+      json: { routes: [], unmeteredModelIds },
+    }));
+    const syncModels = button('从 LLMRouter 拉取可路由模型');
+    await syncModels.click();
+    await page.getByText('glm-5.3', { exact: true }).waitFor();
+    await page.getByText('k3.1-pro', { exact: true }).waitFor();
+    assert.equal(await button('发布不可变定价版本').isDisabled(), true);
+    unmeteredModelIds = [];
+    await syncModels.click();
+    await page.getByText('k3.1-pro', { exact: true }).waitFor({ state: 'detached' });
     await page.setViewportSize({ width: 390, height: 844 });
     for (const path of ['/', '/console', '/console/store', '/console/wallet', '/console/keys']) {
       await page.goto(origin + path);

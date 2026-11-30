@@ -46,3 +46,13 @@
 .admin-ap td summary { cursor: pointer; color: #086e78; }
 .admin-ap .ap-dialog { margin: auto; width: min(42rem, calc(100% - 2rem)); max-height: min(80vh, 48rem); overflow: auto; box-shadow: 0 12px 50px #142b3526; }
 .admin-ap .ap-dialog::backdrop { background: #142b3560; }
+
+.ap-discovered-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: .5rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}

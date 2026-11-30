@@ -166,7 +166,7 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [syncMessage, setSyncMessage] = useState('');
-  const gateway = new Map(catalog?.map(r => [r.routeId, r]));
+  const gateway = new Map(catalog?.routes.map(r => [r.routeId, r]));
   const enabled = routes.filter(r => r.enabled);
   const body = {
     accountKind: kind, creditsPerCurrency: Number(ratio), fxVersion,
@@ -195,7 +195,7 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
     setBusy('sync'); setError(''); setSyncMessage('');
     try {
       const { data: fresh } = await apiRequest(`${path}/catalog?kind=${kind}`);
-      setCatalog(fresh.routes);
+      setCatalog(fresh);
       setRoutes(previous => {
         // Drop only unselected candidates from a previous catalog. Published routes
         // and rows the operator already enabled or edited keep their pinned data.
@@ -205,7 +205,8 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
         return [...retained, ...fresh.routes.filter(r => !existing.has(r.routeId))
           .map(r => ({ ...r, fromCatalog: true, enabled: false, unihubMultiplier: '1', entitlementFilter: '' }))];
       });
-      setSyncMessage(`网关返回 ${fresh.routes.length} 条可路由模型记录。新路由可手动启用，已有路由可核对后升级锁版。`);
+      const modelCount = new Set(fresh.routes.map(r => r.modelId)).size + fresh.unmeteredModelIds.length;
+      setSyncMessage(`网关返回 ${modelCount} 个模型，${fresh.routes.length} 条已计量路由，${fresh.unmeteredModelIds.length} 个模型待接入计量。`);
     } catch (e) { setCatalog(null); setError(issue(e.code)); } finally { setBusy(''); }
   }
   async function publish() {
@@ -256,6 +257,11 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
         }} /></fieldset>}
       <p className="ap-muted">升级锁版并发布后，新预扣使用新费率。在途调用继续按原授权快照结算。</p>
     </section>
+    {catalog?.unmeteredModelIds.length > 0 && <section className="ap-panel ap-stack">
+      <h2>待接入计量的网关模型 <span className="admin-count">{catalog.unmeteredModelIds.length}</span></h2>
+      <p className="ap-muted">这些模型已在 LLMRouter 中可见。万流计费桥提供计量单位和费率版本后，即可在此配置应用售价。</p>
+      <ul className="ap-discovered-models">{catalog.unmeteredModelIds.map(id => <li key={id}><code>{id}</code></li>)}</ul>
+    </section>}
     <section className="ap-panel ap-stack"><header className="ap-row"><h2>定价版本快照预览</h2><span className="ap-tag">{enabled.length} 条启用路由</span></header>
       {snapshot ? <>{snapshot.effectiveAt === null && <p className="ap-muted">立即生效，服务器在发布时写入生效时刻。</p>}
         <pre>{JSON.stringify(snapshot, null, 2)}</pre></> : <p className="ap-inset">配置通过校验后可预览将要发布的快照。</p>}
