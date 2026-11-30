@@ -140,7 +140,9 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
 
   const billPath = '/admin/integrations/subsystems/billing';
   const anonymousBilling = await app.inject(billPath);
-  assert.ok(anonymousBilling.body.includes('/login?portal=' + encodeURIComponent(billPath.slice(1))));
+  const billingReturn = '?portal=' + encodeURIComponent(billPath.slice(1));
+  const anonymousPage = anonymousBilling.body.split('<template id="portal-data">')[0];
+  for (const path of ['/login', '/register']) assert.equal(anonymousPage.split('href="' + path + billingReturn + '"').length - 1, 2);
   const op = await signIn('operator', billPath.slice(1));
   assert.equal(op.returnTo, billPath);
   assert.equal((await app.inject('/internal/portals/operator')).statusCode, 401);

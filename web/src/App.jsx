@@ -127,7 +127,7 @@ export default function App({ initialPage, location = window.location }) {
     const loginQuery = operatorLoginQuery(route);
     return (
       <div className="min-h-screen bg-[#F3F8FA]">
-        <PublicHeader route={route} session={session} regionInfo={regionInfo} onNavigate={navigate} />
+        <PublicHeader route={route} session={session} regionInfo={regionInfo} onNavigate={navigate} loginQuery={loginQuery} />
         <div className="mx-auto max-w-md px-4 py-16 text-center space-y-4">
           <h1 className="text-xl font-bold text-[#142B35]">需要登录 UniHub</h1>
           <p className="text-sm text-[#142B35]/70">请先完成统一身份认证后再访问控制台或运营管理后台。</p>
