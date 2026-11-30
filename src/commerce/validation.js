@@ -67,19 +67,33 @@ export function validateDisplayJson(display) {
   return { name, description, benefits };
 }
 
+function validTierRank(rank) {
+  return Number.isSafeInteger(rank) && rank >= 0 && rank <= 100_000;
+}
+
+export function normalizePackEligibility(productType, rule) {
+  const packEligibility = rule?.packEligibility ?? 'active_member';
+  if (!PACK_ELIGIBILITIES.has(packEligibility)) return null;
+  if (packEligibility === 'min_tier_pro') {
+    if (productType !== 'credit_pack' || !validTierRank(rule.minTierRank)) return null;
+    return { packEligibility, minTierRank: rule.minTierRank };
+  }
+  return { packEligibility };
+}
+
 export function validateProductRule(productType, rule) {
   if (!PRODUCT_TYPES.has(productType) || !rule || typeof rule !== 'object' || Array.isArray(rule)) return null;
   const priceMinor = rule.priceMinor;
   if (!Number.isSafeInteger(priceMinor) || priceMinor < 0) return null;
 
-  const packEligibility = rule.packEligibility ?? 'active_member';
-  if (!PACK_ELIGIBILITIES.has(packEligibility)) return null;
+  const eligibility = normalizePackEligibility(productType, rule);
+  if (!eligibility) return null;
 
   if (productType === 'credit_pack') {
     const { packCredits, validDays } = rule;
     if (!Number.isSafeInteger(packCredits) || packCredits <= 0) return null;
     if (!Number.isSafeInteger(validDays) || validDays < 1 || validDays > 3650) return null;
-    return { priceMinor, packCredits, validDays, packEligibility };
+    return { priceMinor, packCredits, validDays, ...eligibility };
   }
 
   const { billingCycle, baseCredits, bonusCredits = 0, carryoverPolicy = 'expire_each_cycle', downgradePolicy = 'period_end', entitlementKeys = [] } = rule;
@@ -101,7 +115,7 @@ export function validateProductRule(productType, rule) {
     bonusCredits,
     carryoverPolicy,
     downgradePolicy,
-    packEligibility,
+    ...eligibility,
     entitlementKeys: [...new Set(normalizedKeys)],
   };
 }
@@ -111,7 +125,7 @@ export function validateDraftInput(body) {
   const { accountKind, productType, tierId, tierRank, rule, display } = body;
   if (!isValidAccountKind(accountKind) || !PRODUCT_TYPES.has(productType)) return null;
   if (typeof tierId !== 'string' || !TIER_ID_RE.test(tierId.trim())) return null;
-  if (!Number.isSafeInteger(tierRank) || tierRank < 0 || tierRank > 100_000) return null;
+  if (!validTierRank(tierRank)) return null;
   const validRule = validateProductRule(productType, rule);
   const validDisplay = validateDisplayJson(display);
   if (!validRule || !validDisplay) return null;

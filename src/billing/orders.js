@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { normalizePackEligibility } from '../commerce/validation.js';
 import { resolveCommerceVersion } from '../commerce/versions.js';
 import { transaction } from '../database.js';
 import { BillingError } from './errors.js';
@@ -87,6 +88,16 @@ async function readPurchaseAccount(connection, accountId, userId, appId) {
 
 function cardFromVersion(version, tierId) {
   return version?.cardsSnapshot?.find((card) => card.tierId === tierId) ?? null;
+}
+
+function checkPackEligibility(card, subscription) {
+  const policy = normalizePackEligibility('credit_pack', card.rule);
+  if (!policy) throw new BillingError('invalid_pack_eligibility', 409);
+  if (policy.packEligibility === 'any_user') return;
+  if (!subscription?.in_period) throw new BillingError('membership_required', 403);
+  if (policy.packEligibility === 'min_tier_pro' && subscription.tier_rank < policy.minTierRank) {
+    throw new BillingError('membership_tier_too_low', 403, { minTierRank: policy.minTierRank });
+  }
 }
 
 function priceToStore(snapshot, order) {
@@ -247,7 +258,7 @@ export async function createCheckout(pool, {
         return selected;
       })()
       : await resolveCommerceVersion(connection, {
-        appId: normalized.appId, accountKind: account.kind, region, at: new Date(),
+        appId: normalized.appId, accountKind: account.kind, region,
       });
     if (!version || version.accountKind !== account.kind || version.currency !== currency) {
       throw new BillingError('commerce_version_not_found', 404);
@@ -269,16 +280,26 @@ export async function createCheckout(pool, {
       throw new BillingError('order_type_requires_stage2c', 409);
     }
     const active = await connection.query(`
-      SELECT * FROM app_subscriptions
-      WHERE account_id = $1 AND app_id = $2 AND status = 'active'
+      SELECT *, period_start <= statement_timestamp() AND period_end > statement_timestamp() AS in_period
+      FROM app_subscriptions WHERE account_id = $1 AND app_id = $2 AND status = 'active'
       FOR UPDATE`, [accountId, normalized.appId]);
     const activeSubscription = active.rows[0] ?? null;
     if (orderType === 'subscribe' && activeSubscription) throw new BillingError('subscription_active', 409);
     if (orderType === 'seat_expand' && (!activeSubscription || account.kind !== 'enterprise')) {
       throw new BillingError('subscription_not_found', 409);
     }
-    if (productType === 'credit_pack' && card.rule?.packEligibility === 'active_member' && !activeSubscription) {
-      throw new BillingError('membership_required', 403);
+    if (productType === 'credit_pack') {
+      checkPackEligibility(card, activeSubscription);
+      if (normalized.versionId) {
+        // A resumed checkout keeps its quoted price. New purchases must also
+        // satisfy the eligibility of the pack that is currently on the shelf.
+        const live = await resolveCommerceVersion(connection, { appId: normalized.appId, accountKind: account.kind, region });
+        if (live?.id !== version.id) {
+          const current = live?.cardsSnapshot.find(item => card.cardId ? item.cardId === card.cardId : item.tierId === card.tierId);
+          if (current?.productType !== 'credit_pack') throw new BillingError('product_not_found', 404);
+          checkPackEligibility(current, activeSubscription);
+        }
+      }
     }
     const total = price * BigInt(normalized.quantity);
     const { rows: [wallet] } = await connection.query(
@@ -369,6 +390,7 @@ export async function processPendingOutbox(pool, { limit = 20, lagoConfig = null
   let processed = 0;
   const failed = [];
   const skippedIds = [];
+  const pausedTopics = [];
   while (processed + failed.length < max) {
     let row;
     let currentPendingId = null;
@@ -377,15 +399,20 @@ export async function processPendingOutbox(pool, { limit = 20, lagoConfig = null
         const { rows: [pending] } = await connection.query(`
           SELECT * FROM billing_outbox
           WHERE status = 'pending' AND next_retry_at <= statement_timestamp()
-            AND NOT (id = ANY($1::uuid[]))
-          ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [skippedIds]);
+            AND NOT (id = ANY($1::uuid[])) AND NOT (topic = ANY($2::text[]))
+          ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [skippedIds, pausedTopics]);
         if (!pending) return null;
         currentPendingId = pending.id;
         if (pending.topic === 'grant_entitlement') {
           await fulfillOrder(connection, pending.payload_json.orderId);
         } else {
           const handler = outboxHandlers.get(pending.topic);
-          if (handler) await handler(connection, pending.payload_json, { pool, lagoConfig });
+          const result = await handler?.(connection, pending.payload_json, { pool, lagoConfig });
+          if (result?.status === 'skipped') {
+            // A disabled integration keeps its durable jobs and retry budget until resumed.
+            pausedTopics.push(pending.topic);
+            return 'paused';
+          }
         }
         await connection.query(`
           UPDATE billing_outbox SET status = 'done', attempts = attempts + 1, last_error = NULL
@@ -412,7 +439,7 @@ export async function processPendingOutbox(pool, { limit = 20, lagoConfig = null
       continue;
     }
     if (!row) break;
-    processed++;
+    if (row !== 'paused') processed++;
   }
   return { processed, failed };
 }
