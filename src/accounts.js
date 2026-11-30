@@ -84,33 +84,24 @@ function validMember(update) {
     && ['canRecharge', 'canPurchase', 'hasSeat'].every((key) => typeof update[key] === 'boolean');
 }
 
-export function registerAccountRoutes(app, pool, auth, write, { isPlatformOperator = () => false, region, currency, allowSandboxSettle = true } = {}) {
-  app.get('/api/session', auth, async (request) => {
-    const context = await accountContext(pool, request.auth);
-    const platformOp = isPlatformOperator(request.auth);
-    const { rows: operatorApps } = await pool.query(`
-      SELECT a.id, a.name
-      FROM app_operators o
-      JOIN apps a ON a.id = o.app_id
-      WHERE o.user_id = $1
-      ORDER BY a.name ASC`, [request.auth.userId]);
-    return {
-      ...context,
-      region,
-      currency,
-      allowSandboxSettle: Boolean(allowSandboxSettle),
-      isPlatformOperator: platformOp,
-      operatorApps,
-    };
-  });
+export async function portalSession(pool, session, { isPlatformOperator, region, currency, allowSandboxSettle }) {
+  const [context, { rows: operatorApps }] = await Promise.all([
+    accountContext(pool, session),
+    pool.query(`
+      SELECT a.id, a.name FROM app_operators o JOIN apps a ON a.id = o.app_id
+      WHERE o.user_id = $1 ORDER BY a.name ASC`, [session.userId]),
+  ]);
+  return { ...context, region, currency, allowSandboxSettle: Boolean(allowSandboxSettle), isPlatformOperator: isPlatformOperator(session), operatorApps };
+}
 
-  app.get('/api/apps/public', async () => {
-    const { rows } = await pool.query(`
-      SELECT id, name, description FROM apps
-      WHERE enabled = true
-      ORDER BY name ASC`);
-    return { apps: rows, region, currency };
-  });
+export async function listPublicApps(pool) {
+  const { rows } = await pool.query('SELECT id, name, description FROM apps WHERE enabled = true ORDER BY name ASC');
+  return rows;
+}
+
+export function registerAccountRoutes(app, pool, auth, write, { isPlatformOperator = () => false, region, currency, allowSandboxSettle = true } = {}) {
+  app.get('/api/session', auth, request => portalSession(pool, request.auth, { isPlatformOperator, region, currency, allowSandboxSettle }));
+  app.get('/api/apps/public', async () => ({ apps: await listPublicApps(pool), region, currency }));
 
   app.post('/api/session/account', write, async (request, reply) => {
     const id = request.body?.accountId;

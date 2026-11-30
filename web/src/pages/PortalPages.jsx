@@ -34,7 +34,7 @@ function walletRecoveryPath(paymentOrderId, handoff) {
   return `/console/wallet?${params.toString()}`;
 }
 
-export function WalletPage({ session, onNavigate, handoff }) {
+export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
   const [wallet, setWallet] = useState(null);
   const [orders, setOrders] = useState([]);
   const [ledger, setLedger] = useState([]);
@@ -44,7 +44,7 @@ export function WalletPage({ session, onNavigate, handoff }) {
   const [checkoutSession, setCheckoutSession] = useState(null);
   const [pendingOrder, setPendingOrder] = useState(null);
   const [resumableOrder, setResumableOrder] = useState(null);
-  const requestedPaymentOrderId = new URLSearchParams(window.location.search).get('paymentOrderId');
+  const requestedPaymentOrderId = new URLSearchParams(locationSearch).get('paymentOrderId');
 
   const canRecharge = session.activeAccount?.kind !== 'enterprise' || Boolean(session.activeAccount?.canRecharge);
 

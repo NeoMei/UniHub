@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url';
 import secureSession from '@fastify/secure-session';
 import fastify from 'fastify';
 import * as oidc from 'openid-client';
-import { accountContext, registerAccountRoutes } from './accounts.js';
+import { accountContext, listPublicApps, portalSession, registerAccountRoutes } from './accounts.js';
 import {
   appHandoffPath,
+  appHandoffReturnUrl,
   appHandoffTarget,
   issueAppLogin,
   readAppHandoff,
@@ -58,10 +59,6 @@ const mimeByExt = new Map([
   ['.json', 'application/json; charset=utf-8'],
   ['.woff2', 'font/woff2'],
 ]);
-function renderSsrFallbackShell(context, failed) {
-  return `<div id="root">${renderPortalMain(context, failed)}</div>`;
-}
-
 export async function buildApp({
   origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(),
   paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
@@ -127,12 +124,13 @@ export async function buildApp({
   const write = { preHandler: [requireSession, verifyCsrf] };
   const isPlatformOperator = (session) => session.issuer === issuer.href && operatorSubjects.has(session.subject);
   registerAdminPortals(app, auth, readUserSession, isPlatformOperator);
-  registerAccountRoutes(app, pool, auth, write, {
+  const portalOptions = {
     isPlatformOperator,
     region,
     currency,
     allowSandboxSettle: paymentConfig?.allowSandboxSettle !== false,
-  });
+  };
+  registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAppRoutes(app, pool, auth, write, isPlatformOperator);
   registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, { region, currency });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });
@@ -141,17 +139,43 @@ export async function buildApp({
   registerGatewayBillingRoutes(app, pool, { region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates });
   registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig });
 
+  // Load the HTML and its matching renderer together for the lifetime of this service release.
+  const webIndex = await readFile(path.join(webDistDir, 'index.html'), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  const { renderPage } = await import('../web/dist/server/entry-server.cjs').catch(error => {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    return {};
+  });
+
   async function serveSpaOrPortal(request, reply) {
     const session = await readSession(pool, request.session.get('sessionId'));
-    const context = session ? await accountContext(pool, session) : null;
     const failed = request.query?.login === 'failed';
-    try {
-      const html = await readFile(path.join(webDistDir, 'index.html'), 'utf8');
-      const withShell = html.replace('<div id="root"></div>', renderSsrFallbackShell(context, failed));
-      return reply.type('text/html; charset=utf-8').send(withShell);
-    } catch {
-      return reply.type('text/html; charset=utf-8').send(renderPortal(context, failed));
+    if (!webIndex || !renderPage) {
+      const context = session ? await accountContext(pool, session) : null;
+      if (!webIndex) return reply.type('text/html; charset=utf-8').send(renderPortal(context, failed));
+      const fallback = `<div id="root"></div><noscript>${renderPortalMain(context, failed)}</noscript>`;
+      return reply.type('text/html; charset=utf-8').send(webIndex.replace('<div id="root"></div>', () => fallback));
     }
+
+    const hasHandoff = ['app_id', 'redirect_uri', 'action'].some(key => Object.hasOwn(request.query, key));
+    const [userSession, publicApps, handoff] = await Promise.all([
+      session ? portalSession(pool, session, portalOptions) : null,
+      listPublicApps(pool),
+      hasHandoff ? readAppHandoff(pool, request.query) : null,
+    ]);
+    const page = {
+      session: userSession, publicApps, regionInfo: { region, currency },
+      handoff: handoff && { ...handoff, returnUrl: appHandoffReturnUrl(handoff) },
+      handoffError: hasHandoff && !handoff,
+    };
+    const markup = renderPage(page, new URL(request.url, origin));
+    // Template text is inert. Escape HTML delimiters and entity starts in user-controlled strings.
+    const data = JSON.stringify(page).replace(/[<>&]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+    const shell = `<div id="root" class="spa-rendered">${markup}</div><template id="portal-data">${data}</template>`
+      + `<noscript><link rel="stylesheet" href="/portal.css">${renderPortalMain(userSession, failed)}</noscript>`;
+    return reply.type('text/html; charset=utf-8').send(webIndex.replace('<div id="root"></div>', () => shell));
   }
 
   app.get('/assets/*', async (request, reply) => {

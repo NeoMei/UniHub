@@ -98,7 +98,7 @@ export async function readAppHandoffReturnTo(pool, value) {
   return handoff ? appHandoffPath(handoff) : null;
 }
 
-function appHandoffReturnUrl(handoff) {
+export function appHandoffReturnUrl(handoff) {
   const separator = handoff.redirectUri.includes('?') ? '&' : '?';
   return `${handoff.redirectUri}${separator}${new URLSearchParams({ state: handoff.state })}`;
 }
