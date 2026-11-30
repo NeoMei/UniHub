@@ -184,6 +184,14 @@ test('Stage 2c (2c-1): 升级折算 3 组精算用例 (¥0 / ¥588 / 连续 A→
   assert.equal(upgB.json().returnedMinor, '58800');
   assert.equal(upgB.json().wallet.availableMinor, '58800');
 
+  // With credits left, show the last plan the member used, even if the earlier yearly plan ended later.
+  await ctx.pool.query("UPDATE app_subscriptions SET status = 'expired' WHERE account_id = $1 AND status = 'active'", [buyerB.activeAccountId]);
+  const overview = await ctx.req(buyerB, 'GET', '/api/billing/overview');
+  assert.equal(overview.statusCode, 200, overview.body);
+  const latest = overview.json().products.find(product => product.id === swApp.id).subscription;
+  assert.equal(latest.planName, 'Max 月付');
+  assert.equal(latest.status, 'expired');
+
   // --- Scenario C: Continuous A(¥99) + sooner-expiring credit_pack -> B(¥199) -> C(¥399) ---
   const buyerC = await ctx.signIn('buyer-case-c');
   await ctx.topUp(buyerC, 9900 + 3900 + 19900 + 39900, 'topup-c');

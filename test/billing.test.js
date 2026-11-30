@@ -116,7 +116,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY', paymentConfig = {} 
 
 async function seedMembershipProduct(req, operator, appId, {
   accountKind = 'personal', tierId = 'pro_monthly', priceMinor = 9900,
-  billingCycle = 'monthly', baseCredits = 2000, bonusCredits = 500,
+  billingCycle = 'monthly', baseCredits = 2000, bonusCredits = 500, displayName = tierId,
 } = {}) {
   const draft = await req(operator, 'POST', `/api/admin/apps/${appId}/product-drafts`, {
     accountKind,
@@ -124,7 +124,7 @@ async function seedMembershipProduct(req, operator, appId, {
     tierId,
     tierRank: 20,
     rule: { billingCycle, priceMinor, baseCredits, bonusCredits },
-    display: { name: tierId, description: 'Membership plan', benefits: ['Unified API access'] },
+    display: { name: displayName, description: 'Membership plan', benefits: ['Unified API access'] },
   });
   assert.equal(draft.statusCode, 201, draft.body);
   const pub = await req(operator, 'POST', `/api/admin/apps/${appId}/product-drafts/${draft.json().card.id}/publish`, {
@@ -1133,7 +1133,7 @@ test('Stage 2b (2b-2): 扣款后未发分崩溃恢复(outbox幂等)、账本不�
     name: 'AppCrashTest', redirectUris: ['https://app.example.test/cb'],
   })).json().app.id;
   await seedMembershipProduct(ctx.req, operator, appId, {
-    tierId: 'pro_yearly', billingCycle: 'yearly', priceMinor: 67200, baseCredits: 2000, bonusCredits: 500,
+    tierId: 'pro_yearly', displayName: '专业年付', billingCycle: 'yearly', priceMinor: 67200, baseCredits: 2000, bonusCredits: 500,
   });
 
   // Recharge via sandbox settle
@@ -1166,6 +1166,41 @@ test('Stage 2b (2b-2): 扣款后未发分崩溃恢复(outbox幂等)、账本不�
   const subs = (await ctx.req(user, 'GET', '/api/billing/subscriptions')).json().subscriptions;
   assert.equal(subs.length, 1);
   assert.equal(subs[0].billingCycle, 'yearly');
+  const overview = (await ctx.req(user, 'GET', '/api/billing/overview')).json();
+  assert.equal(overview.accountId, user.activeAccountId);
+  const product = overview.products.find(p => p.id === appId);
+  assert.equal(product.subscription.planName, '专业年付');
+  assert.equal(new Date(product.subscription.periodEnd).getTime(), new Date(subs[0].periodEnd).getTime());
+  assert.equal(product.availableUnits, credits.availableUnits);
+  assert.equal(product.heldUnits, credits.heldUnits);
+  assert.equal(product.settledUnits, credits.settledUnits);
+  async function overviewProduct(session) {
+    const response = await ctx.req(session, 'GET', '/api/billing/overview');
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().products.find(p => p.id === appId);
+  }
+  assert.equal(await overviewProduct(operator), undefined);
+
+  // A retired product stays visible while the account still has available or held credits.
+  await ctx.pool.query("UPDATE app_subscriptions SET status = 'expired' WHERE id = $1", [subs[0].id]);
+  await ctx.pool.query('UPDATE apps SET enabled = false WHERE id = $1', [appId]);
+  const retired = await overviewProduct(user);
+  assert.equal(retired.enabled, false);
+  assert.equal(retired.subscription.status, 'expired');
+  assert.equal(retired.availableUnits, credits.availableUnits);
+  const reserved = await ctx.req(user, 'POST', '/api/billing/credits/holds', {
+    appId, requestId: 'overview-inflight', authorizedUnits: credits.availableUnits, pricingSnapshot: {},
+  });
+  assert.equal(reserved.statusCode, 201, reserved.body);
+  const pending = await overviewProduct(user);
+  assert.equal(pending.availableUnits, '0');
+  assert.equal(pending.heldUnits, credits.availableUnits);
+  const settled = await ctx.req(user, 'POST', `/api/billing/credits/holds/${reserved.json().hold.id}/settle`, {
+    settledUnits: credits.availableUnits,
+  });
+  assert.equal(settled.statusCode, 200, settled.body);
+  assert.equal(await overviewProduct(user), undefined);
+
   const { rows: batchRows } = await ctx.pool.query(
     'SELECT source_type, expires_at FROM credit_batches WHERE subscription_id = $1', [subs[0].id],
   );
@@ -1286,6 +1321,16 @@ test('Stage 2b (2b-3 & 2b-4): 企业2席并发5人防超配、跨应用撤权隔
   const subs = (await ctx.req(owner, 'GET', '/api/billing/subscriptions')).json().subscriptions;
   const subA = subs.find((s) => s.appId === appA);
   const subB = subs.find((s) => s.appId === appB);
+  const enterpriseOverview = (await ctx.req(owner, 'GET', '/api/billing/overview')).json();
+  assert.equal(enterpriseOverview.accountId, entId);
+  for (const sub of [subA, subB]) {
+    const product = enterpriseOverview.products.find(p => p.id === sub.appId);
+    assert.equal(product.subscription.status, 'active');
+    assert.equal(product.subscription.seatCount, 2);
+    assert.equal(product.subscription.planName, sub.tierId);
+    const { balance } = (await ctx.req(owner, 'GET', `/api/billing/credits?appId=${sub.appId}`)).json();
+    assert.equal(product.availableUnits, balance.availableUnits);
+  }
 
   // 2b-3: 5 concurrent seat assignment requests on 2-seat App A -> exactly 2 succeed, 3 hit 409 seat_limit_reached
   const candidates = [owner, u1, u2, u3, u4];

@@ -5,6 +5,7 @@ import {
   creditBalance,
   holdCredits,
   listCreditLedger,
+  listProductBalances,
   releaseCredits,
   settleCredits,
 } from './credits.js';
@@ -26,6 +27,7 @@ import {
 } from './seats.js';
 import {
   recordChargeback,
+  readWallet,
   refundPaymentOrder,
   serializePayment,
   serializeWallet,
@@ -140,6 +142,15 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
     }
   });
 
+  app.get('/api/billing/overview', auth, async (request, reply) => {
+    try {
+      const { id } = await activeAccount(pool, request.auth);
+      const [wallet, products] = await Promise.all([readWallet(pool, id), listProductBalances(pool, id)]);
+      return { accountId: id, wallet: serializeWallet(wallet), products };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
   app.get('/api/billing/subscriptions', auth, async (request, reply) => {
     try {
       const account = await activeAccount(pool, request.auth);
