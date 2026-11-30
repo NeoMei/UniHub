@@ -1,0 +1,75 @@
+.admin-page {
+  --control-border: #bfced2;
+  --muted: #4d646e;
+  --accent: #086e78;
+  color: #142b35;
+}
+.admin-title { font-size: clamp(1.3rem, 2.2vw, 1.65rem); line-height: 1.3; font-weight: 700; letter-spacing: -.025em; }
+.admin-section-heading, .admin-section-actions, .admin-product-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.admin-section-heading { justify-content: space-between; gap: .75rem; }
+.admin-section-heading h2 { font-size: 1.125rem; font-weight: 650; }
+.admin-scope {
+  display: flex; align-items: end; flex-wrap: wrap; gap: 1rem 1.5rem; padding: 1rem 1.25rem;
+  background: white; border: 1px solid #d5e1e4; border-radius: 12px;
+}
+.admin-field { display: grid; gap: .375rem; min-width: 0; }
+.admin-field > span:first-child, .admin-edition legend { font-weight: 600; font-size: .78rem; line-height: 1.25; color: var(--muted); }
+.admin-scope > .admin-field { width: min(15rem, 100%); }
+.admin-field input, .admin-select select {
+  min-width: 0; width: 100%; height: 2.5rem; background: white; border: 1px solid var(--control-border);
+  border-radius: 7px; padding: 0 .75rem; font: inherit; font-size: .875rem; color: #142b35;
+}
+.admin-select { position: relative; display: block; min-width: 0; }
+.admin-select select { appearance: none; padding-right: 2.25rem; text-overflow: ellipsis; cursor: pointer; }
+.admin-select-icon, .admin-chevron { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; width: 16px; height: 16px; color: var(--muted); }
+.admin-select-icon { left: .75rem; color: var(--accent); }
+.admin-select-icon + select { padding-left: 2.25rem; }
+.admin-chevron { right: .75rem; width: 14px; }
+.admin-edition { min-width: 0; }
+.admin-edition legend { margin-bottom: .375rem; }
+.admin-segments { display: inline-flex; padding: 3px; height: 2.5rem; border: 1px solid #d2dfe1; border-radius: 8px; background: #eef4f4; }
+.admin-segments label { position: relative; display: flex; flex: 1; cursor: pointer; }
+.admin-segments input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.admin-segments span { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: .375rem; padding: 0 .875rem; border: 1px solid transparent; border-radius: 5px; color: var(--muted); font-size: .875rem; white-space: nowrap; }
+.admin-segments input:checked + span { background: white; border-color: #cadbdc; color: var(--accent); font-weight: 650; box-shadow: 0 1px 2px #193d4714; }
+.admin-action { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; min-height: 2.5rem; padding: .375rem .875rem; border-radius: 7px; background: white; border: 1px solid var(--control-border); color: #29444e; font-weight: 550; font-size: .875rem; line-height: 1.25; cursor: pointer; }
+.admin-action.primary { background: var(--accent); border-color: var(--accent); color: white; }
+.admin-action.accent { color: var(--accent); background: #eaf6f4; border-color: #b9d9d5; }
+.admin-action.quiet, .admin-action.danger { background: transparent; border-color: transparent; }
+.admin-action.danger { color: #9e3e3b; }
+.admin-action:hover:not(:disabled), .admin-action[aria-expanded=true].quiet, .admin-segments label:hover input:not(:checked) + span { background: #edf4f4; color: #17515b; }
+.admin-action.primary:hover:not(:disabled) { background: #055963; color: white; }
+.admin-action.danger:hover:not(:disabled) { background: #fcf0ef; color: #943330; }
+.admin-field input:hover:not(:disabled), .admin-select select:hover:not(:disabled) { border-color: #829ba3; }
+.admin-page :is(input:not([type=radio]), select, button, a):focus-visible, .admin-segments input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.admin-page :is(button,select):disabled { opacity: .55; cursor: default; }
+.admin-count { display: inline-block; padding: 0 .4rem; color: #485e67; background: #e9f0f2; border-radius: 4px; font-size: .75rem; font-variant-numeric: tabular-nums; vertical-align: middle; }
+.admin-product { min-width: 0; padding: 1.125rem 1.25rem .75rem; background: white; border: 1px solid #d5e1e4; border-radius: 12px; }
+.admin-product-header { display: flex; align-items: center; gap: .7rem; }
+.admin-product-icon { display: grid; flex: none; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 8px; color: #126d74; background: #e7f4f2; }
+.admin-product-icon.pack { color: #71522b; background: #f6f0e5; }
+.admin-status { display: inline-flex; align-items: center; gap: .35rem; margin-left: auto; flex: none; border-radius: 5px; padding: .2rem .45rem; font-size: .72rem; font-weight: 600; line-height: 1.3; background: #eef1f2; color: #53666c; }
+.admin-status::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.admin-status[data-state=published] { background: #e7f5ec; color: #296b48; }
+.admin-status[data-state=modified] { background: #fbf0d8; color: #855911; }
+.admin-price { margin: 1.125rem 0 .875rem; font-size: 1.65rem; font-weight: 650; line-height: 1.15; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+.admin-price span { margin-left: .375rem; font-size: .8rem; font-weight: 450; letter-spacing: 0; color: var(--muted); }
+.admin-product-facts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .75rem; margin-bottom: 1rem; }
+.admin-product-facts dt { font-size: .75rem; color: var(--muted); }
+.admin-product-facts dd { font-size: .94rem; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.admin-product-actions { padding-top: .625rem; border-top: 1px solid #e2ebed; }
+.admin-product-actions .admin-action { min-height: 2rem; font-size: .8rem; }
+.admin-empty { padding: 1.25rem; border: 1px dashed #c9d8dd; border-radius: 10px; font-size: .875rem; color: var(--muted); background: white; }
+@media (max-width: 520px) {
+  .admin-scope { padding: .875rem; gap: .75rem; }
+  .admin-scope > .admin-field, .admin-edition, .admin-segments { width: 100%; }
+  .admin-product { padding-inline: 1rem; }
+}
+@media (pointer: coarse) {
+  .admin-action, .admin-product-actions .admin-action, .admin-field input, .admin-select select, .admin-segments { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .admin-segments input:checked + span { border-color: Highlight; }
+  .admin-select select { appearance: auto; }
+  .admin-chevron { display: none; }
+}

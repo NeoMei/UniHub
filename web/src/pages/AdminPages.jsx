@@ -1,6 +1,8 @@
 import { deepSeekFlashRoute } from '../../../src/commerce/deepseek-pricing.js';
 import React, { useEffect, useState } from 'react';
 import { History, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AdminField, AdminProductScope, AdminSelect } from '../components/AdminControls.jsx';
+import { AdminProductCard } from '../components/AdminProductCard.jsx';
 import { apiRequest, formatDateTime, formatMoney } from '../lib/api.js';
 
 export function AdminAppsPage({ session }) {
@@ -40,22 +42,20 @@ export function AdminAppsPage({ session }) {
   }
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-xl font-bold text-[#142B35]">应用登记与凭证管理</h1>
+    <div className="admin-page space-y-6">
+      <h1 className="admin-title">应用登记与凭证管理</h1>
       {errMsg && <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errMsg}</div>}
       {secretBanner && <div className="rounded-xl border border-[#35C4A3] bg-[#35C4A3]/10 p-4 font-mono text-xs break-all">{secretBanner}</div>}
 
       {session.isPlatformOperator && (
         <form onSubmit={createApp} className="rounded-2xl border border-[#DEE8EC] bg-white p-5 grid gap-3 sm:grid-cols-3 items-end">
-          <div>
-            <label className="mb-1 block text-xs text-[#142B35]/70">应用名称</label>
-            <input value={name} onChange={(e) => setName(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm" required />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs text-[#142B35]/70">回调地址 (Redirect URI)</label>
-            <input value={redirectUri} onChange={(e) => setRedirectUri(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm" required />
-          </div>
-          <button type="submit" className="inline-flex items-center justify-center gap-1 rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
+          <AdminField label="应用名称">
+            <input value={name} onChange={(e) => setName(e.target.value)} required />
+          </AdminField>
+          <AdminField label="回调地址 (Redirect URI)">
+            <input value={redirectUri} onChange={(e) => setRedirectUri(e.target.value)} required />
+          </AdminField>
+          <button type="submit" className="admin-action primary">
             <Plus className="h-4 w-4" /> 登记新应用
           </button>
         </form>
@@ -69,7 +69,7 @@ export function AdminAppsPage({ session }) {
               <div className="font-mono text-xs text-[#142B35]/60">ID: {app.id} · 版本数: {app.publishedVersionCount ?? 0}</div>
             </div>
             {session.isPlatformOperator && (
-              <button type="button" onClick={() => rotateSecret(app.id)} className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEE8EC] px-3 py-1.5 text-xs font-medium hover:border-[#087F8C]">
+              <button type="button" onClick={() => rotateSecret(app.id)} className="admin-action">
                 <RefreshCw className="h-3.5 w-3.5" /> 轮换 Client Secret
               </button>
             )}
@@ -81,12 +81,20 @@ export function AdminAppsPage({ session }) {
 }
 
 export function AdminCommercePage({ session }) {
-  const [apps, setApps] = useState([]);
-  const [appId, setAppId] = useState('');
-  const [kind, setKind] = useState('personal');
-  const [drafts, setDrafts] = useState([]);
+  return (
+    <AdminProductScope title="商品管理">
+      {(appId, kind) => <CommerceCards session={session} appId={appId} kind={kind} />}
+    </AdminProductScope>
+  );
+}
+
+function CommerceCards({ session, appId, kind }) {
+  const [drafts, setDrafts] = useState(null);
   const [versions, setVersions] = useState([]);
   const [showVersions, setShowVersions] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const [productType, setProductType] = useState('membership');
   const [billingCycle, setBillingCycle] = useState('monthly');
   const [validDays, setValidDays] = useState(90);
@@ -97,16 +105,9 @@ export function AdminCommercePage({ session }) {
   const [displayName, setDisplayName] = useState('Pro 月付');
   const [msg, setMsg] = useState('');
 
-  useEffect(() => {
-    apiRequest('/api/admin/apps').then((res) => {
-      const list = res.data.apps ?? [];
-      setApps(list);
-      if (list[0]) setAppId(list[0].id);
-    }).catch(() => {});
-  }, []);
-
   async function loadDrafts() {
-    if (!appId) return;
+    setDrafts(null);
+    setError('');
     const [d, v] = await Promise.all([
       apiRequest(`/api/admin/apps/${appId}/product-drafts?kind=${kind}`),
       apiRequest(`/api/admin/apps/${appId}/versions?type=commerce`),
@@ -115,7 +116,7 @@ export function AdminCommercePage({ session }) {
     setVersions(v.data.versions ?? []);
   }
 
-  useEffect(() => { loadDrafts().catch(() => {}); }, [appId, kind]);
+  useEffect(() => { loadDrafts().catch(e => setError(e.message)); }, [appId, kind]);
 
   async function createCard(e) {
     e.preventDefault();
@@ -126,6 +127,9 @@ export function AdminCommercePage({ session }) {
     const benefitText = isPack
       ? `${validDays} 天有效期，到账 ${baseCredits} 积分`
       : `每${billingCycle === 'yearly' ? '年按月' : '月'} ${baseCredits} + ${bonusCredits} 积分`;
+    setBusy(true);
+    setError('');
+    setMsg('');
     try {
       await apiRequest(`/api/admin/apps/${appId}/product-drafts`, {
         method: 'POST',
@@ -139,14 +143,20 @@ export function AdminCommercePage({ session }) {
           display: { name: displayName, description: `${displayName} ${isPack ? '积分包' : '订阅方案'}`, benefits: [benefitText] },
         },
       });
-      setMsg('草稿已新建（未发布状态，不影响线上在售商品）。');
+      setMsg('草稿已创建。');
+      setShowForm(false);
       await loadDrafts();
     } catch (err) {
-      setMsg(err.message);
+      setError(err.message);
+    } finally {
+      setBusy(false);
     }
   }
 
   async function deleteDraft(cardId) {
+    setBusy(true);
+    setError('');
+    setMsg('');
     try {
       await apiRequest(`/api/admin/apps/${appId}/product-drafts/${cardId}`, {
         method: 'DELETE', csrf: session.csrf,
@@ -154,11 +164,16 @@ export function AdminCommercePage({ session }) {
       setMsg('草稿卡已删除。');
       await loadDrafts();
     } catch (err) {
-      setMsg(err.message);
+      setError(err.message);
+    } finally {
+      setBusy(false);
     }
   }
 
   async function publishSingle(cardId, action) {
+    setBusy(true);
+    setError('');
+    setMsg('');
     try {
       await apiRequest(`/api/admin/apps/${appId}/product-drafts/${cardId}/${action}`, {
         method: 'POST', csrf: session.csrf, body: {},
@@ -166,125 +181,127 @@ export function AdminCommercePage({ session }) {
       setMsg(action === 'publish' ? '单卡已独立上架生成不可变版本快照。' : '单卡已独立下架，历史订单仍可回读原版本。');
       await loadDrafts();
     } catch (err) {
-      setMsg(err.message);
+      setError(err.message);
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-xl font-bold text-[#142B35]">商品配置与单卡独立上下架</h1>
-        <div className="flex items-center gap-2">
-          <select value={appId} onChange={(e) => setAppId(e.target.value)} className="rounded-xl border border-[#DEE8EC] bg-white px-3 py-1.5 text-sm">
-            {apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
-          <select value={kind} onChange={(e) => setKind(e.target.value)} className="rounded-xl border border-[#DEE8EC] bg-white px-3 py-1.5 text-sm">
-            <option value="personal">个人版商品卡</option>
-            <option value="enterprise">企业版商品卡</option>
-          </select>
-          <button type="button" onClick={() => setShowVersions(!showVersions)} className="inline-flex items-center gap-1 rounded-xl border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium">
-            <History className="h-3.5 w-3.5" /> 历史版本 ({versions.length})
+    <section aria-labelledby="product-cards-heading" className="space-y-4">
+      <div className="admin-section-heading">
+        <h2 id="product-cards-heading">商品卡 {drafts && <span className="admin-count">{drafts.length}</span>}</h2>
+        <div className="admin-section-actions">
+          <button type="button" className="admin-action quiet" aria-expanded={showVersions} aria-controls="commerce-history"
+            disabled={!drafts} onClick={() => setShowVersions(open => !open)}>
+            <History aria-hidden="true" size={16} /> 历史版本 <span className="admin-count">{versions.length}</span>
+          </button>
+          <button type="button" className="admin-action primary" aria-expanded={showForm} aria-controls="commerce-create"
+            disabled={!drafts || busy} onClick={() => setShowForm(open => !open)}>
+            <Plus aria-hidden="true" size={16} /> 新建草稿
           </button>
         </div>
       </div>
 
-      {msg && <div className="rounded-xl border border-[#35C4A3] bg-[#35C4A3]/10 p-3 text-sm">{msg}</div>}
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+      {msg && <div role="status" className="rounded-lg border border-[#b8dcd5] bg-[#edf8f4] p-3 text-sm">{msg}</div>}
 
       {showVersions && (
-        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2">
-          <div className="text-sm font-bold">不可变历史版本快照</div>
-          {versions.map((v) => (
-            <div key={v.id} className="rounded-xl bg-[#F3F8FA] p-3 text-xs flex justify-between">
-              <span className="font-mono">{v.versionCode}</span>
-              <span>{v.changeSummary} · {formatDateTime(v.effectiveAt)}</span>
-            </div>
-          ))}
-        </div>
+        <section id="commerce-history" aria-label="应用版本历史" className="rounded-xl border border-[#d5e1e4] bg-white p-5">
+          <h3 className="mb-2 font-semibold">应用版本历史</h3>
+          {versions.length === 0 && <p className="text-sm text-[#4d646e]">此应用还没有发布记录。</p>}
+          <ul className="divide-y divide-[#e2ebed]">
+            {versions.map(v => (
+              <li key={v.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5 text-sm">
+                <div className="min-w-0 break-words">{v.changeSummary}<div className="break-all font-mono text-xs text-[#536b76]">{v.versionCode}</div></div>
+                <time className="text-xs text-[#536b76]">{formatDateTime(v.effectiveAt)}</time>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
-      <form onSubmit={createCard} className="rounded-2xl border border-[#DEE8EC] bg-white p-5 grid gap-3 sm:grid-cols-4 items-end">
-        <div>
-          <label className="mb-1 block text-xs">商品类型</label>
-          <select value={productType} onChange={(e) => setProductType(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-2.5 py-1.5 text-sm">
-            <option value="membership">订阅会员</option>
-            <option value="credit_pack">加量积分包</option>
-          </select>
+      {showForm && <form id="commerce-create" onSubmit={createCard} className="rounded-xl border border-[#d5e1e4] bg-white p-5">
+        <h3 className="mb-4 font-semibold">新建商品草稿</h3>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <AdminField label="商品类型">
+            <AdminSelect value={productType} onChange={(e) => setProductType(e.target.value)}>
+              <option value="membership">订阅会员</option>
+              <option value="credit_pack">加量积分包</option>
+            </AdminSelect>
+          </AdminField>
+          <AdminField label="Tier ID">
+            <input value={tierId} onChange={(e) => setTierId(e.target.value)} required />
+          </AdminField>
+          <AdminField label="对客名称">
+            <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
+          </AdminField>
+          <AdminField label="单价（最小货币单位）">
+            <input type="number" min="0" value={priceMinor} onChange={(e) => setPriceMinor(e.target.value)} required />
+          </AdminField>
+          <AdminField label={productType === 'credit_pack' ? '包内积分' : '基础积分'}>
+            <input type="number" min="0" value={baseCredits} onChange={(e) => setBaseCredits(e.target.value)} required />
+          </AdminField>
+          {productType === 'membership' ? (
+            <>
+              <AdminField label="赠送积分">
+                <input type="number" min="0" value={bonusCredits} onChange={(e) => setBonusCredits(e.target.value)} required />
+              </AdminField>
+              <AdminField label="计费周期">
+                <AdminSelect value={billingCycle} onChange={(e) => setBillingCycle(e.target.value)}>
+                  <option value="monthly">按月</option>
+                  <option value="yearly">按年</option>
+                </AdminSelect>
+              </AdminField>
+            </>
+          ) : (
+            <AdminField label="有效天数">
+              <input type="number" min="1" value={validDays} onChange={(e) => setValidDays(e.target.value)} required />
+            </AdminField>
+          )}
         </div>
-        <div><label className="mb-1 block text-xs">Tier ID</label><input value={tierId} onChange={(e) => setTierId(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-2.5 py-1.5 text-sm" required /></div>
-        <div><label className="mb-1 block text-xs">对客名称</label><input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-2.5 py-1.5 text-sm" required /></div>
-        <div><label className="mb-1 block text-xs">单价（最小货币单位）</label><input type="number" min="0" value={priceMinor} onChange={(e) => setPriceMinor(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-2.5 py-1.5 text-sm" required /></div>
-        <div><label className="mb-1 block text-xs">{productType === 'credit_pack' ? '包内积分' : '基础积分'}</label><input type="number" min="0" value={baseCredits} onChange={(e) => setBaseCredits(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-2.5 py-1.5 text-sm" required /></div>
-        {productType === 'membership' ? (
-          <>
-            <div><label className="mb-1 block text-xs">赠送积分</label><input type="number" min="0" value={bonusCredits} onChange={(e) => setBonusCredits(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-2.5 py-1.5 text-sm" required /></div>
-            <div>
-              <label className="mb-1 block text-xs">计费周期</label>
-              <select value={billingCycle} onChange={(e) => setBillingCycle(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-2.5 py-1.5 text-sm">
-                <option value="monthly">按月 (monthly)</option>
-                <option value="yearly">按年 (yearly)</option>
-              </select>
-            </div>
-          </>
-        ) : (
-          <div><label className="mb-1 block text-xs">有效天数</label><input type="number" min="1" value={validDays} onChange={(e) => setValidDays(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-2.5 py-1.5 text-sm" required /></div>
-        )}
-        <button type="submit" className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">新增草稿卡</button>
-      </form>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="submit" disabled={busy || !drafts} className="admin-action primary">保存草稿</button>
+          <button type="button" disabled={busy} className="admin-action" onClick={() => setShowForm(false)}>收起</button>
+        </div>
+      </form>}
 
-      <div className="grid gap-4 md:grid-cols-2">
-        {drafts.map((c) => (
-          <div key={c.id} className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="font-bold">{c.display?.name} <span className="font-mono text-xs text-[#142B35]/60">({c.tierId})</span></div>
-              <span className="rounded-full bg-[#F3F8FA] px-2.5 py-0.5 text-xs font-semibold text-[#087F8C]">{c.publishStatus}</span>
-            </div>
-            <div className="text-xs text-[#142B35]/70">
-              本区定价：{formatMoney(c.rule.priceMinor, session.currency)} · {c.productType === 'credit_pack'
-                ? `积分 ${c.rule.packCredits} · ${c.rule.validDays}天`
-                : `基础 ${c.rule.baseCredits} + 赠送 ${c.rule.bonusCredits ?? 0} 积分 (${c.rule.billingCycle})`}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => publishSingle(c.id, 'publish')} className="rounded-lg bg-[#087F8C] px-3 py-1.5 text-xs font-semibold text-white">
-                {c.publishStatus === 'published' ? '重新发布' : '单卡上架'}
-              </button>
-              {c.publishStatus === 'published' ? (
-                <button type="button" onClick={() => publishSingle(c.id, 'unpublish')} className="rounded-lg border border-red-200 px-3 py-1.5 text-xs text-red-700">
-                  单卡下架
-                </button>
-              ) : (
-                <button type="button" onClick={() => deleteDraft(c.id)} className="rounded-lg border border-red-200 px-3 py-1.5 text-xs text-red-700">
-                  删除草稿
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
+      {drafts === null ? (
+        <div className="admin-empty">
+          {error ? <button type="button" className="admin-action" onClick={() => loadDrafts().catch(e => setError(e.message))}>重新读取</button> : '正在读取商品卡…'}
+        </div>
+      ) : drafts.length === 0 ? (
+        <p className="admin-empty">当前应用的{kind === 'personal' ? '个人版' : '企业版'}暂无商品卡。</p>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {drafts.map(card => <AdminProductCard key={card.id} card={card} currency={session.currency} busy={busy} onPublish={publishSingle} onDelete={deleteDraft} />)}
+        </div>
+      )}
+    </section>
   );
 }
 
 export function AdminPricingPage({ session }) {
+  return (
+    <AdminProductScope title="模型路由与售价">
+      {(appId, kind) => <RoutePricing session={session} appId={appId} kind={kind} />}
+    </AdminProductScope>
+  );
+}
+
+function RoutePricing({ session, appId, kind }) {
   const isUs = session.region === 'us';
-  const [apps, setApps] = useState([]);
-  const [appId, setAppId] = useState('');
-  const [kind, setKind] = useState('personal');
-  const [activeVer, setActiveVer] = useState(null);
+  const [activeVer, setActiveVer] = useState();
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
   const [cpc, setCpc] = useState(isUs ? 1500 : 200);
   const [msg, setMsg] = useState('');
 
-  useEffect(() => {
-    apiRequest('/api/admin/apps').then((res) => {
-      const list = res.data.apps ?? [];
-      setApps(list);
-      if (list[0]) setAppId(list[0].id);
-    }).catch(() => {});
-  }, []);
-
   async function loadPricing() {
-    if (!appId) return;
+    setError('');
+    setActiveVer(undefined);
     const res = await apiRequest(`/api/admin/apps/${appId}/route-pricing?kind=${kind}`);
-    setActiveVer(res.data.activeVersion);
+    setActiveVer(res.data.activeVersion ?? null);
     if (res.data.activeVersion?.creditsPerCurrency) {
       setCpc(res.data.activeVersion.creditsPerCurrency);
     } else {
@@ -292,9 +309,12 @@ export function AdminPricingPage({ session }) {
     }
   }
 
-  useEffect(() => { loadPricing().catch(() => {}); }, [appId, kind, isUs]);
+  useEffect(() => { loadPricing().catch(e => setError(e.message)); }, [appId, kind, isUs]);
 
   async function publishDefaultFiveRoutes() {
+    setSaving(true);
+    setMsg('');
+    setError('');
     try {
       await apiRequest(`/api/admin/apps/${appId}/route-pricing/publish`, {
         method: 'POST',
@@ -315,39 +335,30 @@ export function AdminPricingPage({ session }) {
       setMsg('已校验最小计费粒度并发布云端 API 路由定价版本。');
       await loadPricing();
     } catch (err) {
-      setMsg(err.message);
+      setError(err.message);
+    } finally {
+      setSaving(false);
     }
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-xl font-bold text-[#142B35]">4D 模型路由与售价版本管理</h1>
-        <div className="flex gap-2">
-          <select value={appId} onChange={(e) => setAppId(e.target.value)} className="rounded-xl border border-[#DEE8EC] bg-white px-3 py-1.5 text-sm">
-            {apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
-          <select value={kind} onChange={(e) => setKind(e.target.value)} className="rounded-xl border border-[#DEE8EC] bg-white px-3 py-1.5 text-sm">
-            <option value="personal">个人费率</option>
-            <option value="enterprise">企业费率</option>
-          </select>
-        </div>
-      </div>
-
-      {msg && <div className="rounded-xl border border-[#35C4A3] bg-[#35C4A3]/10 p-3 text-sm">{msg}</div>}
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+        {error} {activeVer === undefined && <button className="admin-action" onClick={() => loadPricing().catch(e => setError(e.message))}>重新读取</button>}
+      </div>}
+      {msg && <div role="status" className="rounded-lg border border-[#b8dcd5] bg-[#edf8f4] p-3 text-sm">{msg}</div>}
 
       <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <label className="mb-1 block text-xs text-[#142B35]/70">每本位币换算积分 (creditsPerCurrency)</label>
-          <input type="number" value={cpc} onChange={(e) => setCpc(e.target.value)} className="w-40 rounded-xl border border-[#DEE8EC] px-3 py-1.5 text-sm" />
-        </div>
-        <button type="button" onClick={publishDefaultFiveRoutes} className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
+        <AdminField label="每单位本位币可兑换积分">
+          <input type="number" value={cpc} onChange={(e) => setCpc(e.target.value)} />
+        </AdminField>
+        <button type="button" onClick={publishDefaultFiveRoutes} disabled={saving || activeVer === undefined} className="admin-action primary">
           发布云端路由基线定价
         </button>
       </div>
 
       <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2 overflow-x-auto">
-        <div className="text-xs font-semibold text-[#142B35]/60">当前生效版本：{activeVer?.versionCode ?? '未发布'}</div>
+        <div className="text-xs font-semibold text-[#142B35]/60">当前生效版本：{activeVer === undefined ? '—' : activeVer?.versionCode ?? '未发布'}</div>
         <table className="w-full text-left text-sm">
           <thead>
             <tr className="border-b border-[#DEE8EC] text-xs text-[#142B35]/60">
@@ -426,8 +437,8 @@ export function AdminOperationsPage({ session }) {
   }
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-xl font-bold text-[#142B35]">平台对账、运维调度与非密钥配置</h1>
+    <div className="admin-page space-y-6">
+      <h1 className="admin-title">平台对账、运维调度与非密钥配置</h1>
       {msg && <div className="rounded-xl border border-[#35C4A3] bg-[#35C4A3]/10 p-3 text-sm">{msg}</div>}
 
       <nav aria-label="服务后台" className="flex flex-wrap gap-3">
@@ -436,21 +447,21 @@ export function AdminOperationsPage({ session }) {
           ['/auth', 'Logto 管理控制台'],
           ['/paylab', 'Lago 账单后台'],
         ].map(([href, label]) => (
-          <a key={href} href={href} className="rounded-xl border border-[#DEE8EC] bg-white px-4 py-2 text-sm font-medium text-[#087F8C] hover:border-[#087F8C]">{label}</a>
+          <a key={href} href={href} className="admin-action">{label}</a>
         ))}
       </nav>
 
       <div className="grid gap-4 sm:grid-cols-4">
-        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-4"><div className="text-xs text-[#142B35]/65">现金/积分守恒状态</div><div className="mt-1 text-lg font-bold text-[#087F8C]">{recon?.ok ? '100% 守恒一致' : '异常待核'}</div></div>
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-4"><div className="text-xs text-[#142B35]/65">现金/积分守恒状态</div><div className="mt-1 text-lg font-bold text-[#087F8C]">{recon ? (recon.ok ? '守恒一致' : '异常待核') : '—'}</div></div>
         <div className="rounded-2xl border border-[#DEE8EC] bg-white p-4"><div className="text-xs text-[#142B35]/65">生效订阅数</div><div className="mt-1 text-lg font-bold">{overview?.activeSubscriptionsCount ?? '--'}</div></div>
         <div className="rounded-2xl border border-[#DEE8EC] bg-white p-4"><div className="text-xs text-[#142B35]/65">在途预扣数</div><div className="mt-1 text-lg font-bold">{overview?.openHoldsCount ?? '--'}</div></div>
         <div className="rounded-2xl border border-[#DEE8EC] bg-white p-4"><div className="text-xs text-[#142B35]/65">平台差异记录</div><div className="mt-1 text-lg font-bold">{overview?.platformDifferencesCount ?? '--'}</div></div>
       </div>
 
       <div className="flex flex-wrap gap-3">
-        <button type="button" onClick={() => runAction('/api/internal/billing/outbox/process', 'Outbox 队列重放')} className="rounded-xl bg-[#087F8C] px-4 py-2 text-xs font-semibold text-white">执行 Outbox 队列</button>
-        <button type="button" onClick={() => runAction('/api/internal/billing/renewals/process', '订阅续费与按月发分')} className="rounded-xl border border-[#DEE8EC] bg-white px-4 py-2 text-xs font-semibold">执行续费检查</button>
-        <button type="button" onClick={() => runAction('/api/internal/billing/holds/reconcile', '超期预扣巡检')} className="rounded-xl border border-[#DEE8EC] bg-white px-4 py-2 text-xs font-semibold">巡检超期预扣</button>
+        <button type="button" onClick={() => runAction('/api/internal/billing/outbox/process', 'Outbox 队列重放')} className="admin-action primary">执行 Outbox 队列</button>
+        <button type="button" onClick={() => runAction('/api/internal/billing/renewals/process', '订阅续费与按月发分')} className="admin-action">执行续费检查</button>
+        <button type="button" onClick={() => runAction('/api/internal/billing/holds/reconcile', '超期预扣巡检')} className="admin-action">巡检超期预扣</button>
       </div>
 
       {failedLago.length > 0 && (
@@ -464,7 +475,7 @@ export function AdminOperationsPage({ session }) {
               <button
                 type="button"
                 onClick={() => runAction(`/api/admin/lago/retry/${o.id}`, `重试开票 ${o.orderNo}`)}
-                className="rounded-lg bg-[#087F8C] px-3 py-1 text-xs font-semibold text-white"
+                className="admin-action primary"
               >
                 重试开票
               </button>
@@ -474,15 +485,13 @@ export function AdminOperationsPage({ session }) {
       )}
 
       <form onSubmit={saveSetting} className="rounded-2xl border border-[#DEE8EC] bg-white p-5 grid gap-3 sm:grid-cols-3 items-end">
-        <div>
-          <label className="mb-1 block text-xs">参数键（禁止密钥/证书名）</label>
-          <input value={settingKey} onChange={(e) => setSettingKey(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm" required />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs">参数值</label>
-          <input value={settingVal} onChange={(e) => setSettingVal(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm" required />
-        </div>
-        <button type="submit" className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">保存运行配置</button>
+        <AdminField label="参数键（禁止密钥/证书名）">
+          <input value={settingKey} onChange={(e) => setSettingKey(e.target.value)} required />
+        </AdminField>
+        <AdminField label="参数值">
+          <input value={settingVal} onChange={(e) => setSettingVal(e.target.value)} required />
+        </AdminField>
+        <button type="submit" className="admin-action primary">保存运行配置</button>
       </form>
 
       {settings.length > 0 && (
