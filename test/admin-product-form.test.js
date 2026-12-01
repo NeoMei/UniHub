@@ -11,8 +11,10 @@ const pack = {
 
 test('商品表单匹配服务端规则，金额可精确往返，字段错误保留原输入', () => {
   for (const product of [pack, {
+    ...pack, rule: { priceMinor: 5000, packCredits: 1000, validMonths: 1 },
+  }, {
     ...pack, accountKind: 'enterprise', productType: 'membership',
-    rule: { priceMinor: Number.MAX_SAFE_INTEGER, billingCycle: 'yearly', baseCredits: 0, entitlementKeys: ['app:key=on'] },
+    rule: { priceMinor: Number.MAX_SAFE_INTEGER, recurringPriceMinor: 67200, billingCycle: 'yearly', baseCredits: 0, entitlementKeys: ['app:key=on'] },
   }]) {
     const form = toProductForm(product);
     const { card, errors } = readProductForm(form, product.accountKind);

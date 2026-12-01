@@ -1,3 +1,4 @@
+import { subscriptionPriceMinor } from '../commerce/validation.js';
 import { randomUUID } from 'node:crypto';
 import { resolveCommerceVersion } from '../commerce/versions.js';
 import { isUuid, transaction } from '../database.js';
@@ -79,7 +80,7 @@ export async function quoteSeatExpansion(pool, {
   const rule = order?.snapshot_json?.card?.rule;
   if (!rule) throw new BillingError('subscription_snapshot_missing', 409);
 
-  const unitPrice = BigInt(rule.priceMinor);
+  const unitPrice = BigInt(order.snapshot_json.unitPriceMinor ?? rule.priceMinor);
   const unitMonthMinor = sub.billing_cycle === 'yearly' ? unitPrice / 12n : unitPrice;
   const { curEnd, tCur, tRem, mFuture } = cycleBounds(sub, now);
   const calc = computeSeatExpansionProration({
@@ -126,7 +127,7 @@ export async function executeSeatExpansion(pool, {
     const rule = card?.rule;
     if (!rule) throw new BillingError('subscription_snapshot_missing', 409);
 
-    const unitPrice = BigInt(rule.priceMinor);
+    const unitPrice = BigInt(sourceOrder.snapshot_json.unitPriceMinor ?? rule.priceMinor);
     const unitMonthMinor = sub.billing_cycle === 'yearly' ? unitPrice / 12n : unitPrice;
     const { curEnd, tCur, tRem, mFuture } = cycleBounds(sub, now);
     const calc = computeSeatExpansionProration({
@@ -409,7 +410,7 @@ export async function processRenewalCycle(pool, { now = new Date(), region, curr
         continue;
       }
 
-      const unitPrice = BigInt(targetCard.rule.priceMinor);
+      const unitPrice = BigInt(subscriptionPriceMinor(targetCard.rule, sub.auto_renew));
       const totalPrice = unitPrice * BigInt(targetQuantity);
       const authCap = sub.authorized_renew_price_minor === null ? null : BigInt(sub.authorized_renew_price_minor);
 

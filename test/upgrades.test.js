@@ -156,7 +156,7 @@ test('Stage 2c (2c-1): 升级折算 3 组精算用例 (¥0 / ¥588 / 连续 A→
   // --- Scenario B: ¥672 yearly -> advance 1 month, consume 1000M base -> upgrade Max returns ¥588 (58800分) ---
   const buyerB = await ctx.signIn('buyer-case-b');
   await ctx.topUp(buyerB, 67200 + 19900, 'topup-b');
-  await ctx.req(buyerB, 'POST', '/api/billing/checkout', { appId: swApp.id, tierId: 'pro_yearly', quantity: 1 });
+  await ctx.req(buyerB, 'POST', '/api/billing/checkout', { appId: swApp.id, tierId: 'pro_yearly', quantity: 1, autoRenew: true });
   await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
 
   // Advance clock by 32 days past period_start so renewal processor grants cycle 1 (month 2)
@@ -192,9 +192,9 @@ test('Stage 2c (2c-1): 升级折算 3 组精算用例 (¥0 / ¥588 / 连续 A→
   assert.equal(latest.planName, 'Max 月付');
   assert.equal(latest.status, 'expired');
 
-  // --- Scenario C: Continuous A(¥99) + sooner-expiring credit_pack -> B(¥199) -> C(¥399) ---
+  // --- Scenario C: Continuous A(¥99) + sooner-expiring credit_pack -> B(¥199) -> C(¥999) ---
   const buyerC = await ctx.signIn('buyer-case-c');
-  await ctx.topUp(buyerC, 9900 + 3900 + 19900 + 39900, 'topup-c');
+  await ctx.topUp(buyerC, 9900 + 5000 + 19900 + 99900, 'topup-c');
   await ctx.req(buyerC, 'POST', '/api/billing/checkout', { appId: swApp.id, tierId: 'pro_monthly', quantity: 1 });
   await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
   await ctx.req(buyerC, 'POST', '/api/billing/checkout', { appId: swApp.id, tierId: 'pack_1000', quantity: 1 });
@@ -215,12 +215,12 @@ test('Stage 2c (2c-1): 升级折算 3 组精算用例 (¥0 / ¥588 / 连续 A→
   assert.equal(upgAB.statusCode, 201, upgAB.body);
   assert.equal(upgAB.json().returnedMinor, '9900');
 
-  // Consume remaining 200M pack + 1250M of B's 5000M base (= 1450M total), proving pack expired earlier and stays valid across upgrade
+  // Consume remaining 200M pack + 1000M of B's 4000M base (= 1200M total), proving pack expired earlier and stays valid across upgrade
   const hBQuarter = await ctx.req(buyerC, 'POST', '/api/billing/credits/holds', {
-    appId: swApp.id, requestId: 'c-use-quarter-b', authorizedUnits: '1450000000', pricingSnapshot: { model: 'm' },
+    appId: swApp.id, requestId: 'c-use-quarter-b', authorizedUnits: '1200000000', pricingSnapshot: { model: 'm' },
   });
   assert.equal(hBQuarter.statusCode, 201, hBQuarter.body);
-  await ctx.req(operator, 'POST', `/api/billing/credits/holds/${hBQuarter.json().hold.id}/settle`, { settledUnits: '1450000000' });
+  await ctx.req(operator, 'POST', `/api/billing/credits/holds/${hBQuarter.json().hold.id}/settle`, { settledUnits: '1200000000' });
 
   // Upgrade B -> C: B paid ¥199 and used 1/4 of base -> returns ¥149.25 (14925分)
   const upgBC = await ctx.req(buyerC, 'POST', '/api/billing/upgrades', { appId: swApp.id, targetTierId: 'ultra_monthly' });
@@ -387,4 +387,42 @@ test('Stage 2c (2c-2 & 2c-3): 企业增席补差、预约降档/减席与取消�
 
   // Reconciliation remains 100% conserved
   assert.equal((await ctx.req(operator, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
+});
+
+test('continuous subscription consent determines the amount charged at checkout, upgrade and renewal', async (t) => {
+  const ctx = await fixture(t);
+  const operator = await ctx.signIn('operator');
+  const customer = await ctx.signIn('subscriber');
+  const { app } = await seedSuperWagie(ctx.pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
+  const buy = (tierId, autoRenew = false) => ctx.req(customer, 'POST', '/api/billing/checkout', { appId: app.id, tierId, quantity: 1, autoRenew });
+  const full = await buy('ultra_yearly');
+  assert.equal(full.statusCode, 402, full.body);
+  assert.equal(full.json().amountMinor, '840000');
+  const recurring = await buy('ultra_yearly', true);
+  assert.equal(recurring.statusCode, 402, recurring.body);
+  assert.equal(recurring.json().amountMinor, '672000');
+  assert.equal(recurring.json().pendingCheckout.autoRenew, true);
+  await ctx.topUp(customer, 200000, 'discounts');
+  const start = await buy('pro_monthly', true);
+  assert.equal(start.statusCode, 201, start.body);
+  assert.equal(start.json().order.paidMinor, '7000');
+  await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  await ctx.pool.query("UPDATE app_subscriptions SET period_start=now()-interval '1 month 1 minute', period_end=now()-interval '1 minute' WHERE account_id=$1", [customer.activeAccountId]);
+  const processed = await ctx.req(operator, 'POST', '/api/internal/billing/renewals/process', {});
+  assert.equal(processed.statusCode, 200, processed.body);
+  const renewals = await ctx.pool.query("SELECT paid_minor FROM commerce_orders WHERE order_type='renew' AND account_id=$1", [customer.activeAccountId]);
+  assert.equal(renewals.rows[0].paid_minor, '7000');
+  const change = { appId: app.id, targetTierId: 'max_yearly', autoRenew: true };
+  const quote = await ctx.req(customer, 'POST', '/api/billing/upgrades/quote', change);
+  assert.equal(quote.json().newPriceMinor, '134400', quote.body);
+  const upgraded = await ctx.req(customer, 'POST', '/api/billing/upgrades', change);
+  assert.equal(upgraded.statusCode, 201, upgraded.body);
+  const upgradedOrder = await ctx.pool.query("SELECT paid_minor FROM commerce_orders WHERE order_type='upgrade' AND account_id=$1", [customer.activeAccountId]);
+  assert.equal(upgradedOrder.rows[0].paid_minor, '134400');
+  const pack = await buy('pack_1000');
+  assert.equal(pack.statusCode, 201, pack.body);
+  assert.equal(pack.json().order.paidMinor, '5000');
+  await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  const expiry = await ctx.pool.query("SELECT abs(extract(epoch from (expires_at - (created_at + interval '1 month')))) AS drift FROM credit_batches WHERE source_order_id=$1", [pack.json().order.id]);
+  assert.ok(Number(expiry.rows[0].drift) < 2);
 });

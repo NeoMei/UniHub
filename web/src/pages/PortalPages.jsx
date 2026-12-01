@@ -171,7 +171,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
     try {
       const endpoint = pendingCheckout.orderType === 'upgrade' ? '/api/billing/upgrades' : '/api/billing/checkout';
       const body = pendingCheckout.orderType === 'upgrade'
-        ? { appId: pendingCheckout.appId, targetTierId: pendingCheckout.tierId, targetVersionId: pendingCheckout.versionId }
+        ? { appId: pendingCheckout.appId, targetTierId: pendingCheckout.tierId, targetVersionId: pendingCheckout.versionId, autoRenew: pendingCheckout.autoRenew === true }
         : pendingCheckout;
       await apiRequest(endpoint, { method: 'POST', csrf: session.csrf, body });
       setStatusMsg({ tone: 'info', text: '待购商品已二次确认购买并提交权益发放！' });
@@ -227,7 +227,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
           <div className="space-y-1">
             <div className="text-sm font-bold text-[#142B35]">检测到余额不足跳充值前保留的待确认商品</div>
             <div className="text-xs text-[#142B35]/75">
-              套餐：<span className="font-mono">{pendingOrder.pendingCheckout.tierId}</span> · 数量：{pendingOrder.pendingCheckout.quantity} · 请确认从最新余额扣款完成购买
+              套餐：<span className="font-mono">{pendingOrder.pendingCheckout.tierId}</span> · 数量：{pendingOrder.pendingCheckout.quantity} {pendingOrder.pendingCheckout.autoRenew === true && ' · 已选择到期自动续费'} · 请确认从最新余额扣款完成购买
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -392,6 +392,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
   const [storefront, setStorefront] = useState(null);
   const [subs, setSubs] = useState([]);
   const [quantity, setQuantity] = useState(2);
+  const [renewCardId, setRenewCardId] = useState(null);
   const [upgradeQuote, setUpgradeQuote] = useState(null);
   const [expandQuote, setExpandQuote] = useState(null);
   const [lowBalanceInfo, setLowBalanceInfo] = useState(null);
@@ -419,14 +420,14 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
 
   const currentSub = subs.find((s) => s.appId === appId && s.status === 'active') ?? null;
 
-  async function handleBuy(card) {
+  async function handleBuy(card, autoRenew) {
     setLowBalanceInfo(null);
     try {
       const qty = session.activeAccount?.kind === 'enterprise' && card.productType === 'membership' ? Number(quantity) : 1;
       await apiRequest('/api/billing/checkout', {
         method: 'POST',
         csrf: session.csrf,
-        body: { appId, versionId: storefront.versionId, tierId: card.tierId, quantity: qty, orderType: card.productType === 'credit_pack' ? 'credit_pack' : 'subscribe' },
+        body: { appId, versionId: storefront.versionId, tierId: card.tierId, quantity: qty, autoRenew, orderType: card.productType === 'credit_pack' ? 'credit_pack' : 'subscribe' },
       });
       setStatusMsg({ tone: 'info', text: `已提交购买「${card.display.name}」，积分权益正在发放。` });
       await loadStore();
@@ -439,14 +440,14 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
     }
   }
 
-  async function previewUpgrade(card) {
+  async function previewUpgrade(card, autoRenew) {
     try {
       const res = await apiRequest('/api/billing/upgrades/quote', {
         method: 'POST',
         csrf: session.csrf,
-        body: { appId, targetTierId: card.tierId, targetVersionId: storefront.versionId },
+        body: { appId, targetTierId: card.tierId, targetVersionId: storefront.versionId, autoRenew },
       });
-      setUpgradeQuote({ card, quote: res.data });
+      setUpgradeQuote({ card, quote: res.data, autoRenew });
     } catch (err) {
       setStatusMsg({ tone: 'error', text: checkoutError(err) });
     }
@@ -458,7 +459,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
       const res = await apiRequest('/api/billing/upgrades', {
         method: 'POST',
         csrf: session.csrf,
-        body: { appId, targetTierId: upgradeQuote.card.tierId, targetVersionId: storefront.versionId },
+        body: { appId, targetTierId: upgradeQuote.card.tierId, targetVersionId: upgradeQuote.quote.targetVersionId, autoRenew: upgradeQuote.autoRenew },
       });
       setStatusMsg({
         tone: 'info',
@@ -597,6 +598,8 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
         {(storefront?.cards ?? []).map((card) => {
           const isCurrent = currentSub?.tierId === card.tierId;
+          const canRenewAtDiscount = card.productType === 'membership' && card.rule.recurringPriceMinor != null;
+          const autoRenew = canRenewAtDiscount && renewCardId === card.cardId;
           const isHandoffProduct = handoff?.action === 'checkout'
             && (card.tierId === handoff.tierId || card.cardId === handoff.skuId);
           const canUpgrade = Boolean(
@@ -616,11 +619,18 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
                 </div>
                 <p className="text-xs text-[#142B35]/70">{card.display.description}</p>
                 <div className="pt-1 text-2xl font-bold tabular-nums text-[#087F8C]">
-                  {formatMoney(card.rule.priceMinor, session.currency)}
+                  {formatMoney(autoRenew ? card.rule.recurringPriceMinor : card.rule.priceMinor, session.currency)}
                   <span className="text-xs font-normal text-[#142B35]/60">
-                    {card.productType === 'credit_pack' ? ` / ${card.rule.validDays}天` : ` / ${card.rule.billingCycle === 'yearly' ? '年' : '月'}`}
+                    {card.productType === 'credit_pack' ? (card.rule.validMonths ? ' / ' + card.rule.validMonths + ' 个月' : ' / ' + card.rule.validDays + ' 天') : ` / ${card.rule.billingCycle === 'yearly' ? '年' : '月'}`}
                   </span>
                 </div>
+                {canRenewAtDiscount && (!currentSub || canUpgrade) && (
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={autoRenew}
+                      onChange={event => setRenewCardId(event.target.checked ? card.cardId : null)} />
+                    连续包{card.rule.billingCycle === 'yearly' ? '年' : '月'} {formatMoney(card.rule.recurringPriceMinor, session.currency)}，到期自动续费，可取消
+                  </label>
+                )}
                 <ul className="space-y-1.5 pt-2 text-xs text-[#142B35]/80">
                   {(card.display.benefits ?? []).map((b) => (
                     <li key={b} className="flex items-start gap-1.5">
@@ -634,7 +644,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
                 {canUpgrade ? (
                   <button
                     type="button"
-                    onClick={() => previewUpgrade(card)}
+                    onClick={() => previewUpgrade(card, autoRenew)}
                     className="w-full rounded-xl bg-[#087F8C] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#066973]"
                   >
                     升级至此档位（计算折算）
@@ -643,7 +653,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
                   <button
                     type="button"
                     disabled={card.productType === 'membership' && Boolean(currentSub)}
-                    onClick={() => handleBuy(card)}
+                    onClick={() => handleBuy(card, autoRenew)}
                     className="w-full rounded-xl bg-[#087F8C] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#066973] disabled:cursor-not-allowed disabled:bg-[#DEE8EC] disabled:text-[#142B35]/50"
                   >
                     {card.productType === 'credit_pack' ? '购买积分包' : currentSub ? (isCurrent ? '使用中' : '已有订阅') : '立即开通'}

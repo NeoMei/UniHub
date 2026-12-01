@@ -358,6 +358,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         appId: body.appId,
         targetTierId: body.targetTierId,
         targetVersionId: body.targetVersionId ?? null,
+        autoRenew: body.autoRenew === true,
         region,
         currency,
       });
