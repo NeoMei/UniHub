@@ -1,0 +1,71 @@
+diff --git a/src/hooks/customer/useCustomerDetailsHeaderTabs.tsx b/src/hooks/customer/useCustomerDetailsHeaderTabs.tsx
+index 831554feb..472f91acf 100644
+--- a/src/hooks/customer/useCustomerDetailsHeaderTabs.tsx
++++ b/src/hooks/customer/useCustomerDetailsHeaderTabs.tsx
+@@ -41,7 +41,8 @@ export function useCustomerDetailsHeaderTabs({
+   loading,
+ }: UseCustomerDetailsTabsParams): MainHeaderTab[] | undefined {
+   const { translate } = useInternationalization()
+-  const { hasPermissions } = usePermissions()
++  const { hasPermissions, hasPermissionsOr } = usePermissions()
++  const hasWalletAccess = hasPermissionsOr(['walletsCreate', 'walletsUpdate', 'walletsTopUp', 'walletsTerminate'])
+   const navigate = useNavigate()
+   const { isPremium } = useCurrentUser()
+   const { hasFeatureFlag } = useOrganizationInfos()
+@@ -73,6 +74,7 @@ export function useCustomerDetailsHeaderTabs({
+         }),
+         generatePath(CUSTOMER_DETAILS_ROUTE, { customerId }),
+       ],
++      hidden: !hasPermissions([isProductCatalogEnabled ? 'contractsView' : 'subscriptionsView']),
+       content: isProductCatalogEnabled ? (
+         <CustomerContractsList customer={customer} />
+       ) : (
+@@ -95,7 +97,7 @@ export function useCustomerDetailsHeaderTabs({
+           customerDisplayName={customer?.displayName || ''}
+         />
+       ),
+-      hidden: isProductCatalogEnabled,
++      hidden: isProductCatalogEnabled || !hasPermissions(['couponsView']),
+       dataTest: 'coupons-tab',
+     },
+     {
+@@ -105,7 +107,7 @@ export function useCustomerDetailsHeaderTabs({
+         tab: CustomerDetailsTabsOptions.wallet,
+       }),
+       content: <CustomerWalletsList customerId={customerId} />,
+-      hidden: isProductCatalogEnabled,
++      hidden: isProductCatalogEnabled || !hasWalletAccess,
+       dataTest: 'wallet-tab',
+     },
+     {
+@@ -139,6 +141,7 @@ export function useCustomerDetailsHeaderTabs({
+         customerId,
+         tab: CustomerDetailsTabsOptions.payments,
+       }),
++      hidden: !hasPermissions(['paymentsView']),
+       content: <CustomerPaymentsTab externalCustomerId={externalId || ''} />,
+     },
+     {
+diff --git a/src/pages/home/utils.ts b/src/pages/home/utils.ts
+index cb6f174e5..1704f7b3d 100644
+--- a/src/pages/home/utils.ts
++++ b/src/pages/home/utils.ts
+@@ -6,6 +6,7 @@ import {
+   ANALYTIC_TABS_ROUTE,
+   CUSTOMERS_LIST_ROUTE,
+   FORBIDDEN_ROUTE,
++  INVOICES_ROUTE,
+ } from '~/core/router'
+ import { LEGACY_APP_PATH_SEGMENTS } from '~/core/router/legacyPaths'
+ import { getFirstPathSegment } from '~/core/router/utils/getFirstPathSegment'
+@@ -168,6 +169,10 @@ export const resolveRedirectTarget = (
+     return { to: `/${slug}${analyticsPath}`, consumesSsoLs: discardsSsoPath }
+   }
+ 
++  if (hasPermissions(['invoicesView']) && !hasPermissions(['subscriptionsView'])) {
++    return { to: `/${slug}${INVOICES_ROUTE}`, consumesSsoLs: discardsSsoPath }
++  }
++
+   if (
+     hasPermissions(['customersView']) &&
+     isOrganizationPathAvailable(CUSTOMERS_LIST_ROUTE, hasFeatureFlag, organization)

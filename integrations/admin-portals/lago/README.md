@@ -73,3 +73,22 @@ NODE_PATH="$deps/node_modules" node smoke.cjs
 暂存包有 790 个文件，共 23,953,462 字节。两次独立构建的 790 个交付文件完全相同。首页 SHA-256 为 `fb88179be2d5d2e8e186eb5ba497484676a6b6bffec582e5209303de213984a2`。
 
 源站只读探测验证了预期 Origin 下 GraphQL 的 Query 响应和 ActionCable 的 HTTP 101。公网新路径、真实用户登录、第三方 SSO、邮件送达、文件导出下载与财务写操作未做端到端验收。当前 API 的 LAGO_FRONT_URL 为 `http://127.0.0.1:18780`，密码重置邮件使用此值拼接链接；生产邮件链接和第三方回跳地址需单独对接。
+
+## UniHub 一次性账单模式
+
+在仅由 UniHub 推送已付款订单的部署中，先核对现有套餐、订阅、钱包、收款渠道及其他计费业务均未使用。将本目录下两个 Ruby 文件放在 Compose 主机的 `./invoice-mode/`。在现有 `api.volumes` 追加初始化文件的挂载，并为 `api-clock` 设置下列命令及挂载。保留生产已有的镜像、其他挂载和网络配置。
+
+```yaml
+services:
+  api:
+    volumes:
+      - ./invoice-mode/invoice-only.rb:/app/config/initializers/unihub_invoice_only.rb:ro
+  api-clock:
+    command: ["bundle", "exec", "clockwork", "./invoice-clock.rb"]
+    volumes:
+      - ./invoice-mode/invoice-clock.rb:/app/invoice-clock.rb:ro
+```
+
+运行 `docker compose config -q`，再执行 `docker compose up -d --no-deps api api-clock`。按上文流程同时发布当前版本的前端。运营员从组织首页进入账单。客户、发票项目、贷项通知单、账单模板、税务设置、Webhook、组织管理及审计沿用 Lago 原有权限。后台按成员的实际权限过滤可用业务模块，REST 和 GraphQL 也限制停用模块的写入。定时器复用上游的账单、税务检查与维护任务。API worker 与 PDF 服务继续处理账单工作。这个模式独立于 UniHub 的异步出账开关。
+
+回滚时恢复先前前端、移除这两处挂载和定时器命令，再按相同的 Compose 命令重建两个服务。两个方向均无需数据迁移。隔离验收脚本为 `test-invoice-only.rb`，在空的测试数据库中运行 `bin/rails runner --skip-executor /app/test-invoice-only.rb`，需显式设置 `UNIHUB_INVOICE_FIXTURE=1`。
