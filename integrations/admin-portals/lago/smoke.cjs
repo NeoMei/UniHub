@@ -227,7 +227,7 @@ async function run() {
     if (url === documentPath + '?disposition=attachment' || url === diskPath) {
       calls.push({ url: url.split('?')[0], headers })
       if (url.startsWith('/documents/')) {
-        return res.writeHead(302, { Location: 'http://' + headers.host + diskPath }).end()
+        return res.writeHead(302, { Location: 'https://' + headers.host + diskPath }).end()
       }
       return res.writeHead(200, {
         'Content-Type': 'application/pdf',
