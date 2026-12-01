@@ -108,7 +108,7 @@ func (c *Client) fetchTokenHistory(ctx context.Context) ([]nativeReceipt, time.D
 		Success bool
 		Data    []nativeReceipt
 	}
-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&data) != nil || !data.Success || len(data.Data) > 1000 {
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&data) != nil || !data.Success || data.Data == nil || len(data.Data) > 1000 {
 		return nil, 0, errors.New("invalid native token history")
 	}
 	return data.Data, 0, nil

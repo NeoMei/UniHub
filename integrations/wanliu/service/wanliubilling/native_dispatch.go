@@ -63,7 +63,7 @@ func handleNativeMetered(c *gin.Context, client *Client, apiKey string, rate nat
 	hold, err := client.CreateHold(c.Request.Context(), HoldRequest{
 		APIKey: apiKey, RequestID: requestID, RouteID: meter.RouteID, MeterVersion: meter.MeterVersion, RouterRateVersion: meter.RouterRateVersion,
 		ProviderCurrency: client.cfg.Currency, BaseAmount: rate.amount(limit), OfficialAmount: gin.H{"maxNativeQuota": limit, "unit": meter.Unit},
-		TTLSeconds: 300, ReconcileTTLSeconds: 3600,
+		TTLSeconds: 300, ReconcileTTLSeconds: 3600, NativeReceiptRecovery: client.reconciler != nil,
 	})
 	if err != nil {
 		writeUpstreamError(c, err)
@@ -75,6 +75,15 @@ func handleNativeMetered(c *gin.Context, client *Client, apiKey string, rate nat
 	id := hold.Hold.ID
 	c.Header("X-UniHub-Hold-Id", id)
 	c.Header("X-UniHub-Route-Id", meter.RouteID)
+	dispatch := nativeDispatchRecord{DispatchRef: ref, Meter: meter, Currency: client.cfg.Currency}
+	if client.reconciler != nil {
+		// The reservation still expires normally until commit. Persist the
+		// intent first so even a crash before headers has a recovery owner.
+		if !hold.Hold.PricingSnapshot.NativeReceiptRecovery || client.reconciler.insertDispatch(c.Request.Context(), id, dispatch, time.Hour) != nil {
+			pendingMeter(c, id, ref, "receipt_store_unavailable")
+			return
+		}
+	}
 	if !positiveUnits.MatchString(hold.Hold.AuthorizedUnits) || !confirmProDispatch(c.Request.Context(), client, id, ref) {
 		pendingMeter(c, id, ref, "commit_unconfirmed")
 		return
@@ -98,7 +107,9 @@ func handleNativeMetered(c *gin.Context, client *Client, apiKey string, rate nat
 	c.Header(common.RequestIdKey, nativeID)
 	tracked := false
 	if client.reconciler != nil {
-		if err := client.reconciler.Track(ctx, id, ref, nativeID, meter, client.cfg.Currency); err != nil {
+		dispatch.NativeID = nativeID
+		dispatch.Rejected = resp.StatusCode < 200 || resp.StatusCode >= 300
+		if err := client.reconciler.track(ctx, id, dispatch); err != nil {
 			pendingMeter(c, id, nativeID, "receipt_store_unavailable")
 			return
 		}

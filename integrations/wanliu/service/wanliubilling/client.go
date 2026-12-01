@@ -178,19 +178,23 @@ type CatalogResponse struct {
 }
 
 type HoldRequest struct {
-	APIKey              string `json:"apiKey"`
-	RequestID           string `json:"requestId"`
-	RouteID             string `json:"routeId"`
-	MeterVersion        string `json:"meterVersion"`
-	RouterRateVersion   string `json:"routerRateVersion"`
-	BaseAmount          string `json:"baseAmount"`
-	ProviderCurrency    string `json:"providerCurrency"`
-	OfficialAmount      any    `json:"officialAmount,omitempty"`
-	TTLSeconds          int    `json:"ttlSeconds,omitempty"`
-	ReconcileTTLSeconds int    `json:"reconcileTtlSeconds,omitempty"`
+	NativeReceiptRecovery bool   `json:"nativeReceiptRecovery,omitempty"`
+	APIKey                string `json:"apiKey"`
+	RequestID             string `json:"requestId"`
+	RouteID               string `json:"routeId"`
+	MeterVersion          string `json:"meterVersion"`
+	RouterRateVersion     string `json:"routerRateVersion"`
+	BaseAmount            string `json:"baseAmount"`
+	ProviderCurrency      string `json:"providerCurrency"`
+	OfficialAmount        any    `json:"officialAmount,omitempty"`
+	TTLSeconds            int    `json:"ttlSeconds,omitempty"`
+	ReconcileTTLSeconds   int    `json:"reconcileTtlSeconds,omitempty"`
 }
 
 type HoldRecord struct {
+	PricingSnapshot struct {
+		NativeReceiptRecovery bool `json:"nativeReceiptRecovery"`
+	} `json:"pricingSnapshot"`
 	UpstreamRef string `json:"upstreamRef"`
 	ActualUsage struct {
 		NativeRequestID string `json:"nativeRequestId"`

@@ -3,14 +3,18 @@ package unihub
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,4 +145,58 @@ func TestNativeReconcileLeaseAndConcurrentDone(t *testing.T) {
 		_, active := first.foreground.Load("peer-settled")
 		return !active
 	}, time.Second, time.Millisecond)
+}
+
+func TestNativeReceiptTimeoutRequiresClassifiedEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, history, nativeID, wantReason string
+		rejected                            bool
+	}{
+		{"no ID", "", "", "missing_native_id", false},
+		{"rejection with only an error log", `{"success":true,"data":[{"request_id":"native","type":5}]}`, "native", "rejected_without_receipt", true},
+		{"missing success receipt", `{"success":true,"data":[]}`, "native", "receipt_not_found", false},
+		{"conflict", `{"success":true,"data":[{"request_id":"native","model_name":"other","quota":91,"type":2}]}`, "native", "receipt_unverifiable", false},
+		{"throttled rejection", "", "native", "", true},
+		{"malformed success", `{"success":true}`, "native", "", true},
+		{"running task", `{"success":true,"data":[{"request_id":"native","model_name":"test-image","type":2,"quota":20,"other":"{\"is_task\":true,\"task_id\":\"task-1\"}"}]}`, "native", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var reported atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/api/log/token":
+					if tc.nativeID == "" {
+						t.Error("unexpected lookup without native ID")
+					}
+					if tc.history == "" {
+						w.WriteHeader(429)
+						return
+					}
+					fmt.Fprint(w, tc.history)
+				case "/v1/video/generations/task-1":
+					fmt.Fprint(w, `{"code":"success","data":{"task_id":"task-1","status":"IN_PROGRESS"}}`)
+				case "/internal/billing/v1/holds/hold/native-receipt-timeout":
+					var evidence map[string]string
+					assert.NoError(t, json.NewDecoder(req.Body).Decode(&evidence))
+					assert.Equal(t, map[string]string{"dispatchRef": "ref", "nativeRequestId": tc.nativeID, "reason": tc.wantReason}, evidence)
+					reported.Store(true)
+					fmt.Fprint(w, `{"holdId":"hold","status":"released"}`)
+				default:
+					t.Errorf("unexpected path %s", req.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			r := &NativeReconciler{client: NewClient(Config{InternalURL: server.URL, UpstreamBaseURL: server.URL})}
+			err := r.recoverDispatch(t.Context(), "hold", nativeDispatchRecord{DispatchRef: "ref", NativeID: tc.nativeID,
+				Meter: journalTestMeter(), Currency: "CNY", Rejected: tc.rejected})
+			if tc.wantReason == "" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantReason != "", reported.Load())
+		})
+	}
 }

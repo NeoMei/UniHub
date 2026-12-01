@@ -40,6 +40,7 @@ type nativeDispatchRecord struct {
 	NativeID    string     `json:"nativeId"`
 	Meter       routeMeter `json:"meter"`
 	Currency    string     `json:"currency"`
+	Rejected    bool       `json:"rejected,omitempty"`
 }
 
 func StartNativeReconciler(ctx context.Context, client *Client, dir string) (*NativeReconciler, error) {
@@ -60,19 +61,20 @@ func StartNativeReconciler(ctx context.Context, client *Client, dir string) (*Na
 // Track must complete after the native response headers and before reading
 // the body. A caller disconnect must not cancel this local durability boundary.
 func (r *NativeReconciler) Track(ctx context.Context, id, ref, nativeID string, meter routeMeter, currency string) error {
+	return r.track(ctx, id, nativeDispatchRecord{DispatchRef: ref, NativeID: nativeID, Meter: meter, Currency: currency})
+}
+
+func (r *NativeReconciler) track(ctx context.Context, id string, record nativeDispatchRecord) error {
+	ref, nativeID, meter, currency := record.DispatchRef, record.NativeID, record.Meter, record.Currency
 	if !nativeIDPattern.MatchString(id) || id == "." || id == ".." || !nativeIDPattern.MatchString(ref) ||
 		!nativeIDPattern.MatchString(nativeID) || currency == "" || meter.ModelID == "" || meter.RouteID == "" ||
 		meter.RouterRateVersion == "" || meter.MeterVersion != nativeQuotaMeter || meter.BaseAmountDecimal == "" ||
 		meter.Unit == "" || (meter.Operation != "chat" && meter.Operation != "image_generation") {
 		return errors.New("incomplete native receipt dispatch")
 	}
-	record, err := json.Marshal(nativeDispatchRecord{ref, nativeID, meter, currency})
-	if err != nil {
-		return err
-	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := r.insertDispatch(writeCtx, id, record); err != nil {
+	if err := r.insertDispatch(writeCtx, id, record, nativeReceiptGrace); err != nil {
 		return err
 	}
 	// A long stream may still be reading its body when the initial grace
@@ -170,7 +172,7 @@ func (r *NativeReconciler) reconcileOne(ctx context.Context, now time.Time) (boo
 		err = json.Unmarshal(raw, &dispatch)
 		if err == nil {
 			attemptCtx, cancel := context.WithTimeout(ctx, nativeAttemptTimeout)
-			_, err = r.client.settleNativeDebit(attemptCtx, id, dispatch.DispatchRef, dispatch.NativeID, dispatch.Meter, dispatch.Currency)
+			err = r.recoverDispatch(attemptCtx, id, dispatch)
 			cancel()
 		}
 		if err == nil {
@@ -193,4 +195,34 @@ func (r *NativeReconciler) reconcileOne(ctx context.Context, now time.Time) (boo
 		WHERE hold_id = ? AND due_ms = ? AND dispatch = ?`,
 		time.Now().Add(delay).UnixMilli(), failures, id, lease, raw)
 	return true, err
+}
+
+// A missing or unusable receipt is eligible for an audited write-off only
+// after the ledger deadline. Outages and unfinished tasks stay collectible.
+func (r *NativeReconciler) recoverDispatch(ctx context.Context, id string, dispatch nativeDispatchRecord) error {
+	reason := "missing_native_id"
+	if dispatch.NativeID != "" {
+		_, err := r.client.settleNativeDebit(ctx, id, dispatch.DispatchRef, dispatch.NativeID, dispatch.Meter, dispatch.Currency)
+		switch {
+		case errors.Is(err, errNativeReceiptAbsent):
+			reason = "receipt_not_found"
+			if dispatch.Rejected {
+				reason = "rejected_without_receipt"
+			}
+		case errors.Is(err, errNativeReceiptUnverifiable):
+			reason = "receipt_unverifiable"
+		default:
+			return err
+		}
+	}
+	var result struct{ HoldID, Status string }
+	err := r.client.doInternalJSON(ctx, "POST", "/internal/billing/v1/holds/"+id+"/native-receipt-timeout",
+		map[string]string{"reason": reason, "dispatchRef": dispatch.DispatchRef, "nativeRequestId": dispatch.NativeID}, &result)
+	if err != nil {
+		return err
+	}
+	if result.HoldID != id || result.Status != "released" {
+		return errProEvidence
+	}
+	return nil
 }

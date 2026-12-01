@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+var (
+	errNativeReceiptAbsent       = fmt.Errorf("%w: consume receipt not found", errProEvidence)
+	errNativeReceiptUnverifiable = fmt.Errorf("%w: conflicting or incomplete final receipt", errProEvidence)
+)
+
 const nativeQuotaMeter = "m_native_quota_v1"
 
 type nativeReceipt struct {
@@ -55,7 +60,7 @@ func (c *Client) usageRecords(ctx context.Context, requestID string) ([]nativeRe
 			Items []nativeReceipt
 		}
 	}
-	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&reply) != nil || !reply.Success || reply.Data.Total == nil || *reply.Data.Total != len(reply.Data.Items) {
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&reply) != nil || !reply.Success || reply.Data.Total == nil || reply.Data.Items == nil || *reply.Data.Total != len(reply.Data.Items) {
 		return nil, errors.New("native usage read unavailable")
 	}
 	return reply.Data.Items, nil
@@ -132,16 +137,16 @@ func (c *Client) nativeReceipt(ctx context.Context, model, id string) (nativeRec
 		if len(logs) == 1 && logs[0].RequestID == id && logs[0].Type == 2 && logs[0].Model == model && logs[0].Quota != nil && *logs[0].Quota >= 0 {
 			return logs[0], nil
 		}
-		return nativeReceipt{}, errProEvidence
+		return nativeReceipt{}, errNativeReceiptUnverifiable
 	}
-	return nativeReceipt{}, errProEvidence
+	return nativeReceipt{}, errNativeReceiptAbsent
 }
 
 // Images served inline by a task plugin can have a later quota adjustment.
 // The completed task, linked from the native consume record, owns that total.
 func (c *Client) inlineTaskQuota(ctx context.Context, id, model string) (int64, error) {
 	if !nativeIDPattern.MatchString(id) {
-		return 0, errProEvidence
+		return 0, errNativeReceiptUnverifiable
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.UpstreamBaseURL+"/v1/video/generations/"+url.PathEscape(id), nil)
 	if err != nil {
@@ -164,32 +169,32 @@ func (c *Client) inlineTaskQuota(ctx context.Context, id, model string) (int64, 
 			}
 		}
 	}
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&record) != nil || record.Code != "success" || record.Data.ID != id || record.Data.Status != "SUCCESS" || record.Data.Quota == nil || *record.Data.Quota < 0 || record.Data.Properties.OriginModel != "" && record.Data.Properties.OriginModel != model {
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&record) != nil || record.Code != "success" || record.Data.ID != id {
 		return 0, errProEvidence
+	}
+	if record.Data.Status == "FAILURE" || record.Data.Properties.OriginModel != "" && record.Data.Properties.OriginModel != model {
+		return 0, errNativeReceiptUnverifiable
+	}
+	if record.Data.Status != "SUCCESS" {
+		return 0, errProEvidence
+	}
+	if record.Data.Quota == nil || *record.Data.Quota < 0 {
+		return 0, errNativeReceiptUnverifiable
 	}
 	return *record.Data.Quota, nil
 }
 
 func (client *Client) settleNativeDebit(ctx context.Context, id, ref, nativeID string, meter routeMeter, currency string) (*SettleResponse, error) {
-	receipt, err := client.nativeReceipt(ctx, meter.ModelID, nativeID)
+	lookup := func() (int64, error) { return client.finalNativeQuota(ctx, meter, nativeID) }
+	var quota int64
+	var err error
+	if client.reconciler != nil {
+		quota, err = client.reconciler.verifiedQuota(ctx, id, ref, nativeID, lookup)
+	} else {
+		quota, err = lookup()
+	}
 	if err != nil {
 		return nil, err
-	}
-	quota := *receipt.Quota
-	if meter.Operation == "image_generation" {
-		var meta struct {
-			IsTask bool   `json:"is_task"`
-			TaskID string `json:"task_id"`
-		}
-		if receipt.Other == "" || json.Unmarshal([]byte(receipt.Other), &meta) != nil {
-			return nil, errProEvidence
-		}
-		if meta.IsTask {
-			quota, err = client.inlineTaskQuota(ctx, meta.TaskID, meter.ModelID)
-			if err != nil {
-				return nil, err
-			}
-		}
 	}
 	price, err := decimal.NewFromString(meter.BaseAmountDecimal)
 	if err != nil || !price.IsPositive() {
@@ -210,4 +215,28 @@ func (client *Client) settleNativeDebit(ctx context.Context, id, ref, nativeID s
 		return nil, fmt.Errorf("conflicting settlement for hold %s", id)
 	}
 	return s, nil
+}
+
+func (client *Client) finalNativeQuota(ctx context.Context, meter routeMeter, nativeID string) (int64, error) {
+	receipt, err := client.nativeReceipt(ctx, meter.ModelID, nativeID)
+	if err != nil {
+		return 0, err
+	}
+	quota := *receipt.Quota
+	if meter.Operation == "image_generation" {
+		var meta struct {
+			IsTask bool   `json:"is_task"`
+			TaskID string `json:"task_id"`
+		}
+		if receipt.Other == "" || json.Unmarshal([]byte(receipt.Other), &meta) != nil {
+			return 0, errNativeReceiptUnverifiable
+		}
+		if meta.IsTask {
+			quota, err = client.inlineTaskQuota(ctx, meta.TaskID, meter.ModelID)
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+	return quota, nil
 }

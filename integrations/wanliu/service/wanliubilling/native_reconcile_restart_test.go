@@ -45,18 +45,32 @@ func TestNativeReconcileAfterProcessDeath(t *testing.T) {
 	// one settlement acknowledgment, and then return a conflicting replay.
 	var submissions, reads, taskReads, posts, debits atomic.Int32
 	var commitRef atomic.Value
+	dir := filepath.Join(t.TempDir(), "receipt state #1")
 	headers := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/internal/billing/v1/holds":
-			fmt.Fprintf(w, `{"hold":{"id":%q,"status":"reserved","authorizedUnits":"800000"}}`, crashTestHold)
+			var req HoldRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.True(t, req.NativeReceiptRecovery)
+			fmt.Fprintf(w, `{"hold":{"id":%q,"status":"reserved","authorizedUnits":"800000","pricingSnapshot":{"nativeReceiptRecovery":true}}}`, crashTestHold)
 		case "/internal/billing/v1/holds/" + crashTestHold + "/commit":
 			var req struct{ UpstreamRef string }
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) || !assert.NotEmpty(t, req.UpstreamRef) {
 				w.WriteHeader(400)
 				return
 			}
+			db, err := openNativeJournal(r.Context(), dir)
+			if !assert.NoError(t, err) {
+				w.WriteHeader(500)
+				return
+			}
+			defer db.Close()
+			var savedRef, nativeID string
+			assert.NoError(t, db.QueryRow("SELECT json_extract(dispatch, '$.dispatchRef'), json_extract(dispatch, '$.nativeId') FROM native_receipts WHERE hold_id = ?", crashTestHold).Scan(&savedRef, &nativeID))
+			assert.Equal(t, req.UpstreamRef, savedRef)
+			assert.Empty(t, nativeID)
 			commitRef.Store(req.UpstreamRef)
 			fmt.Fprintf(w, `{"hold":{"id":%q,"status":"in_flight","commitAttempt":1,"committedBy":"test-bridge","upstreamRef":%q}}`, crashTestHold, req.UpstreamRef)
 		case "/v1/images/generations":
@@ -70,6 +84,10 @@ func TestNativeReconcileAfterProcessDeath(t *testing.T) {
 			if reads.Add(1) == 1 {
 				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			if posts.Load() > 0 {
+				w.WriteHeader(503) // History is unavailable after the ledger applied the debit.
 				return
 			}
 			fmt.Fprint(w, `{"success":true,"data":[{"request_id":"native-crash-id","type":2,"quota":3,"model_name":"test-image","other":"{\"is_task\":true,\"task_id\":\"task-id\"}"}]}`)
@@ -105,7 +123,6 @@ func TestNativeReconcileAfterProcessDeath(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	dir := filepath.Join(t.TempDir(), "receipt state #1")
 	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestNativeReconcileAfterProcessDeath$")
 	child.Env = append(os.Environ(), "WANLIU_TEST_CRASH_CHILD_DIR="+dir, "WANLIU_TEST_CRASH_FAKE_URL="+server.URL)
 	var childOutput bytes.Buffer
@@ -129,7 +146,7 @@ func TestNativeReconcileAfterProcessDeath(t *testing.T) {
 	defer observer.Close()
 	var raw []byte
 	require.Eventually(t, func() bool {
-		return observer.QueryRow("SELECT dispatch FROM native_receipts WHERE hold_id = ?", crashTestHold).Scan(&raw) == nil
+		return observer.QueryRow("SELECT dispatch FROM native_receipts WHERE hold_id = ? AND json_extract(dispatch, '$.nativeId') <> ''", crashTestHold).Scan(&raw) == nil
 	}, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, child.Process.Kill())
 	require.Error(t, child.Wait(), "the first bridge must exit without graceful cleanup")
@@ -137,7 +154,7 @@ func TestNativeReconcileAfterProcessDeath(t *testing.T) {
 	require.Zero(t, posts.Load())
 	var saved nativeDispatchRecord
 	require.NoError(t, json.Unmarshal(raw, &saved))
-	require.Equal(t, nativeDispatchRecord{commitRef.Load().(string), "native-crash-id", journalTestMeter(), "CNY"}, saved)
+	require.Equal(t, nativeDispatchRecord{DispatchRef: commitRef.Load().(string), NativeID: "native-crash-id", Meter: journalTestMeter(), Currency: "CNY"}, saved)
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	for _, e := range entries {
@@ -174,6 +191,12 @@ func TestNativeReconcileAfterProcessDeath(t *testing.T) {
 			require.EqualValues(t, 0, posts.Load(), "a 429 cannot settle or release a hold")
 			continue // Actually wait through the first scheduled backoff.
 		}
+		if failures == 2 {
+			require.NoError(t, recovered.Close())
+			recovered, err = StartNativeReconciler(context.Background(), NewClient(cfg), dir)
+			require.NoError(t, err)
+			defer recovered.Close()
+		}
 		makeDue()
 	}
 	require.Eventually(t, func() bool {
@@ -182,6 +205,6 @@ func TestNativeReconcileAfterProcessDeath(t *testing.T) {
 	}, 5*time.Second, 20*time.Millisecond)
 	require.EqualValues(t, 1, submissions.Load())
 	require.EqualValues(t, 3, posts.Load())
-	require.EqualValues(t, 3, taskReads.Load())
+	require.EqualValues(t, 1, taskReads.Load(), "replay must use the durably recorded final task debit")
 	require.EqualValues(t, 1, debits.Load())
 }

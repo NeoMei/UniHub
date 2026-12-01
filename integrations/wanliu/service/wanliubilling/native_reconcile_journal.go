@@ -3,6 +3,7 @@ package unihub
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
@@ -49,7 +50,7 @@ func openNativeJournal(ctx context.Context, dir string) (*sql.DB, error) {
 	// EXTRA also syncs the containing directory after a rollback journal is
 	// unlinked. Apply the durability and contention settings on every connection.
 	dsn := url.URL{Scheme: "file", Path: path}
-	dsn.RawQuery = url.Values{"_pragma": {"busy_timeout(5000)", "synchronous(EXTRA)"}}.Encode()
+	dsn.RawQuery = url.Values{"_pragma": {"busy_timeout(5000)", "synchronous(EXTRA)", "foreign_keys(ON)"}}.Encode()
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
@@ -62,6 +63,10 @@ func openNativeJournal(ctx context.Context, dir string) (*sql.DB, error) {
 			due_ms INTEGER NOT NULL,
 			failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0)
 		);
+		CREATE TABLE IF NOT EXISTS native_verified_debits (
+			hold_id TEXT PRIMARY KEY REFERENCES native_receipts(hold_id) ON DELETE CASCADE,
+			quota INTEGER NOT NULL CHECK (quota >= 0)
+		);
 		CREATE INDEX IF NOT EXISTS native_receipts_due ON native_receipts(due_ms, hold_id);`)
 	if err != nil {
 		db.Close()
@@ -70,14 +75,25 @@ func openNativeJournal(ctx context.Context, dir string) (*sql.DB, error) {
 	return db, nil
 }
 
-func (r *NativeReconciler) insertDispatch(ctx context.Context, id string, record []byte) error {
+func (r *NativeReconciler) insertDispatch(ctx context.Context, id string, dispatch nativeDispatchRecord, delay time.Duration) error {
+	record, err := json.Marshal(dispatch)
+	if err != nil {
+		return err
+	}
+	intent := dispatch
+	intent.NativeID, intent.Rejected = "", false
+	provisional, err := json.Marshal(intent)
+	if err != nil {
+		return err
+	}
 	// An identical repeated Track is successful without moving the due time.
 	// A changed ID, currency or tariff on the same hold must never overwrite it.
 	result, err := r.db.ExecContext(ctx, `
 		INSERT INTO native_receipts(hold_id, dispatch, due_ms) VALUES (?, ?, ?)
-		ON CONFLICT(hold_id) DO UPDATE SET hold_id = excluded.hold_id
-		WHERE native_receipts.dispatch = excluded.dispatch`,
-		id, record, time.Now().Add(nativeReceiptGrace).UnixMilli())
+		ON CONFLICT(hold_id) DO UPDATE SET dispatch = excluded.dispatch,
+			due_ms = CASE WHEN dispatch = excluded.dispatch THEN due_ms ELSE excluded.due_ms END
+		WHERE dispatch = excluded.dispatch OR dispatch = ?`,
+		id, record, time.Now().Add(delay).UnixMilli(), provisional)
 	if err != nil {
 		return err
 	}
@@ -86,4 +102,38 @@ func (r *NativeReconciler) insertDispatch(ctx context.Context, id string, record
 		return errors.New("conflicting native receipt dispatch for hold")
 	}
 	return err
+}
+
+// Pin the final quota before contacting the ledger. A lost settlement reply
+// must remain replayable even after the relay's recent history rolls over.
+func (r *NativeReconciler) verifiedQuota(ctx context.Context, id, ref, nativeID string, lookup func() (int64, error)) (int64, error) {
+	var quota int64
+	err := r.db.QueryRowContext(ctx, `SELECT q.quota FROM native_verified_debits q JOIN native_receipts r USING (hold_id)
+		WHERE hold_id = ? AND json_extract(r.dispatch, '$.dispatchRef') = ? AND json_extract(r.dispatch, '$.nativeId') = ?`,
+		id, ref, nativeID).Scan(&quota)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return quota, err
+	}
+	quota, err = lookup()
+	if err != nil {
+		return 0, err
+	}
+	err = r.db.QueryRowContext(ctx, `INSERT INTO native_verified_debits(hold_id, quota)
+		SELECT hold_id, ? FROM native_receipts WHERE hold_id = ?
+			AND json_extract(dispatch, '$.dispatchRef') = ? AND json_extract(dispatch, '$.nativeId') = ?
+		ON CONFLICT(hold_id) DO UPDATE SET quota = excluded.quota WHERE quota = excluded.quota
+		RETURNING quota`, quota, id, ref, nativeID).Scan(&quota)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A peer may already have acknowledged and removed the row while we
+		// read the provider. Let the ledger verify that exact duplicate.
+		var acknowledged bool
+		if err := r.db.QueryRowContext(ctx, "SELECT NOT EXISTS (SELECT 1 FROM native_receipts WHERE hold_id = ?)", id).Scan(&acknowledged); err != nil {
+			return 0, err
+		}
+		if acknowledged {
+			return quota, nil
+		}
+		return 0, errProEvidence
+	}
+	return quota, err
 }
