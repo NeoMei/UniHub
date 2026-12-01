@@ -150,7 +150,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   for (const url of ['/llmrouter', '/llmrouter/', '/llmrouter?redirect=https://example.invalid']) {
     const gateway = await app.inject({ url, cookies: op.cookies });
     assert.equal(gateway.statusCode, 303);
-    assert.equal(gateway.headers.location, 'https://llmrouter.quukk.com/dashboard');
+    assert.equal(gateway.headers.location, 'https://llmrouter.quukk.com/operator-console');
     assert.equal(gateway.headers['cache-control'], 'no-store');
     assert.equal(gateway.headers['referrer-policy'], 'no-referrer');
   }

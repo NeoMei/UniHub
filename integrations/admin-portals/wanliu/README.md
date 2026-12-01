@@ -2,7 +2,7 @@
 
 浏览器直接打开万流的登录页或其他产品页面时，Nginx 将其引导至 UniHub。钱包进入 `/console/wallet`，仪表盘与用量页面进入 `/console`。目标 URL 使用固定路径并清空来源片段。来源查询参数不会传给 UniHub。
 
-UniHub 的 `/llmrouter` 运营入口继续在独立来源的 iframe 中加载万流。开发人员也可以通过已有主机访问权限连接万流的回环服务，使用原有账号和权限。模型客户端与后台服务仍可调用万流 API。原生会话、API Key 和角色权限由万流执行。
+平台管理员从 UniHub 的 `/llmrouter` 进入万流的 `/operator-console`。此入口设置仅限万流域名的会话 Cookie 并打开 `/dashboard`。在该浏览器会话中，刷新后台页面和通过 Logto 登录均使用万流原生页面。Cookie 只记录导航偏好。万流独立验证登录会话、API Key 和角色权限。
 
 ## 部署
 
