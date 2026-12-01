@@ -4,11 +4,11 @@
 
 默认账单组织沿用部署的 `LAGO_API_URL` 与 `LAGO_API_KEY`。同一 Lago 实例的其他组织可将组织 UUID 和具备组织及发票读取权限的 API Key 配置到服务端 `LAGO_OPERATIONS_ORG_KEYS_JSON`（JSON 对象）。变更后重启 UniHub。每个凭据通过 `GET /organizations` 核对归属，再读取该组织的发票。新增的读取凭据仅供管理页查询，异步出账继续使用部署的默认组织。平台权限沿用 OIDC 签发方和主体配置。
 
-以下是「原生后台（独立账号）」里的高级运维入口。
+以下是「原生后台」里的高级运维入口。
 
 | UniHub 路径 | 浏览器打开的后台 |
 | --- | --- |
-| `/llmrouter` | 万流的原生控制台。页面使用独立来源 `https://llmrouter.quukk.com/dashboard`，在框架内登录及切换渠道。刷新外层地址会回到控制台首页。 |
+| `/llmrouter` | 平台管理员在顶层页面跳转到 `https://llmrouter.quukk.com/dashboard`。已登录万流的浏览器直接进入控制台。配置 OIDC 后，首次进入可在万流登录页选择统一身份提供方，完成认证后返回万流。 |
 | `/auth` | Logto 管理租户的控制台。UniHub 自身的 OIDC 客户端保留精确回调路径 `/auth/callback`。 |
 | `/paylab` | Lago 中文账单后台，浏览器通过同域子路径访问账单 API。 |
 
