@@ -984,7 +984,7 @@ index 9b5dada27..f69dc842c 100644
                ),
              },
 diff --git a/src/pages/settings/BillingEntity/sections/BillingEntityInvoiceSettings.tsx b/src/pages/settings/BillingEntity/sections/BillingEntityInvoiceSettings.tsx
-index ee9e70883..447ddeb72 100644
+index ee9e70883..0ebac7071 100644
 --- a/src/pages/settings/BillingEntity/sections/BillingEntityInvoiceSettings.tsx
 +++ b/src/pages/settings/BillingEntity/sections/BillingEntityInvoiceSettings.tsx
 @@ -5,7 +5,6 @@ import { Button } from '~/components/designSystem/Button'
@@ -1003,12 +1003,12 @@ index ee9e70883..447ddeb72 100644
    const { openEditDefaultCurrencyDialog } = useEditDefaultCurrencyDialog()
    const { openEditBillingEntityInvoiceTemplateDialog } = useEditBillingEntityInvoiceTemplateDialog()
    const { openEditBillingEntityInvoiceNumberingDialog } =
-@@ -225,18 +223,15 @@ const BillingEntityInvoiceSettings = () => {
+@@ -225,23 +223,20 @@ const BillingEntityInvoiceSettings = () => {
        id: 'invoice-settings-grace-period',
        label: translate('text_638dc196fb209d551f3d8141'),
        sublabel: translate('text_1728031300577ozl3dbfygr7'),
 -      action: (
-+      action: isPremium && (
++      action: isPremium ? (
          <Button
            variant="inline"
 -          endIcon={isPremium ? undefined : 'sparkles'}
@@ -1027,11 +1027,17 @@ index ee9e70883..447ddeb72 100644
            }}
          >
            {translate('text_637f819eff19cd55a56d55e4')}
+         </Button>
+-      ),
++      ) : undefined,
+       content: translate(
+         'text_638dc196fb209d551f3d81a2',
+         { gracePeriod: invoiceGracePeriod },
 diff --git a/src/pages/settings/BillingEntity/sections/BillingEntityMain.tsx b/src/pages/settings/BillingEntity/sections/BillingEntityMain.tsx
-index cd37e299e..a1f736556 100644
+index cd37e299e..cdc99ce24 100644
 --- a/src/pages/settings/BillingEntity/sections/BillingEntityMain.tsx
 +++ b/src/pages/settings/BillingEntity/sections/BillingEntityMain.tsx
-@@ -15,9 +15,10 @@ import {
+@@ -15,10 +15,10 @@ import {
    BILLING_ENTITY_TAXES_SETTINGS_ROUTE,
    useNavigate,
  } from '~/core/router'
@@ -1039,11 +1045,29 @@ index cd37e299e..a1f736556 100644
 +import { BillingEntity, FeatureFlagEnum, PremiumIntegrationTypeEnum } from '~/generated/graphql'
  import { useInternationalization } from '~/hooks/core/useInternationalization'
  import { useOrganizationInfos } from '~/hooks/useOrganizationInfos'
+-import { tw } from '~/styles/utils'
 +import { usePermissions } from '~/hooks/usePermissions'
- import { tw } from '~/styles/utils'
  
  export const BILLING_ENTITY_MAIN_ITEM_TEST_ID = 'billing-entity-main-item'
-@@ -145,11 +146,15 @@ const Item = ({ item, billingEntityCode }: ItemProps) => {
+ export const BILLING_ENTITY_DUNNING_CAMPAIGNS_ITEM_ID = 'be-dunning-campaigns'
+@@ -31,7 +31,6 @@ type SettingsListItem = {
+   path?: () => string
+   icon: string
+   onClick?: () => void
+-  className?: string
+ }
+ 
+ const SETTINGS_LIST_ITEMS: SettingsListItem[] = [
+@@ -117,7 +116,7 @@ const Item = ({ item, billingEntityCode }: ItemProps) => {
+       {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
+       <div
+         data-test={`${BILLING_ENTITY_MAIN_ITEM_TEST_ID}-${item.id}`}
+-        className={tw('flex cursor-pointer gap-4 pb-8 shadow-b', item.className)}
++        className="flex cursor-pointer gap-4 pb-8 shadow-b"
+         onClick={() => onClick()}
+         onKeyDown={() => {}}
+       >
+@@ -145,11 +144,15 @@ const Item = ({ item, billingEntityCode }: ItemProps) => {
  
  const BillingEntityMain = ({ billingEntity }: BillingEntityMainProps) => {
    const { translate } = useInternationalization()
@@ -1062,6 +1086,30 @@ index cd37e299e..a1f736556 100644
    )
  
    return (
+@@ -163,23 +166,6 @@ const BillingEntityMain = ({ billingEntity }: BillingEntityMainProps) => {
+           <Item key={item.id} item={item} billingEntityCode={billingEntity?.code} />
+         ))}
+       </div>
+-
+-      <Typography variant="subhead1" color="grey700" className="mt-10">
+-        {translate('text_1742367202529va1w02u4jex')}
+-      </Typography>
+-
+-      <div className="mt-4 flex flex-col gap-6">
+-        <Item
+-          item={{
+-            id: 'billing-entity-delete',
+-            className: 'shadow-b-0',
+-            label: 'text_1742367266659ihskmbc8ugz',
+-            sublabel: 'text_1742367266660brmeya6gbcn',
+-            icon: 'trash',
+-          }}
+-          billingEntityCode={billingEntity?.code}
+-        />
+-      </div>
+     </SettingsPaddedContainer>
+   )
+ }
 diff --git a/src/pages/settings/BillingEntity/sections/dunning-campaigns/BillingEntityDunningCampaigns.tsx b/src/pages/settings/BillingEntity/sections/dunning-campaigns/BillingEntityDunningCampaigns.tsx
 index 415f447e0..716f5f10f 100644
 --- a/src/pages/settings/BillingEntity/sections/dunning-campaigns/BillingEntityDunningCampaigns.tsx
