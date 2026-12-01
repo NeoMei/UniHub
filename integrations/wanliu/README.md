@@ -20,7 +20,7 @@ go build -o new-api .
 
 万流 rc.52 的同型号多渠道汇聚使用 `router-rc52-shared-model-endpoints.patch`。按调用方可用分组，对同一模型所有启用渠道的协议取交集。模型广场、原生 Key 的模型清单和标准推理协议选择使用这组能力。模型资料可以描述已有协议的路径。
 
-万流 rc.52 的模型管理使用 `router-rc52-flash-catalog-aliases.patch` 归并渠道发现的三个 DeepSeek V4.1 Flash 标准版别名。应用补丁并重建前端和网关后，运营员可以在 `deepseek-flash` 行展开兼容调用 ID，也可以使用旧名搜索。Economy 作为独立计费档展示。已有独立元数据的别名仍可直接管理。
+万流 rc.52 的模型管理使用 `router-rc52-flash-catalog-aliases.patch` 把渠道发现的 DeepSeek V4.1 Flash 名称（含 Economy）归入一条模型资料。应用补丁并重建前端和网关后，运营员可以在 `deepseek-flash` 行展开兼容调用 ID，也可以使用旧名搜索。搜索 Economy 的旧 ID 或旧展示名会返回同一条 Flash 资料。已有独立元数据的别名仍可直接管理。
 
 中国区使用 `deepseek-flash`、`deepseek-v4-pro`、`glm-5.3-flash`、`kimi-k2.7-code` 和 `kimi-k3.1-pro` 作为已核对型号的统一调用名。供应商的旧 ID 保留原渠道映射。部署新网关时，在万流原生 PostgreSQL 执行 `router-rc52-unify-kimi-channel.sql`，为 Kimi Coding Plan 增加 `kimi-k3.1-pro → k3.1-pro`，随后刷新渠道缓存或重启原生网关。火山和百炼已有该统一 ID。其他四个统一 ID 已覆盖对应供应商。
 
