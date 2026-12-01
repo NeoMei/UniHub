@@ -1,0 +1,775 @@
+diff --git a/common/endpoint_defaults.go b/common/endpoint_defaults.go
+index 8641784ee..4a8496fd0 100644
+--- a/common/endpoint_defaults.go
++++ b/common/endpoint_defaults.go
+@@ -26,8 +26,9 @@ var defaultEndpointInfoMap = map[constant.EndpointType]EndpointInfo{
+ 	constant.EndpointTypeAnthropic:             {Path: "/v1/messages", Method: "POST"},
+ 	constant.EndpointTypeGemini:                {Path: "/v1beta/models/{model}:generateContent", Method: "POST"},
+ 	constant.EndpointTypeJinaRerank:            {Path: "/v1/rerank", Method: "POST"},
+ 	constant.EndpointTypeImageGeneration:       {Path: "/v1/images/generations", Method: "POST"},
++	constant.EndpointTypeOpenAIVideo:           {Path: "/v1/videos", Method: "POST"},
+ 	constant.EndpointTypeEmbeddings:            {Path: "/v1/embeddings", Method: "POST"},
+ }
+ 
+ // GetDefaultEndpointInfo 返回指定端点类型的默认信息以及是否存在
+diff --git a/controller/model.go b/controller/model.go
+index 5dbd13760..05a68f7ac 100644
+--- a/controller/model.go
++++ b/controller/model.go
+@@ -189,9 +189,8 @@ func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.Open
+ 	}
+ 	if owner, ok := ownerByModel[modelName]; ok && owner != "" {
+ 		oaiModel.OwnedBy = owner
+ 	}
+-	oaiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName)
+ 	return oaiModel
+ }
+ 
+ type modelListGroups struct {
+@@ -282,9 +281,11 @@ func ListModels(c *gin.Context, modelType int) {
+ 		ownerByModel = getPreferredModelOwners(userModelNames, ownerGroups)
+ 	}
+ 	userOpenAiModels := make([]dto.OpenAIModels, 0, len(userModelNames))
+ 	for _, modelName := range userModelNames {
+-		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel))
++		item := buildOpenAIModel(modelName, ownerByModel)
++		item.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName, ownerGroups...)
++		userOpenAiModels = append(userOpenAiModels, item)
+ 	}
+ 
+ 	switch modelType {
+ 	case constant.ChannelTypeAnthropic:
+diff --git a/controller/model_list_test.go b/controller/model_list_test.go
+index d181463ee..83d7c0b70 100644
+--- a/controller/model_list_test.go
++++ b/controller/model_list_test.go
+@@ -10,8 +10,10 @@ import (
+ 	"time"
+ 
+ 	"github.com/QuantumNous/new-api/common"
+ 	"github.com/QuantumNous/new-api/constant"
++	"github.com/QuantumNous/new-api/i18n"
++	"github.com/QuantumNous/new-api/middleware"
+ 	"github.com/QuantumNous/new-api/model"
+ 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+ 	"github.com/QuantumNous/new-api/relaykit/dto"
+ 	"github.com/QuantumNous/new-api/setting"
+@@ -709,4 +711,45 @@ func TestSetupLoginDoesNotTouchPasswordWhenPasswordFieldOmitted(t *testing.T) {
+ 	var stored model.User
+ 	require.NoError(t, db.First(&stored, user.Id).Error)
+ 	assert.Equal(t, hashedPassword, stored.Password)
+ }
++
++func TestModelCatalogAndRelayAgreeOnSharedEndpoint(t *testing.T) {
++	require.NoError(t, i18n.Init())
++	setupModelListControllerTestDB(t)
++	defer model.InvalidatePricingCache()
++	const name = "deepseek-v4-pro"
++	for id, typ := range []int{constant.ChannelTypeDeepSeek, constant.ChannelTypeOpenAI} {
++		channel := &model.Channel{Id: id + 1, Type: typ, Name: fmt.Sprint("provider-", id), Key: "fixture", Status: common.ChannelStatusEnabled, Group: "default", Models: name}
++		require.NoError(t, channel.Insert())
++	}
++	model.InitChannelCache()
++	prices := modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "default")
++	require.Len(t, prices, 1)
++	require.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, prices[0].SupportedEndpointTypes)
++
++	catalog := httptest.NewRecorder()
++	ctx, _ := gin.CreateTestContext(catalog)
++	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
++	common.SetContextKey(ctx, constant.ContextKeyTokenGroup, "default")
++	withTieredBillingConfig(t, map[string]string{name: "tiered_expr"}, map[string]string{name: `tier("standard",p+c)`})
++	ListModels(ctx, constant.ChannelTypeOpenAI)
++	items := decodeListModelsPayload(t, catalog).Data
++	require.Len(t, items, 1)
++	require.Equal(t, prices[0].SupportedEndpointTypes, items[0].SupportedEndpointTypes)
++
++	router := gin.New()
++	router.Use(func(c *gin.Context) { common.SetContextKey(c, constant.ContextKeyUsingGroup, "default") }, middleware.Distribute())
++	for _, path := range []string{"/v1/responses", "/v1/messages", "/v1/chat/completions"} {
++		router.POST(path, func(c *gin.Context) { c.Status(http.StatusNoContent) })
++		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"x"}],"input":"x"}`))
++		request.Header.Set("Content-Type", "application/json")
++		reply := httptest.NewRecorder()
++		router.ServeHTTP(reply, request)
++		if path == "/v1/chat/completions" {
++			require.Equal(t, http.StatusNoContent, reply.Code, reply.Body.String())
++		} else {
++			require.Equal(t, http.StatusBadRequest, reply.Code, reply.Body.String())
++			require.Contains(t, reply.Body.String(), "invalid_request")
++		}
++	}
++}
+diff --git a/controller/pricing.go b/controller/pricing.go
+index d6bf0d4cf..5df55a364 100644
+--- a/controller/pricing.go
++++ b/controller/pricing.go
+@@ -32,8 +32,9 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
+ 			}
+ 		}
+ 		if len(groups) > 0 {
+ 			item.EnableGroup = groups
++			item.SupportedEndpointTypes = item.VisibleEndpointTypes(groups)
+ 			filtered = append(filtered, item)
+ 		}
+ 	}
+ 	return filtered
+diff --git a/i18n/keys.go b/i18n/keys.go
+index 85785980b..7ff30dd2f 100644
+--- a/i18n/keys.go
++++ b/i18n/keys.go
+@@ -21,8 +21,9 @@ const (
+ 
+ 	MsgRateLimitReached      = "rate_limit.reached"
+ 	MsgRateLimitTotalReached = "rate_limit.total_reached"
+ 
++	MsgDistributorEndpointNotShared            = "distributor.endpoint_not_shared"
+ 	MsgDistributorInvalidRequest               = "distributor.invalid_request"
+ 	MsgDistributorInvalidChannelId             = "distributor.invalid_channel_id"
+ 	MsgDistributorChannelDisabled              = "distributor.channel_disabled"
+ 	MsgDistributorTokenNoModelAccess           = "distributor.token_no_model_access"
+diff --git a/i18n/locales/en.yaml b/i18n/locales/en.yaml
+index 10f5506a6..ad8304d2d 100644
+--- a/i18n/locales/en.yaml
++++ b/i18n/locales/en.yaml
+@@ -13,8 +13,9 @@ auth.token_group_forbidden: "No permission to access group {{.Group}}"
+ auth.token_group_deprecated: "Group {{.Group}} has been deprecated"
+ auth.channel_select_forbidden: "Regular users cannot specify a channel"
+ rate_limit.reached: "You have reached the request limit: maximum {{.Max}} requests in {{.Minutes}} minutes"
+ rate_limit.total_reached: "You have reached the total request limit: maximum {{.Max}} requests in {{.Minutes}} minutes, including failed attempts. Please check that your requests are correct"
++distributor.endpoint_not_shared: "Endpoint {{.Endpoint}} is not supported by every channel serving model {{.Model}}."
+ distributor.invalid_request: "Invalid request: {{.Error}}"
+ distributor.invalid_channel_id: "Invalid channel ID"
+ distributor.channel_disabled: "This channel has been disabled"
+ distributor.token_no_model_access: "This token has no access to any models"
+diff --git a/i18n/locales/zh-CN.yaml b/i18n/locales/zh-CN.yaml
+index 15fbd4798..7fde94661 100644
+--- a/i18n/locales/zh-CN.yaml
++++ b/i18n/locales/zh-CN.yaml
+@@ -14,8 +14,9 @@ auth.token_group_forbidden: "无权访问 {{.Group}} 分组"
+ auth.token_group_deprecated: "分组 {{.Group}} 已被弃用"
+ auth.channel_select_forbidden: "普通用户不支持指定渠道"
+ rate_limit.reached: "您已达到请求数限制：{{.Minutes}}分钟内最多请求{{.Max}}次"
+ rate_limit.total_reached: "您已达到总请求数限制：{{.Minutes}}分钟内最多请求{{.Max}}次，包括失败次数，请检查您的请求是否正确"
++distributor.endpoint_not_shared: "模型 {{.Model}} 的可用渠道并非全部支持 {{.Endpoint}} 接口。"
+ distributor.invalid_request: "无效的请求，{{.Error}}"
+ distributor.invalid_channel_id: "无效的渠道 Id"
+ distributor.channel_disabled: "该渠道已被禁用"
+ distributor.token_no_model_access: "该令牌无权访问任何模型"
+diff --git a/i18n/locales/zh-TW.yaml b/i18n/locales/zh-TW.yaml
+index 817856950..f8f550f1d 100644
+--- a/i18n/locales/zh-TW.yaml
++++ b/i18n/locales/zh-TW.yaml
+@@ -14,8 +14,9 @@ auth.token_group_forbidden: "無權存取 {{.Group}} 分組"
+ auth.token_group_deprecated: "分組 {{.Group}} 已被棄用"
+ auth.channel_select_forbidden: "一般使用者不支援指定管道"
+ rate_limit.reached: "您已達到請求數限制：{{.Minutes}}分鐘內最多請求{{.Max}}次"
+ rate_limit.total_reached: "您已達到總請求數限制：{{.Minutes}}分鐘內最多請求{{.Max}}次，包括失敗次數，請檢查您的請求是否正確"
++distributor.endpoint_not_shared: "模型 {{.Model}} 的可用渠道並非全部支援 {{.Endpoint}} 介面。"
+ distributor.invalid_request: "無效的請求，{{.Error}}"
+ distributor.invalid_channel_id: "無效的管道 Id"
+ distributor.channel_disabled: "該管道已被禁用"
+ distributor.token_no_model_access: "該令牌無權存取任何模型"
+diff --git a/model/ability.go b/model/ability.go
+index 788a44e73..6cd53c249 100644
+--- a/model/ability.go
++++ b/model/ability.go
+@@ -26,17 +26,19 @@ type Ability struct {
+ }
+ 
+ type AbilityWithChannel struct {
+ 	Ability
+-	ChannelType int `json:"channel_type"`
++	ChannelType   int `json:"channel_type"`
++	ChannelStatus int `json:"-"`
+ }
+ 
+ func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
+ 	var abilities []AbilityWithChannel
+ 	err := DB.Table("abilities").
+-		Select("abilities.*, channels.type as channel_type").
+-		Joins("left join channels on abilities.channel_id = channels.id").
++		Select("abilities.*, channels.type as channel_type, channels.status as channel_status").
++		Joins("LEFT JOIN channels ON abilities.channel_id = channels.id").
+ 		Where("abilities.enabled = ?", true).
++		Order("abilities.channel_id ASC").
+ 		Scan(&abilities).Error
+ 	return abilities, err
+ }
+ 
+diff --git a/model/model_endpoint_pool.go b/model/model_endpoint_pool.go
+new file mode 100644
+index 000000000..f299ecab8
+--- /dev/null
++++ b/model/model_endpoint_pool.go
+@@ -0,0 +1,86 @@
++package model
++
++import (
++	"slices"
++
++	"github.com/QuantumNous/new-api/constant"
++	"github.com/QuantumNous/new-api/setting/ratio_setting"
++)
++
++// endpointPool keeps the first channel's preference order. An empty intersection
++// is a real result, even when more channels are added later.
++type endpointPool struct {
++	firstChannel int
++	multiple     bool
++	types        []constant.EndpointType
++}
++
++func (p endpointPool) intersect(other endpointPool) endpointPool {
++	if other.firstChannel == 0 {
++		return p
++	}
++	if p.firstChannel == 0 {
++		return other
++	}
++	common := make([]constant.EndpointType, 0, len(p.types))
++	for _, endpoint := range p.types {
++		if slices.Contains(other.types, endpoint) {
++			common = append(common, endpoint)
++		}
++	}
++	p.types = common
++	p.multiple = p.multiple || other.multiple || p.firstChannel != other.firstChannel
++	return p
++}
++
++type modelChannelEndpoints struct {
++	all    endpointPool
++	groups map[string]endpointPool
++}
++
++func (m modelChannelEndpoints) supportsInAnyGroup(endpoint constant.EndpointType) bool {
++	for _, group := range m.groups {
++		if slices.Contains(group.types, endpoint) {
++			return true
++		}
++	}
++	return false
++}
++
++func (m modelChannelEndpoints) forGroups(groups []string) endpointPool {
++	if groups == nil {
++		return m.all
++	}
++	var pool endpointPool
++	for _, group := range groups {
++		pool = pool.intersect(m.groups[group])
++	}
++	return pool
++}
++
++// VisibleEndpointTypes narrows a pricing row to its displayed routing groups.
++func (p Pricing) VisibleEndpointTypes(groups []string) []constant.EndpointType {
++	if p.channelEndpoints.groups == nil {
++		return p.SupportedEndpointTypes
++	}
++	return p.channelEndpoints.forGroups(groups).types
++}
++
++// PooledModelAcceptsEndpoint checks the same group and naming fallback as
++// channel selection, before protocol filters can remove an incompatible member.
++// Dedicated routes continue to use their native adaptor or task plugin.
++func PooledModelAcceptsEndpoint(name string, groups []string, endpoint constant.EndpointType) bool {
++	GetPricing()
++	modelSupportEndpointsLock.RLock()
++	defer modelSupportEndpointsLock.RUnlock()
++	var pool endpointPool
++	normalized := ratio_setting.RoutingMatchModelName(name)
++	for _, group := range groups {
++		local := modelSupportEndpoints[name].groups[group]
++		if local.firstChannel == 0 && normalized != name {
++			local = modelSupportEndpoints[normalized].groups[group]
++		}
++		pool = pool.intersect(local)
++	}
++	return !pool.multiple || slices.Contains(pool.types, endpoint)
++}
+diff --git a/model/pricing.go b/model/pricing.go
+index fa2894c2a..963411c97 100644
+--- a/model/pricing.go
++++ b/model/pricing.go
+@@ -26,8 +26,9 @@ type PricingPluginVariant struct {
+ 	BillingUsageExamples []jsplugin.UsageExample              `json:"billing_usage_examples,omitempty"`
+ }
+ 
+ type Pricing struct {
++	channelEndpoints       modelChannelEndpoints
+ 	BillingPluginVariants  []PricingPluginVariant               `json:"billing_plugin_variants,omitempty"`
+ 	ModelName              string                               `json:"model_name"`
+ 	Description            string                               `json:"description,omitempty"`
+ 	Icon                   string                               `json:"icon,omitempty"`
+@@ -67,31 +68,35 @@ var (
+ 	pricingMap           []Pricing
+ 	vendorsList          []PricingVendor
+ 	supportedEndpointMap map[string]common.EndpointInfo
+ 	lastGetPricingTime   time.Time
+-	updatePricingLock    sync.Mutex
++	updatePricingLock    sync.RWMutex
+ 
+ 	// 缓存映射：模型名 -> 启用分组 / 计费类型
+ 	modelEnableGroups     = make(map[string][]string)
+ 	modelQuotaTypeMap     = make(map[string]int)
+ 	modelEnableGroupsLock = sync.RWMutex{}
+ )
+ 
+ var (
+-	modelSupportEndpointTypes = make(map[string][]constant.EndpointType)
++	modelSupportEndpoints     = make(map[string]modelChannelEndpoints)
+ 	modelSupportEndpointsLock = sync.RWMutex{}
+ )
+ 
+ func GetPricing() []Pricing {
+-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
+-		updatePricingLock.Lock()
+-		defer updatePricingLock.Unlock()
+-		// Double check after acquiring the lock
+-		if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
+-			modelSupportEndpointsLock.Lock()
+-			defer modelSupportEndpointsLock.Unlock()
+-			updatePricing()
+-		}
++	updatePricingLock.RLock()
++	if len(pricingMap) != 0 && time.Since(lastGetPricingTime) <= time.Minute {
++		cached := pricingMap
++		updatePricingLock.RUnlock()
++		return cached
++	}
++	updatePricingLock.RUnlock()
++	updatePricingLock.Lock()
++	defer updatePricingLock.Unlock()
++	if len(pricingMap) == 0 || time.Since(lastGetPricingTime) > time.Minute {
++		modelSupportEndpointsLock.Lock()
++		defer modelSupportEndpointsLock.Unlock()
++		updatePricing()
+ 	}
+ 	return pricingMap
+ }
+ 
+@@ -105,28 +110,64 @@ func InvalidatePricingCache() {
+ }
+ 
+ // GetVendors 返回当前定价接口使用到的供应商信息
+ func GetVendors() []PricingVendor {
+-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
+-		// 保证先刷新一次
+-		GetPricing()
+-	}
++	GetPricing()
++	updatePricingLock.RLock()
++	defer updatePricingLock.RUnlock()
+ 	return vendorsList
+ }
+ 
+-func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
+-	if model == "" {
+-		return make([]constant.EndpointType, 0)
+-	}
++func GetModelSupportEndpointTypes(name string, groups ...string) []constant.EndpointType {
++	GetPricing()
+ 	modelSupportEndpointsLock.RLock()
+ 	defer modelSupportEndpointsLock.RUnlock()
+-	if endpoints, ok := modelSupportEndpointTypes[model]; ok {
+-		return endpoints
++	pool := modelSupportEndpoints[name].forGroups(groups)
++	if pool.types == nil {
++		return []constant.EndpointType{}
+ 	}
+-	return make([]constant.EndpointType, 0)
++	return pool.types
++}
++
++// Native task protocols are declared per model by the installed provider plugin.
++// A video or image contract must not inherit a generic chat label.
++func nativeMediaEndpoints(ability AbilityWithChannel) []constant.EndpointType {
++	generation := jsplugin.DefaultRegistry.Generation()
++	serves := func(path string) bool {
++		for _, binding := range generation.LookupEndpointCandidates("POST", path, ability.Model) {
++			if slices.Contains(binding.Plugin.Meta.ChannelTypes, ability.ChannelType) {
++				return true
++			}
++		}
++		return false
++	}
++	var endpoints []constant.EndpointType
++	if serves("/v1/videos") {
++		endpoints = append(endpoints, constant.EndpointTypeOpenAIVideo)
++	}
++	if serves("/v1/images/generations") {
++		endpoints = append(endpoints, constant.EndpointTypeImageGeneration)
++	}
++	if len(endpoints) > 0 && serves("/v1/responses") {
++		endpoints = append(endpoints, constant.EndpointTypeOpenAIResponse)
++	}
++	return endpoints
+ }
+ 
+ func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
++	if ability.ChannelType == constant.ChannelTypeAli {
++		switch ability.Model {
++		case "text-embedding-v4", "qwen3-vl-embedding":
++			return []constant.EndpointType{constant.EndpointTypeEmbeddings}
++		case "gte-rerank-v2":
++			return []constant.EndpointType{constant.EndpointTypeJinaRerank}
++		}
++	}
++	if ability.ChannelType == constant.ChannelTypeAli || ability.ChannelType == constant.ChannelTypeVolcEngine {
++		if media := nativeMediaEndpoints(ability); len(media) > 0 {
++			return media
++		}
++	}
+ 	if !pricingUsesRelayRoutes(ability.ChannelType) {
+ 		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+ 	}
+ 	if config := advancedCustomConfigs[ability.ChannelId]; config != nil {
+@@ -136,8 +177,11 @@ func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCusto
+ 		if len(endpoints) > 0 || ability.ChannelType == constant.ChannelTypeAdvancedCustom {
+ 			return endpoints
+ 		}
+ 	}
++	if ability.ChannelType == constant.ChannelTypeAdvancedCustom {
++		return []constant.EndpointType{}
++	}
+ 	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+ }
+ 
+ // pricingUsesRelayRoutes reports a channel type whose endpoints come from its
+@@ -206,15 +250,8 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
+ 	}
+ 	return configs
+ }
+ 
+-func appendPricingEndpoint(endpoints []string, endpoint string) []string {
+-	if endpoint == "" || common.StringsContains(endpoints, endpoint) {
+-		return endpoints
+-	}
+-	return append(endpoints, endpoint)
+-}
+-
+ func updatePricing() {
+ 	//modelRatios := common.GetModelRatios()
+ 	enableAbilities, err := GetAllEnableAbilityWithChannels()
+ 	if err != nil {
+@@ -275,74 +312,52 @@ func updatePricing() {
+ 			ordinaryChannelModels[ability.Model] = true
+ 		}
+ 	}
+ 
+-	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
+-	modelSupportEndpointsStr := make(map[string][]string)
+ 	advancedCustomConfigs := loadPricingAdvancedCustomConfigs(enableAbilities)
+-
+-	// 先根据已有能力填充原生端点
++	modelSupportEndpoints = make(map[string]modelChannelEndpoints)
+ 	for _, ability := range enableAbilities {
+-		endpoints := modelSupportEndpointsStr[ability.Model]
+-		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
+-		for _, channelType := range channelTypes {
+-			if !common.StringsContains(endpoints, string(channelType)) {
+-				endpoints = append(endpoints, string(channelType))
+-			}
+-		}
+-		modelSupportEndpointsStr[ability.Model] = endpoints
+-	}
+-
+-	// 再补充模型自定义端点：若配置有效则追加到已有推断，不再裁剪渠道真实能力
+-	for modelName, meta := range metaMap {
+-		if strings.TrimSpace(meta.Endpoints) == "" {
++		if ability.ChannelStatus != common.ChannelStatusEnabled {
+ 			continue
+ 		}
+-		var raw map[string]any
+-		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
+-			endpoints := modelSupportEndpointsStr[modelName]
+-			for k, v := range raw {
+-				switch v.(type) {
+-				case string, map[string]any:
+-					endpoints = appendPricingEndpoint(endpoints, k)
+-				}
+-			}
+-			if len(endpoints) > 0 {
+-				modelSupportEndpointsStr[modelName] = endpoints
+-			}
++		m := modelSupportEndpoints[ability.Model]
++		if m.groups == nil {
++			m.groups = make(map[string]endpointPool)
+ 		}
+-	}
+-
+-	modelSupportEndpointTypes = make(map[string][]constant.EndpointType)
+-	for model, endpoints := range modelSupportEndpointsStr {
+-		supportedEndpoints := make([]constant.EndpointType, 0)
+-		for _, endpointStr := range endpoints {
+-			endpointType := constant.EndpointType(endpointStr)
+-			supportedEndpoints = append(supportedEndpoints, endpointType)
++		channel := endpointPool{
++			firstChannel: ability.ChannelId,
++			types:        getPricingEndpointTypesForAbility(ability, advancedCustomConfigs),
+ 		}
+-		modelSupportEndpointTypes[model] = supportedEndpoints
++		m.groups[ability.Group] = m.groups[ability.Group].intersect(channel)
++		m.all = m.all.intersect(channel)
++		modelSupportEndpoints[ability.Model] = m
+ 	}
+ 
+ 	// 构建全局 supportedEndpointMap（默认 + 自定义覆盖）
+ 	supportedEndpointMap = make(map[string]common.EndpointInfo)
+ 	// 1. 默认端点
+-	for _, endpoints := range modelSupportEndpointTypes {
+-		for _, et := range endpoints {
+-			if info, ok := common.GetDefaultEndpointInfo(et); ok {
+-				if _, exists := supportedEndpointMap[string(et)]; !exists {
+-					supportedEndpointMap[string(et)] = info
++	for _, m := range modelSupportEndpoints {
++		for _, pool := range m.groups {
++			for _, et := range pool.types {
++				if info, ok := common.GetDefaultEndpointInfo(et); ok {
++					if _, exists := supportedEndpointMap[string(et)]; !exists {
++						supportedEndpointMap[string(et)] = info
++					}
+ 				}
+ 			}
+ 		}
+ 	}
+ 	// 2. 自定义端点（models 表）覆盖默认
+-	for _, meta := range metaMap {
++	for name, meta := range metaMap {
+ 		if strings.TrimSpace(meta.Endpoints) == "" {
+ 			continue
+ 		}
+ 		var raw map[string]any
+ 		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
+ 			for k, v := range raw {
++				if !modelSupportEndpoints[name].supportsInAnyGroup(constant.EndpointType(k)) {
++					continue
++				}
+ 				switch val := v.(type) {
+ 				case string:
+ 					supportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}
+ 				case map[string]any:
+@@ -365,9 +380,10 @@ func updatePricing() {
+ 	for model, groups := range modelGroupsMap {
+ 		pricing := Pricing{
+ 			ModelName:              model,
+ 			EnableGroup:            groups.Items(),
+-			SupportedEndpointTypes: modelSupportEndpointTypes[model],
++			SupportedEndpointTypes: modelSupportEndpoints[model].all.types,
++			channelEndpoints:       modelSupportEndpoints[model],
+ 		}
+ 
+ 		// 补充模型元数据（描述、标签、供应商、状态）
+ 		if meta, ok := metaMap[model]; ok {
+@@ -497,6 +513,8 @@ func updatePricing() {
+ }
+ 
+ // GetSupportedEndpointMap 返回全局端点到路径的映射
+ func GetSupportedEndpointMap() map[string]common.EndpointInfo {
++	updatePricingLock.RLock()
++	defer updatePricingLock.RUnlock()
+ 	return supportedEndpointMap
+ }
+diff --git a/model/pricing_endpoint_test.go b/model/pricing_endpoint_test.go
+index fa67da0e5..bf0143122 100644
+--- a/model/pricing_endpoint_test.go
++++ b/model/pricing_endpoint_test.go
+@@ -106,9 +106,9 @@ func TestPricingAdvancedCustomUsesConfiguredEndpointTypes(t *testing.T) {
+ 		constant.EndpointTypeOpenAI,
+ 	}, byModel["gpt-4o"])
+ }
+ 
+-func TestPricingModelMetadataEndpointsMergeWithAdvancedCustomInference(t *testing.T) {
++func TestPricingMetadataCannotAddAnUnsupportedChannelEndpoint(t *testing.T) {
+ 	resetPricingEndpointTestTables(t)
+ 
+ 	insertPricingEndpointChannel(t, 103, constant.ChannelTypeAdvancedCustom, pricingEndpointAdvancedCustomConfig(
+ 		dto.AdvancedCustomRoute{
+@@ -131,13 +131,12 @@ func TestPricingModelMetadataEndpointsMergeWithAdvancedCustomInference(t *testin
+ 	byModel := pricingEndpointTypesByModel(t)
+ 
+ 	assert.Equal(t, []constant.EndpointType{
+ 		constant.EndpointTypeOpenAIResponse,
+-		constant.EndpointTypeOpenAI,
+ 	}, byModel["gemini-2.5-flash"])
+ }
+ 
+-func TestPricingModelMetadataEndpointsCanProvideEndpointWithoutChannelInference(t *testing.T) {
++func TestPricingMetadataCannotCreateMissingChannelCapabilities(t *testing.T) {
+ 	resetPricingEndpointTestTables(t)
+ 
+ 	insertPricingEndpointChannel(t, 104, constant.ChannelTypeAdvancedCustom, pricingEndpointAdvancedCustomConfig(
+ 		dto.AdvancedCustomRoute{
+@@ -158,20 +157,20 @@ func TestPricingModelMetadataEndpointsCanProvideEndpointWithoutChannelInference(
+ 	}).Error)
+ 
+ 	byModel := pricingEndpointTypesByModel(t)
+ 
+-	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, byModel["metadata-only-model"])
++	assert.Empty(t, byModel["metadata-only-model"])
+ }
+ 
+-func TestPricingAdvancedCustomMissingConfigFallsBackToChannelType(t *testing.T) {
++func TestPricingAdvancedCustomMissingConfigOffersNoEndpoints(t *testing.T) {
+ 	resetPricingEndpointTestTables(t)
+ 
+ 	insertPricingEndpointChannel(t, 102, constant.ChannelTypeAdvancedCustom, dto.ChannelOtherSettings{})
+ 	insertPricingEndpointAbility(t, 102, "gpt-4o")
+ 
+ 	byModel := pricingEndpointTypesByModel(t)
+ 
+-	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, byModel["gpt-4o"])
++	assert.Empty(t, byModel["gpt-4o"])
+ }
+ 
+ func TestPricingNativeChannelEndpointTypesUnchanged(t *testing.T) {
+ 	resetPricingEndpointTestTables(t)
+@@ -246,9 +245,9 @@ func TestInitChannelCacheInvalidatesStartupPricingBuiltBeforeChannelCache(t *tes
+ 	))
+ 	insertPricingEndpointAbility(t, 302, "gemini-3.5-flash")
+ 
+ 	staleByModel := pricingEndpointTypesFromPricing(GetPricing())
+-	require.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, staleByModel["gemini-3.5-flash"])
++	require.Empty(t, staleByModel["gemini-3.5-flash"])
+ 
+ 	InitChannelCache()
+ 
+ 	rebuiltByModel := pricingEndpointTypesFromPricing(GetPricing())
+@@ -291,4 +290,29 @@ func TestCacheUpdateChannelSyncsAdvancedCustomConfig(t *testing.T) {
+ 	CacheUpdateChannel(channel)
+ 
+ 	assert.Nil(t, channel2advancedCustomConfig[401])
+ }
++
++func TestEndpointIntersectionTracksEnabledChannelsAndCallerGroups(t *testing.T) {
++	resetPricingEndpointTestTables(t)
++	const name = "fixture-pooled-model"
++	insertPricingEndpointChannel(t, 401, constant.ChannelTypeDeepSeek, dto.ChannelOtherSettings{})
++	insertPricingEndpointChannel(t, 402, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})
++	insertPricingEndpointChannel(t, 403, constant.ChannelTypeCodex, dto.ChannelOtherSettings{})
++	for _, id := range []int{401, 402} {
++		insertPricingEndpointAbility(t, id, name)
++	}
++	require.NoError(t, DB.Create(&Ability{Group: "premium", Model: name, ChannelId: 401, Enabled: true}).Error)
++	require.NoError(t, DB.Create(&Ability{Group: "isolated", Model: name, ChannelId: 403, Enabled: true}).Error)
++	InitChannelCache()
++	chat := []constant.EndpointType{constant.EndpointTypeOpenAI}
++	assert.Equal(t, chat, GetModelSupportEndpointTypes(name, "default"))
++	assert.Contains(t, GetModelSupportEndpointTypes(name, "premium"), constant.EndpointTypeAnthropic)
++	assert.Empty(t, GetModelSupportEndpointTypes(name, "default", "isolated"))
++	assert.True(t, PooledModelAcceptsEndpoint(name, []string{"default"}, constant.EndpointTypeOpenAI))
++	assert.False(t, PooledModelAcceptsEndpoint(name, []string{"default"}, constant.EndpointTypeAnthropic))
++	assert.False(t, PooledModelAcceptsEndpoint(name+"@effort:high", []string{"default"}, constant.EndpointTypeOpenAIResponse))
++	assert.False(t, PooledModelAcceptsEndpoint(name, []string{"default", "isolated"}, constant.EndpointTypeOpenAI))
++	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 402).Update("status", common.ChannelStatusManuallyDisabled).Error)
++	InitChannelCache()
++	assert.Contains(t, GetModelSupportEndpointTypes(name, "default"), constant.EndpointTypeAnthropic)
++}
+diff --git a/relaykit/dto/channel_settings.go b/relaykit/dto/channel_settings.go
+index 9c1ef2251..ff82d0c3d 100644
+--- a/relaykit/dto/channel_settings.go
++++ b/relaykit/dto/channel_settings.go
+@@ -346,9 +346,9 @@ func (c *AdvancedCustomConfig) SupportedEndpointTypesForModel(model string) []ty
+ 	for _, route := range c.Routes {
+ 		if !matchAdvancedCustomRouteModel(route.Models, model) {
+ 			continue
+ 		}
+-		endpointType, ok := advancedCustomEndpointTypeFromIncomingPath(strings.TrimSpace(route.IncomingPath))
++		endpointType, ok := EndpointTypeFromIncomingPath(strings.TrimSpace(route.IncomingPath))
+ 		if !ok {
+ 			continue
+ 		}
+ 		if _, exists := seen[endpointType]; exists {
+@@ -359,9 +359,10 @@ func (c *AdvancedCustomConfig) SupportedEndpointTypesForModel(model string) []ty
+ 	}
+ 	return endpoints
+ }
+ 
+-func advancedCustomEndpointTypeFromIncomingPath(incomingPath string) (types.EndpointType, bool) {
++// EndpointTypeFromIncomingPath identifies the client protocol for a configured relay path.
++func EndpointTypeFromIncomingPath(incomingPath string) (types.EndpointType, bool) {
+ 	switch incomingPath {
+ 	case advancedCustomEndpointPathOpenAIChat:
+ 		return types.EndpointTypeOpenAI, true
+ 	case advancedCustomEndpointPathOpenAIResponses:
+diff --git a/service/channel_select.go b/service/channel_select.go
+index a28b25584..e354620d2 100644
+--- a/service/channel_select.go
++++ b/service/channel_select.go
+@@ -1,7 +1,9 @@
+ package service
+ 
+ import (
++	"strings"
++
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+ 
+@@ -11,8 +13,9 @@ import (
+ 	"github.com/QuantumNous/new-api/i18n"
+ 	"github.com/QuantumNous/new-api/logger"
+ 	"github.com/QuantumNous/new-api/model"
+ 	"github.com/QuantumNous/new-api/pkg/jsplugin"
++	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
+ 	"github.com/QuantumNous/new-api/relaykit/types"
+ 	"github.com/gin-gonic/gin"
+ )
+ 
+@@ -294,15 +297,54 @@ type ChannelSelectError struct {
+ 	// NoAvailableChannel lets the distributor log any plugins claiming the model.
+ 	NoAvailableChannel bool
+ }
+ 
++// Alias paths use the same client protocol as the corresponding public endpoint.
++func inferenceEndpoint(path string) (constant.EndpointType, bool) {
++	switch path {
++	case "/pg/chat/completions", "/v1/completions":
++		return constant.EndpointTypeOpenAI, true
++	case "/v1/messages/count_tokens":
++		return constant.EndpointTypeAnthropic, true
++	case "/v1/videos":
++		return constant.EndpointTypeOpenAIVideo, true
++	}
++	if strings.HasPrefix(path, "/v1/engines/") && strings.HasSuffix(path, "/embeddings") {
++		return constant.EndpointTypeEmbeddings, true
++	}
++	if strings.HasPrefix(path, "/v1/models/") {
++		path = "/v1beta/models/" + strings.TrimPrefix(path, "/v1/models/")
++	}
++	switch path {
++	case "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/audio/speech", "/v1/edits", "/v1/moderations", "/v1/realtime", "/v1/images/edits":
++		// These protocols have no channel capability declaration in rc.52.
++		// A pool cannot guarantee them; dedicated routes retain native dispatch.
++		return constant.EndpointType(path), true
++	}
++	return kitdto.EndpointTypeFromIncomingPath(path)
++}
++
+ // SelectChannelForRequest resolves the channel for one attempt with the rules
+ // shared by the HTTP distributor and the Responses WebSocket relay: a pinned
+ // channel wins, then session affinity (first attempt only), then a random
+ // eligible channel; every candidate must satisfy the request's channel
+ // filters. The group the channel was chosen from is returned for auto-group
+ // callers. The caller still applies SetupContextForSelectedChannel.
+ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
++	if endpoint, known := inferenceEndpoint(retry.RequestPath); known && modelName != "" {
++		groups := []string{retry.TokenGroup}
++		if retry.TokenGroup == "auto" {
++			groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
++		}
++		if !model.PooledModelAcceptsEndpoint(modelName, groups, endpoint) {
++			return nil, "", &ChannelSelectError{
++				StatusCode: http.StatusBadRequest, Code: types.ErrorCodeInvalidRequest,
++				MessageID: i18n.MsgDistributorEndpointNotShared,
++				Params:    map[string]any{"Model": modelName, "Endpoint": endpoint},
++			}
++		}
++	}
++
+ 	constraints := GetChannelConstraints(c)
+ 	if pin, found, overridden := constraints.ResolvedPin(); found {
+ 		for _, lost := range overridden {
+ 			logger.LogWarn(c, common.LogText(
