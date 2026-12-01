@@ -84,6 +84,7 @@ const organization = {
   eventsStore: 'postgres',
   featureFlags: [],
   premiumIntegrations: [],
+  canCreateBillingEntity: false,
   authenticationMethods: ['email_password'],
   authenticatedMethod: 'email_password',
 }
@@ -105,7 +106,8 @@ const currentUser = {
         {
           get: (obj, key) =>
             obj[key] ??
-            ['customersView', 'invoicesView', 'addonsView'].includes(key),
+            ['customersView', 'invoicesView', 'addonsView', 'creditNotesCreate',
+              'billingEntitiesView', 'billingEntitiesCreate', 'organizationView'].includes(key),
         },
       ),
     },
@@ -265,7 +267,8 @@ async function run() {
         organization: { ...organization, __typename: 'CurrentOrganization' },
         customers: collection('CustomerCollection', [customer]),
         invoices: collection('InvoiceCollection', [invoice]),
-        billingEntities: collection('BillingEntityCollection', []),
+        billingEntities: collection('BillingEntityCollection', [customer.billingEntity]),
+        billingEntity: customer.billingEntity,
       }),
     })
   })
@@ -542,6 +545,9 @@ async function run() {
   const invoiceRow = page.getByRole('row').filter({ hasText: invoice.number })
   await invoiceRow.hover()
   await invoiceRow.locator('[data-test="open-action-button"]').click()
+  await page.getByText('下载发票', { exact: true }).waitFor()
+  assert.equal(await page.getByText('发出贷项通知单', { exact: true }).count(), 0)
+  assert.equal(await page.locator('[data-test="ai-agent-nav"]').count(), 0)
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 12000 }),
     page.getByText('下载发票', { exact: true }).click(),
@@ -561,6 +567,12 @@ async function run() {
   await page.goto(origin + '/paylab/demo')
   await page.waitForURL(origin + '/paylab/demo/invoices')
   console.log('PASS invoice landing and inactive navigation')
+
+  await page.goto(origin + '/paylab/demo/settings/billing-entity/DEMO')
+  await page.locator('[data-test="billing-entity-main-item-be-invoice-settings"]').waitFor()
+  assert.equal(await page.locator('[data-test="settings-nav-create-billing-entity-button"]').count(), 0)
+  assert.equal(await page.locator('[data-test="billing-entity-main-item-be-dunning-campaigns"]').count(), 0)
+  console.log('PASS unavailable invoice and billing settings actions omitted')
 
   await page.goto(origin + '/paylab/404')
   await page.getByText('返回应用程序', { exact: true }).click()

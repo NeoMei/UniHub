@@ -1,0 +1,1513 @@
+diff --git a/src/components/aiAgent/AiAgent.tsx b/src/components/aiAgent/AiAgent.tsx
+index 40e532e73..0dcbccb58 100644
+--- a/src/components/aiAgent/AiAgent.tsx
++++ b/src/components/aiAgent/AiAgent.tsx
+@@ -100,6 +100,8 @@ export const AiAgent = () => {
+   const hasAccessToAiAgent =
+     isPremium && hasPermissions(['aiConversationsView', 'aiConversationsCreate'])
+ 
++  if (!hasAccessToAiAgent) return null
++
+   const shouldDisplayWelcomeMessage = !state.messages.length
+   const agentHasHistory = AGENT_TYPE_SHOW_HISTORY[agentType]
+ 
+diff --git a/src/components/customers/CustomerInvoicesList.tsx b/src/components/customers/CustomerInvoicesList.tsx
+index b219d5f5a..f11dc7eda 100644
+--- a/src/components/customers/CustomerInvoicesList.tsx
++++ b/src/components/customers/CustomerInvoicesList.tsx
+@@ -11,7 +11,6 @@ import { Table } from '~/components/designSystem/Table/Table'
+ import { Tooltip } from '~/components/designSystem/Tooltip'
+ import { Typography } from '~/components/designSystem/Typography'
+ import { TypographyWithCopy } from '~/components/designSystem/TypographyWithCopy'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { buildInvoiceDocumentData } from '~/components/emails/buildDocumentData'
+ import { useDeleteInvoiceDialog } from '~/components/invoices/DeleteInvoiceDialog'
+ import { useUpdateInvoicePaymentStatusDialog } from '~/components/invoices/EditInvoicePaymentStatusDialog'
+@@ -178,7 +177,6 @@ export const CustomerInvoicesList: FC<CustomerInvoicesListProps> = ({
+   const { isPremium } = useCurrentUser()
+   const { translate } = useInternationalization()
+   const actions = usePermissionsInvoiceActions()
+-  const { open: openPremiumWarningDialog } = usePremiumWarningDialog()
+   const { openResendInvoiceForCollectionDialog } = useResendInvoiceForCollectionDialog()
+   const { handleDownloadFile } = useDownloadFile()
+   const { showResendEmailDialog } = useResendEmailDialog()
+@@ -200,17 +198,6 @@ export const CustomerInvoicesList: FC<CustomerInvoicesListProps> = ({
+   > => {
+     const title = translate('text_1737471851634wpeojigr27w')
+ 
+-    if (!isPremium) {
+-      return {
+-        startIcon: 'receipt',
+-        title,
+-        endIcon: 'sparkles',
+-        onAction: () => {
+-          openPremiumWarningDialog()
+-        },
+-      }
+-    }
+-
+     return {
+       startIcon: 'receipt',
+       title,
+@@ -508,7 +495,7 @@ export const CustomerInvoicesList: FC<CustomerInvoicesListProps> = ({
+                   }
+                 : null,
+ 
+-              canRecordPayment(invoice) ? createRecordPaymentAction() : null,
++              isPremium && canRecordPayment(invoice) ? createRecordPaymentAction() : null,
+ 
+               canRetryCollect(invoice)
+                 ? {
+@@ -543,17 +530,6 @@ export const CustomerInvoicesList: FC<CustomerInvoicesListProps> = ({
+                   }
+                 : null,
+ 
+-              canIssueCreditNote(invoice) && !isPremium
+-                ? {
+-                    startIcon: 'document',
+-                    endIcon: 'sparkles',
+-                    title: translate('text_636bdef6565341dcb9cfb127'),
+-                    onAction: () => {
+-                      openPremiumWarningDialog()
+-                    },
+-                  }
+-                : null,
+-
+               canIssueCreditNote(invoice) && isPremium
+                 ? {
+                     startIcon: 'document',
+diff --git a/src/components/customers/CustomerSettings.tsx b/src/components/customers/CustomerSettings.tsx
+index 9c764c85a..6901bbd9c 100644
+--- a/src/components/customers/CustomerSettings.tsx
++++ b/src/components/customers/CustomerSettings.tsx
+@@ -21,7 +21,6 @@ import { Popper } from '~/components/designSystem/Popper'
+ import { Table, TableColumn } from '~/components/designSystem/Table/Table'
+ import { Tooltip } from '~/components/designSystem/Tooltip'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import {
+   SettingsListItem,
+   SettingsListItemHeader,
+@@ -193,7 +192,6 @@ export const CustomerSettings = ({ customerId }: CustomerSettingsProps) => {
+   const { openEditCustomerInvoiceCustomSectionsDialog } =
+     useEditCustomerInvoiceCustomSectionsDialog(customerId)
+   const { openDeleteCustomerDocumentLocaleDialog } = useDeleteCustomerDocumentLocaleDialog()
+-  const { open: openPremiumWarningDialog } = usePremiumWarningDialog()
+   const { openEditNetPaymentTermDialog } = useEditNetPaymentTermDialog()
+   const netPaymentTermDialogDescription = translate('text_64c7a89b6c67eb6c988980eb')
+   const { openDeleteCustomerNetPaymentTermDialog } = useDeleteCustomerNetPaymentTermDialog()
+@@ -463,18 +461,17 @@ export const CustomerSettings = ({ customerId }: CustomerSettingsProps) => {
+                     hasPermissions(['customersUpdate']) ? (
+                       <>
+                         {typeof customer?.billingConfiguration?.documentLocale !== 'string' ? (
+-                          <Button
+-                            disabled={loading}
+-                            variant="inline"
+-                            endIcon={isPremium ? undefined : 'sparkles'}
+-                            onClick={() =>
+-                              isPremium
+-                                ? customer && openEditCustomerDocumentLocaleDialog(customer)
+-                                : openPremiumWarningDialog()
+-                            }
+-                          >
+-                            {translate('text_645bb193927b375079d28ad2')}
+-                          </Button>
++                          isPremium && (
++                            <Button
++                              disabled={loading}
++                              variant="inline"
++                              onClick={() =>
++                                customer && openEditCustomerDocumentLocaleDialog(customer)
++                              }
++                            >
++                              {translate('text_645bb193927b375079d28ad2')}
++                            </Button>
++                          )
+                         ) : (
+                           <Popper
+                             PopperProps={{ placement: 'bottom-end' }}
+@@ -665,21 +662,20 @@ export const CustomerSettings = ({ customerId }: CustomerSettingsProps) => {
+                     hasPermissions(['customersUpdate']) ? (
+                       <>
+                         {typeof customer?.invoiceGracePeriod !== 'number' ? (
+-                          <Button
+-                            disabled={loading}
+-                            variant="inline"
+-                            endIcon={isPremium ? undefined : 'sparkles'}
+-                            onClick={() =>
+-                              isPremium
+-                                ? openEditCustomerInvoiceGracePeriodDialog({
+-                                    customerId,
+-                                    invoiceGracePeriod: customer?.invoiceGracePeriod,
+-                                  })
+-                                : openPremiumWarningDialog()
+-                            }
+-                          >
+-                            {translate('text_645bb193927b375079d28ad2')}
+-                          </Button>
++                          isPremium && (
++                            <Button
++                              disabled={loading}
++                              variant="inline"
++                              onClick={() =>
++                                openEditCustomerInvoiceGracePeriodDialog({
++                                  customerId,
++                                  invoiceGracePeriod: customer?.invoiceGracePeriod,
++                                })
++                              }
++                            >
++                              {translate('text_645bb193927b375079d28ad2')}
++                            </Button>
++                          )
+                         ) : (
+                           <Popper
+                             PopperProps={{ placement: 'bottom-end' }}
+@@ -767,7 +763,6 @@ export const CustomerSettings = ({ customerId }: CustomerSettingsProps) => {
+                       <Button
+                         disabled={loading}
+                         variant="inline"
+-                        endIcon={isPremium ? undefined : 'sparkles'}
+                         onClick={openEditCustomerInvoiceCustomSectionsDialog}
+                       >
+                         {translate('text_63e51ef4985f0ebd75c212fc')}
+diff --git a/src/components/developers/apiKeys/ApiKeys.tsx b/src/components/developers/apiKeys/ApiKeys.tsx
+index 06b6799c3..20caeaa6a 100644
+--- a/src/components/developers/apiKeys/ApiKeys.tsx
++++ b/src/components/developers/apiKeys/ApiKeys.tsx
+@@ -19,7 +19,6 @@ import {
+ } from '~/components/developers/apiKeys/dataTestConstants'
+ import { useDeleteApiKeyDialog } from '~/components/developers/apiKeys/DeleteApiKeyDialog'
+ import { useRotateApiKeyDialog } from '~/components/developers/apiKeys/RotateApiKeyDialog'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import {
+   SettingsListItem,
+   SettingsListItemHeader,
+@@ -100,7 +99,6 @@ export const ApiKeys = () => {
+   const { closePanel: close, setMainRouterUrl } = useDeveloperTool()
+ 
+   const { openDeleteApiKeyDialog } = useDeleteApiKeyDialog()
+-  const premiumWarningDialog = usePremiumWarningDialog()
+   const { openRotateApiKeyDialog } = useRotateApiKeyDialog()
+   const [showOrganizationId, setShowOrganizationId] = useState(false)
+   const [shownApiKeysMap, setShownApiKeysMap] = useState<Map<string, string>>(new Map())
+@@ -126,7 +124,7 @@ export const ApiKeys = () => {
+     nextFetchPolicy: 'no-cache',
+   })
+ 
+-  const showPremiumAddApiKeyState = !isPremium && !!apiKeysData?.apiKeys.collection.length
++  const canAddApiKey = isPremium || apiKeysData?.apiKeys.metadata.totalCount === 0
+ 
+   // The list query only returns sanitized values, so the plaintext has to be fetched
+   // per key. Fetching is deliberately kept separate from revealing: copying a key must
+@@ -349,19 +347,14 @@ export const ApiKeys = () => {
+                   label={translate('text_637f813d31381b1ed90ab313')}
+                   sublabel={translate('text_637f813d31381b1ed90ab320')}
+                   action={
+-                    hasPermissions(['developersKeysManage']) ? (
++                    canAddApiKey && hasPermissions(['developersKeysManage']) ? (
+                       <Button
+                         variant="inline"
+                         startIcon="plus"
+-                        endIcon={showPremiumAddApiKeyState ? 'sparkles' : undefined}
+                         onClick={() => {
+-                          if (showPremiumAddApiKeyState) {
+-                            premiumWarningDialog.open()
+-                          } else {
+-                            // Navigate to BrowserRouter route from MemoryRouter without page reload
+-                            setMainRouterUrl(CREATE_API_KEYS_ROUTE)
+-                            close()
+-                          }
++                          // Navigate to BrowserRouter route from MemoryRouter without page reload
++                          setMainRouterUrl(CREATE_API_KEYS_ROUTE)
++                          close()
+                         }}
+                       >
+                         {translate('text_1732286530467q437l0kqrwg')}
+@@ -519,7 +512,6 @@ export const ApiKeys = () => {
+                                   new Map(prev).set(itemToReveal.id, itemToReveal.value),
+                                 )
+                               },
+-                              openPremiumDialog: () => premiumWarningDialog.open(),
+                             })
+                           },
+                         },
+diff --git a/src/components/developers/apiKeys/RotateApiKeyDialog.tsx b/src/components/developers/apiKeys/RotateApiKeyDialog.tsx
+index 6da111641..ed99c053e 100644
+--- a/src/components/developers/apiKeys/RotateApiKeyDialog.tsx
++++ b/src/components/developers/apiKeys/RotateApiKeyDialog.tsx
+@@ -1,11 +1,9 @@
+ import { gql } from '@apollo/client'
+ import { revalidateLogic } from '@tanstack/react-form'
+-import { Icon } from 'lago-design-system'
+ import { DateTime } from 'luxon'
+ import { useRef } from 'react'
+ import { z } from 'zod'
+ 
+-import { Button } from '~/components/designSystem/Button'
+ import { Typography } from '~/components/designSystem/Typography'
+ import { ROTATE_API_KEY_DIALOG_SUBMIT_BUTTON_TEST_ID } from '~/components/developers/apiKeys/dataTestConstants'
+ import { useFormDialog } from '~/components/dialogs/FormDialog'
+@@ -66,7 +64,6 @@ gql`
+ type RotateApiKeyDialogData = {
+   apiKey: ApiKeyForRotateApiKeyDialogFragment
+   callBack: (itemToReveal: ApiKeyRevealedForApiKeysListFragment) => void
+-  openPremiumDialog: VoidFunction
+ }
+ 
+ export const useRotateApiKeyDialog = () => {
+@@ -186,53 +183,30 @@ export const useRotateApiKeyDialog = () => {
+                         value={ExpirationValuesEnum.Now}
+                         label={translate(ExpirationValuesTranslationLookup.Now)}
+                       />
+-                      {!isPremium && (
+-                        <div className="flex w-full flex-row items-center justify-between gap-2 rounded-xl bg-grey-100 px-6 py-4">
+-                          <div className="flex flex-col">
+-                            <div className="flex flex-row items-center gap-2">
+-                              <Typography variant="bodyHl" color="grey700">
+-                                {translate('text_1732286530467ezav2z7ypj1')}
+-                              </Typography>
+-                              <Icon name="sparkles" />
+-                            </div>
+-
+-                            <Typography variant="caption" color="grey600">
+-                              {translate('text_1732286530467gnhwm6q5ftl')}
+-                            </Typography>
+-                          </div>
+-                          <Button
+-                            endIcon="sparkles"
+-                            variant="tertiary"
+-                            onClick={data.openPremiumDialog}
+-                          >
+-                            {translate('text_65ae73ebe3a66bec2b91d72d')}
+-                          </Button>
+-                        </div>
++                      {isPremium && (
++                        <>
++                          <field.RadioField
++                            labelVariant="body"
++                            value={ExpirationValuesEnum.OneHour}
++                            label={translate(ExpirationValuesTranslationLookup.OneHour)}
++                          />
++                          <field.RadioField
++                            labelVariant="body"
++                            value={ExpirationValuesEnum.OneDay}
++                            label={translate(ExpirationValuesTranslationLookup.OneDay)}
++                          />
++                          <field.RadioField
++                            labelVariant="body"
++                            value={ExpirationValuesEnum.TwoDays}
++                            label={translate(ExpirationValuesTranslationLookup.TwoDays)}
++                          />
++                          <field.RadioField
++                            labelVariant="body"
++                            value={ExpirationValuesEnum.OneWeek}
++                            label={translate(ExpirationValuesTranslationLookup.OneWeek)}
++                          />
++                        </>
+                       )}
+-                      <field.RadioField
+-                        labelVariant="body"
+-                        disabled={!isPremium}
+-                        value={ExpirationValuesEnum.OneHour}
+-                        label={translate(ExpirationValuesTranslationLookup.OneHour)}
+-                      />
+-                      <field.RadioField
+-                        labelVariant="body"
+-                        disabled={!isPremium}
+-                        value={ExpirationValuesEnum.OneDay}
+-                        label={translate(ExpirationValuesTranslationLookup.OneDay)}
+-                      />
+-                      <field.RadioField
+-                        labelVariant="body"
+-                        disabled={!isPremium}
+-                        value={ExpirationValuesEnum.TwoDays}
+-                        label={translate(ExpirationValuesTranslationLookup.TwoDays)}
+-                      />
+-                      <field.RadioField
+-                        labelVariant="body"
+-                        disabled={!isPremium}
+-                        value={ExpirationValuesEnum.OneWeek}
+-                        label={translate(ExpirationValuesTranslationLookup.OneWeek)}
+-                      />
+                     </>
+                   )}
+                 </form.AppField>
+diff --git a/src/components/developers/apiKeys/__tests__/RotateApiKeyDialog.test.tsx b/src/components/developers/apiKeys/__tests__/RotateApiKeyDialog.test.tsx
+index 2c6084dd7..2a050a140 100644
+--- a/src/components/developers/apiKeys/__tests__/RotateApiKeyDialog.test.tsx
++++ b/src/components/developers/apiKeys/__tests__/RotateApiKeyDialog.test.tsx
+@@ -52,7 +52,6 @@ const Harness = () => {
+         openRotateApiKeyDialog({
+           apiKey,
+           callBack: jest.fn(),
+-          openPremiumDialog: jest.fn(),
+         })
+       }
+     >
+diff --git a/src/components/invoices/InvoiceCreditNoteList.tsx b/src/components/invoices/InvoiceCreditNoteList.tsx
+index bb68d2028..f61da720c 100644
+--- a/src/components/invoices/InvoiceCreditNoteList.tsx
++++ b/src/components/invoices/InvoiceCreditNoteList.tsx
+@@ -3,12 +3,10 @@ import { generatePath, useParams } from 'react-router'
+ 
+ import CreditNotesTable from '~/components/creditNote/CreditNotesTable'
+ import { createCreditNoteForInvoiceButtonProps } from '~/components/creditNote/utils'
+-import { Button } from '~/components/designSystem/Button'
+ import { ButtonLink } from '~/components/designSystem/ButtonLink'
+ import { GenericPlaceholder } from '~/components/designSystem/GenericPlaceholder'
+ import { Tooltip } from '~/components/designSystem/Tooltip'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { DEFAULT_PAGE_SIZE } from '~/core/constants/pagination'
+ import { CUSTOMER_INVOICE_CREATE_CREDIT_NOTE_ROUTE } from '~/core/router'
+ import {
+@@ -54,7 +52,6 @@ export const InvoiceCreditNoteList = () => {
+   const { translate } = useInternationalization()
+   const { isPremium } = useCurrentUser()
+   const { canIssueCreditNote } = usePermissionsInvoiceActions()
+-  const premiumWarningDialog = usePremiumWarningDialog()
+   const { data, loading, error, fetchMore, variables } = useGetInvoiceCreditNotesQuery({
+     notifyOnNetworkStatusChange: true,
+     variables: { invoiceId: invoiceId as string, limit: DEFAULT_PAGE_SIZE },
+@@ -71,15 +68,7 @@ export const InvoiceCreditNoteList = () => {
+     })
+ 
+   const renderIssueCreditNoteButton = () => {
+-    if (!invoice || !canIssueCreditNote(invoice)) return null
+-
+-    if (!isPremium) {
+-      return (
+-        <Button variant="quaternary" onClick={() => premiumWarningDialog.open()} endIcon="sparkles">
+-          {translate('text_636bdef6565341dcb9cfb127')}
+-        </Button>
+-      )
+-    }
++    if (!isPremium || !invoice || !canIssueCreditNote(invoice)) return null
+ 
+     return (
+       <Tooltip
+diff --git a/src/components/invoices/InvoicePaymentList.tsx b/src/components/invoices/InvoicePaymentList.tsx
+index 54156f174..bd1ecb78d 100644
+--- a/src/components/invoices/InvoicePaymentList.tsx
++++ b/src/components/invoices/InvoicePaymentList.tsx
+@@ -6,7 +6,6 @@ import { PaginatedContent } from '~/components/designSystem/Pagination'
+ import { Status } from '~/components/designSystem/Status'
+ import { Table } from '~/components/designSystem/Table/Table'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { PaymentProviderChip } from '~/components/PaymentProviderChip'
+ import { DEFAULT_PAGE_SIZE } from '~/core/constants/pagination'
+ import { payablePaymentStatusMapping } from '~/core/constants/statusInvoiceMapping'
+@@ -27,7 +26,6 @@ export const InvoicePaymentList: FC<{
+   const { isPremium } = useCurrentUser()
+   const { invoiceId } = useParams()
+   const navigate = useNavigate()
+-  const premiumWarningDialog = usePremiumWarningDialog()
+ 
+   const { data, loading, error, fetchMore } = useGetPaymentsListQuery({
+     variables: { invoiceId: invoiceId as string, limit: DEFAULT_PAGE_SIZE },
+@@ -43,22 +41,17 @@ export const InvoicePaymentList: FC<{
+     <>
+       <div className="flex h-18 items-center justify-between shadow-b">
+         <Typography variant="subhead1">{translate('text_6672ebb8b1b50be550eccbed')}</Typography>
+-        {canRecordPayment && (
++        {isPremium && canRecordPayment && (
+           <Button
+             variant="quaternary"
+             align="left"
+-            endIcon={isPremium ? undefined : 'sparkles'}
+-            onClick={() => {
+-              if (isPremium) {
+-                navigate(
+-                  generatePath(CREATE_INVOICE_PAYMENT_ROUTE, {
+-                    invoiceId: invoiceId as string,
+-                  }),
+-                )
+-              } else {
+-                premiumWarningDialog.open()
+-              }
+-            }}
++            onClick={() =>
++              navigate(
++                generatePath(CREATE_INVOICE_PAYMENT_ROUTE, {
++                  invoiceId: invoiceId as string,
++                }),
++              )
++            }
+           >
+             {translate('text_1737471851634wpeojigr27w')}
+           </Button>
+diff --git a/src/components/invoices/InvoicesList.tsx b/src/components/invoices/InvoicesList.tsx
+index 728a76c80..31cebe32c 100644
+--- a/src/components/invoices/InvoicesList.tsx
++++ b/src/components/invoices/InvoicesList.tsx
+@@ -12,7 +12,6 @@ import { ActionItem } from '~/components/designSystem/Table/types'
+ import { Tooltip } from '~/components/designSystem/Tooltip'
+ import { Typography } from '~/components/designSystem/Typography'
+ import { TypographyWithCopy } from '~/components/designSystem/TypographyWithCopy'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { buildInvoiceDocumentData } from '~/components/emails/buildDocumentData'
+ import { useDeleteInvoiceDialog } from '~/components/invoices/DeleteInvoiceDialog'
+ import { useUpdateInvoicePaymentStatusDialog } from '~/components/invoices/EditInvoicePaymentStatusDialog'
+@@ -92,8 +91,6 @@ const InvoicesList = ({
+   const actions = usePermissionsInvoiceActions()
+   const { showResendEmailDialog } = useResendEmailDialog()
+ 
+-  const { open: openPremiumWarningDialog } = usePremiumWarningDialog()
+-
+   const { handleDownloadFile } = useDownloadFile()
+ 
+   const { openFinalizeInvoiceDialog } = useFinalizeInvoiceDialog()
+@@ -133,21 +130,10 @@ const InvoicesList = ({
+   }, [variables?.searchTerm, translate])
+ 
+   const createRecordPaymentAction = (invoice: InvoiceItem): ActionItem<InvoiceItem> | null => {
+-    if (!actions.canRecordPayment(invoice)) return null
++    if (!isPremium || !actions.canRecordPayment(invoice)) return null
+ 
+     const title = translate('text_1737471851634wpeojigr27w')
+ 
+-    if (!isPremium) {
+-      return {
+-        startIcon: 'receipt',
+-        title,
+-        endIcon: 'sparkles',
+-        onAction: () => {
+-          openPremiumWarningDialog()
+-        },
+-      }
+-    }
+-
+     return {
+       startIcon: 'receipt',
+       title,
+@@ -161,18 +147,7 @@ const InvoicesList = ({
+     isDisabledIssueCreditNoteButton: boolean,
+     disabledIssueCreditNoteButtonLabel: string | undefined,
+   ): ActionItem<InvoiceItem> | null => {
+-    if (!actions.canIssueCreditNote(invoice)) return null
+-
+-    if (!isPremium) {
+-      return {
+-        startIcon: 'document',
+-        endIcon: 'sparkles',
+-        title: translate('text_636bdef6565341dcb9cfb127'),
+-        onAction: () => {
+-          openPremiumWarningDialog()
+-        },
+-      }
+-    }
++    if (!isPremium || !actions.canIssueCreditNote(invoice)) return null
+ 
+     return {
+       startIcon: 'document',
+diff --git a/src/core/router/SettingRoutes.tsx b/src/core/router/SettingRoutes.tsx
+index 54e140163..2c722b2a8 100644
+--- a/src/core/router/SettingRoutes.tsx
++++ b/src/core/router/SettingRoutes.tsx
+@@ -484,7 +484,7 @@ export const settingRoutes: CustomRouteObject[] = [
+         path: BILLING_ENTITY_DUNNING_CAMPAIGNS_ROUTE,
+         private: true,
+         element: <BillingEntityDunningCampaigns />,
+-        permissions: ['billingEntitiesView'],
++        permissions: ['billingEntitiesView', 'dunningCampaignsView'],
+         hiddenWithFeatureFlag: FeatureFlagEnum.ProductCatalog,
+       },
+       {
+diff --git a/src/hooks/customer/useCustomersListHeaderFilters.tsx b/src/hooks/customer/useCustomersListHeaderFilters.tsx
+index b1dbde731..61e9b1ae6 100644
+--- a/src/hooks/customer/useCustomersListHeaderFilters.tsx
++++ b/src/hooks/customer/useCustomersListHeaderFilters.tsx
+@@ -43,9 +43,10 @@ export function useCustomersListHeaderFilters({
+   }
+ 
+   const availableFilters = getAvailableFilters()
+-  const quickFiltersType = isProductCatalogEnabled
+-    ? undefined
+-    : AvailableQuickFilters.customerAccountType
++  const quickFiltersType =
++    isProductCatalogEnabled || !hasAccessToRevenueShare
++      ? undefined
++      : AvailableQuickFilters.customerAccountType
+ 
+   return (
+     <Filters.Provider
+diff --git a/src/layouts/SettingsNavLayout.tsx b/src/layouts/SettingsNavLayout.tsx
+index 6826628a5..3be64c6c7 100644
+--- a/src/layouts/SettingsNavLayout.tsx
++++ b/src/layouts/SettingsNavLayout.tsx
+@@ -7,7 +7,6 @@ import { ButtonLink } from '~/components/designSystem/ButtonLink'
+ import { Skeleton } from '~/components/designSystem/Skeleton'
+ import { Typography } from '~/components/designSystem/Typography'
+ import { VerticalMenu, VerticalMenuSectionTitle } from '~/components/designSystem/VerticalMenu'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { MainHeader } from '~/components/MainHeader/MainHeader'
+ import { MainHeaderProvider } from '~/components/MainHeader/MainHeaderContext'
+ import { IntegrationsTabsOptionsEnum } from '~/core/constants/tabsOptions'
+@@ -139,14 +138,13 @@ const SettingsNavLayout = () => {
+   const { billingEntityCode } = useParams()
+   const navigate = useNavigate()
+   const { organization, hasFeatureFlag } = useOrganizationInfos()
+-  const canCreateBillingEntity = organization?.canCreateBillingEntity
++  const canCreateBillingEntity =
++    organization?.canCreateBillingEntity && hasPermissions(['billingEntitiesCreate'])
+   const contentRef = useRef<HTMLDivElement>(null)
+   const [open, setOpen] = useState(false)
+ 
+   const { data: billingEntities, loading: billingEntitiesLoading } = useGetBillingEntitiesQuery({})
+ 
+-  const premiumWarningDialog = usePremiumWarningDialog()
+-
+   const TABS_ORGANIZATION = generateTabs({
+     translate,
+     hasPermissions,
+@@ -252,25 +250,20 @@ const SettingsNavLayout = () => {
+                     </ButtonLink>
+                   ))}
+ 
+-                <div className="px-3 py-1">
+-                  <Button
+-                    data-test={SETTINGS_NAV_CREATE_BILLING_ENTITY_BUTTON_TEST_ID}
+-                    variant="inline"
+-                    align="left"
+-                    size="small"
+-                    startIcon="plus"
+-                    endIcon={!canCreateBillingEntity ? 'sparkles' : undefined}
+-                    onClick={async () => {
+-                      if (canCreateBillingEntity) {
+-                        navigate(generatePath(BILLING_ENTITY_CREATE_ROUTE))
+-                      } else {
+-                        await premiumWarningDialog.open()
+-                      }
+-                    }}
+-                  >
+-                    {translate('text_1742367266660p3a701mnvli')}
+-                  </Button>
+-                </div>
++                {canCreateBillingEntity && (
++                  <div className="px-3 py-1">
++                    <Button
++                      data-test={SETTINGS_NAV_CREATE_BILLING_ENTITY_BUTTON_TEST_ID}
++                      variant="inline"
++                      align="left"
++                      size="small"
++                      startIcon="plus"
++                      onClick={() => navigate(generatePath(BILLING_ENTITY_CREATE_ROUTE))}
++                    >
++                      {translate('text_1742367266660p3a701mnvli')}
++                    </Button>
++                  </div>
++                )}
+               </div>
+             </NavLayout.NavSection>
+ 
+diff --git a/src/pages/CustomerInvoiceDetails.tsx b/src/pages/CustomerInvoiceDetails.tsx
+index 4a0c4f260..3513e19f6 100644
+--- a/src/pages/CustomerInvoiceDetails.tsx
++++ b/src/pages/CustomerInvoiceDetails.tsx
+@@ -7,7 +7,6 @@ import { createCreditNoteForInvoiceButtonProps } from '~/components/creditNote/u
+ import { Alert } from '~/components/designSystem/Alert'
+ import { GenericPlaceholder } from '~/components/designSystem/GenericPlaceholder'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { buildInvoiceDocumentData } from '~/components/emails/buildDocumentData'
+ import { AddMetadataDrawer, AddMetadataDrawerRef } from '~/components/invoices/AddMetadataDrawer'
+ import { useDeleteInvoiceDialog } from '~/components/invoices/DeleteInvoiceDialog'
+@@ -322,7 +321,6 @@ const CustomerInvoiceDetails = () => {
+   const { hasPermissions } = usePermissions()
+   const { openFinalizeInvoiceDialog } = useFinalizeInvoiceDialog()
+   const { openDeleteInvoiceDialog } = useDeleteInvoiceDialog()
+-  const { open: openPremiumWarningDialog } = usePremiumWarningDialog()
+   const { openUpdateInvoicePaymentStatusDialog } = useUpdateInvoicePaymentStatusDialog()
+   const addMetadataDrawerDialogRef = useRef<AddMetadataDrawerRef>(null)
+   const { openDisputeInvoiceDialog } = useDisputeInvoiceDialog()
+@@ -850,41 +848,30 @@ const CustomerInvoiceDetails = () => {
+         },
+         {
+           label: translate('text_636bdef6565341dcb9cfb127'),
+-          hidden: !authorizations.canIssueCreditNote,
+-          disabled: isPremium ? disabledIssueCreditNoteButton : false,
+-          endIcon: isPremium ? undefined : ('sparkles' as const),
+-          tooltip:
+-            isPremium && disabledIssueCreditNoteButtonLabel
+-              ? translate(disabledIssueCreditNoteButtonLabel)
+-              : undefined,
++          hidden: !isPremium || !authorizations.canIssueCreditNote,
++          disabled: disabledIssueCreditNoteButton,
++          tooltip: disabledIssueCreditNoteButtonLabel
++            ? translate(disabledIssueCreditNoteButtonLabel)
++            : undefined,
+           onClick: (closePopper: () => void) => {
+-            if (isPremium) {
+-              navigate(
+-                generatePath(CUSTOMER_INVOICE_CREATE_CREDIT_NOTE_ROUTE, {
+-                  customerId: customerId as string,
+-                  invoiceId: invoiceId as string,
+-                }),
+-              )
+-            } else {
+-              openPremiumWarningDialog()
+-            }
++            navigate(
++              generatePath(CUSTOMER_INVOICE_CREATE_CREDIT_NOTE_ROUTE, {
++                customerId: customerId as string,
++                invoiceId: invoiceId as string,
++              }),
++            )
+             closePopper()
+           },
+         },
+         {
+           label: translate('text_1737471851634wpeojigr27w'),
+-          hidden: !authorizations.canRecordPayment,
+-          endIcon: isPremium ? undefined : ('sparkles' as const),
++          hidden: !isPremium || !authorizations.canRecordPayment,
+           onClick: (closePopper: () => void) => {
+-            if (isPremium) {
+-              navigate(
+-                generatePath(CREATE_INVOICE_PAYMENT_ROUTE, {
+-                  invoiceId: invoiceId as string,
+-                }),
+-              )
+-            } else {
+-              openPremiumWarningDialog()
+-            }
++            navigate(
++              generatePath(CREATE_INVOICE_PAYMENT_ROUTE, {
++                invoiceId: invoiceId as string,
++              }),
++            )
+             closePopper()
+           },
+         },
+diff --git a/src/pages/createCustomers/CreateCustomer.tsx b/src/pages/createCustomers/CreateCustomer.tsx
+index c46beccfa..910d27b68 100644
+--- a/src/pages/createCustomers/CreateCustomer.tsx
++++ b/src/pages/createCustomers/CreateCustomer.tsx
+@@ -1,5 +1,4 @@
+ import { revalidateLogic } from '@tanstack/react-form'
+-import { Icon } from 'lago-design-system'
+ import { ReactNode, useCallback } from 'react'
+ 
+ import { MANUAL_CONNECTION_CODE } from '~/components/customerConnections/customerIntegrationConst'
+@@ -12,7 +11,6 @@ import { SUBMIT_CUSTOMER_DATA_TEST } from '~/components/customers/utils/dataTest
+ import { Button } from '~/components/designSystem/Button'
+ import { Typography } from '~/components/designSystem/Typography'
+ import { useCentralizedDialog } from '~/components/dialogs/CentralizedDialog'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { CenteredPage } from '~/components/layouts/CenteredPage'
+ import { addToast, extractThirdPartyErrorMessage, hasDefinedGQLError } from '~/core/apolloClient'
+ import { scrollToFirstInputError } from '~/core/form/scrollToFirstInputError'
+@@ -37,7 +35,6 @@ const STRIPE_CUSTOMER_ERROR_MESSAGE_DETAILS = 'Stripe: resource_missing'
+ const CreateCustomer = () => {
+   const { translate } = useInternationalization()
+   const centralizedDialog = useCentralizedDialog()
+-  const { open: openPremiumWarningDialog } = usePremiumWarningDialog()
+   const { organization: { premiumIntegrations } = {}, hasFeatureFlag } = useOrganizationInfos()
+   const isProductCatalogEnabled = hasFeatureFlag(FeatureFlagEnum.ProductCatalog)
+ 
+@@ -178,9 +175,9 @@ const CreateCustomer = () => {
+   }
+ 
+   const renderPartnerToggle = (): ReactNode => {
+-    if (isProductCatalogEnabled) return null
++    if (isProductCatalogEnabled || !hasAccessToRevenueShare) return null
+ 
+-    const partnerField = (
++    return (
+       <form.AppField name="isPartner">
+         {(field) => (
+           <field.SwitchField
+@@ -192,23 +189,6 @@ const CreateCustomer = () => {
+         )}
+       </form.AppField>
+     )
+-
+-    if (hasAccessToRevenueShare) {
+-      return <div className="flex items-center justify-between">{partnerField}</div>
+-    }
+-
+-    return (
+-      <button
+-        type="button"
+-        className="flex items-center justify-between"
+-        onClick={() => {
+-          openPremiumWarningDialog()
+-        }}
+-      >
+-        {partnerField}
+-        <Icon name="sparkles" />
+-      </button>
+-    )
+   }
+ 
+   return (
+diff --git a/src/pages/createCustomers/customerInformation/CustomerInformation.tsx b/src/pages/createCustomers/customerInformation/CustomerInformation.tsx
+index dc737c3f2..eda141349 100644
+--- a/src/pages/createCustomers/customerInformation/CustomerInformation.tsx
++++ b/src/pages/createCustomers/customerInformation/CustomerInformation.tsx
+@@ -153,18 +153,19 @@ const CustomerInformation = withForm({
+           </form.AppField>
+         </div>
+ 
+-        <form.AppField name="timezone">
+-          {(field) => (
+-            <field.ComboBoxField
+-              label={translate('text_6390a4ffef9227ba45daca90')}
+-              placeholder={translate('text_6390a4ffef9227ba45daca92')}
+-              disabled={!isPremium}
+-              helperText={<HelperText billingEntityCode={customer?.billingEntity?.code || ''} />}
+-              PopperProps={{ displayInDialog: true }}
+-              data={timezoneComboboxData}
+-            />
+-          )}
+-        </form.AppField>
++        {isPremium && (
++          <form.AppField name="timezone">
++            {(field) => (
++              <field.ComboBoxField
++                label={translate('text_6390a4ffef9227ba45daca90')}
++                placeholder={translate('text_6390a4ffef9227ba45daca92')}
++                helperText={<HelperText billingEntityCode={customer?.billingEntity?.code || ''} />}
++                PopperProps={{ displayInDialog: true }}
++                data={timezoneComboboxData}
++              />
++            )}
++          </form.AppField>
++        )}
+ 
+         <form.AppField name="externalSalesforceId">
+           {(field) => (
+diff --git a/src/pages/developers/ApiKeysForm.tsx b/src/pages/developers/ApiKeysForm.tsx
+index b2dccbc3f..f9cf2da57 100644
+--- a/src/pages/developers/ApiKeysForm.tsx
++++ b/src/pages/developers/ApiKeysForm.tsx
+@@ -1,6 +1,5 @@
+ import { gql } from '@apollo/client'
+ import { revalidateLogic, useStore } from '@tanstack/react-form'
+-import { Icon } from 'lago-design-system'
+ import { useEffect } from 'react'
+ import { NavigateOptions, useParams } from 'react-router'
+ 
+@@ -8,7 +7,6 @@ import { Alert } from '~/components/designSystem/Alert'
+ import { Button } from '~/components/designSystem/Button'
+ import { Table } from '~/components/designSystem/Table/Table'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { Checkbox } from '~/components/form'
+ import { CenteredPage } from '~/components/layouts/CenteredPage'
+ import { addToast } from '~/core/apolloClient'
+@@ -301,7 +299,6 @@ const ApiKeysForm = () => {
+   const { apiKeyId = '' } = useParams()
+   const { translate } = useInternationalization()
+   const { goBack } = useLocationHistory()
+-  const { open: openPremiumWarningDialog } = usePremiumWarningDialog()
+   const { organization, hasFeatureFlag } = useOrganizationInfos()
+   const premiumIntegrations = organization?.premiumIntegrations
+ 
+@@ -493,50 +490,17 @@ const ApiKeysForm = () => {
+               </form.AppField>
+             </div>
+ 
+-            <div className="flex flex-col gap-6 pb-12">
+-              <div className="flex flex-col gap-2">
+-                <Typography variant="subhead1" color="grey700">
+-                  {translate('text_1732895022171i6ewlfi5gle')}
+-                </Typography>
+-                <Typography variant="body" color="grey600">
+-                  {translate('text_17328950221717jo8c119hbv')}
+-                </Typography>
+-              </div>
+-
+-              {!hasAccessToApiPermissionsPremiumAddOn ? (
+-                <div
+-                  className="flex w-full flex-row items-center justify-between gap-2 rounded-xl bg-grey-100 px-6 py-4"
+-                  data-test={API_KEYS_FORM_PREMIUM_BANNER_TEST_ID}
+-                >
+-                  <div className="flex flex-col">
+-                    <div className="flex flex-row items-center gap-2">
+-                      <Typography variant="bodyHl" color="grey700">
+-                        {translate('text_17328950221712ase46l0iwq')}
+-                      </Typography>
+-                      <Icon name="sparkles" />
+-                    </div>
+-
+-                    <Typography variant="caption" color="grey600">
+-                      {translate('text_1732895022171dkdzjnjtk10')}
+-                    </Typography>
+-                  </div>
+-                  <Button
+-                    endIcon="sparkles"
+-                    variant="tertiary"
+-                    data-test={API_KEYS_FORM_PREMIUM_BUTTON_TEST_ID}
+-                    onClick={() =>
+-                      openPremiumWarningDialog({
+-                        title: translate('text_661ff6e56ef7e1b7c542b1ea'),
+-                        description: translate('text_661ff6e56ef7e1b7c542b1f6'),
+-                        mailtoSubject: translate('text_17328950221712tn2kbvuqrg'),
+-                        mailtoBody: translate('text_1732895022171rrj3kk58023'),
+-                      })
+-                    }
+-                  >
+-                    {translate('text_65ae73ebe3a66bec2b91d72d')}
+-                  </Button>
++            {hasAccessToApiPermissionsPremiumAddOn && (
++              <div className="flex flex-col gap-6 pb-12">
++                <div className="flex flex-col gap-2">
++                  <Typography variant="subhead1" color="grey700">
++                    {translate('text_1732895022171i6ewlfi5gle')}
++                  </Typography>
++                  <Typography variant="body" color="grey600">
++                    {translate('text_17328950221717jo8c119hbv')}
++                  </Typography>
+                 </div>
+-              ) : (
++
+                 <Table
+                   name="api-keys-permissions"
+                   data={permissions}
+@@ -659,8 +623,8 @@ const ApiKeysForm = () => {
+                     },
+                   ]}
+                 />
+-              )}
+-            </div>
++              </div>
++            )}
+           </CenteredPage.Container>
+         )}
+ 
+diff --git a/src/pages/settings/BillingEntity/sections/BillingEntityEmailScenarios.tsx b/src/pages/settings/BillingEntity/sections/BillingEntityEmailScenarios.tsx
+index a9b7b15f0..9844726b1 100644
+--- a/src/pages/settings/BillingEntity/sections/BillingEntityEmailScenarios.tsx
++++ b/src/pages/settings/BillingEntity/sections/BillingEntityEmailScenarios.tsx
+@@ -6,7 +6,6 @@ import { Button } from '~/components/designSystem/Button'
+ import { Table, TableColumn } from '~/components/designSystem/Table/Table'
+ import { Tooltip } from '~/components/designSystem/Tooltip'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { Switch } from '~/components/form'
+ import {
+   SettingsListItem,
+@@ -72,7 +71,6 @@ const BillingEntityEmailScenarios = () => {
+   const { translate } = useInternationalization()
+   const { isPremium } = useCurrentUser()
+   const { hasPermissions } = usePermissions()
+-  const { open: openPremiumWarningDialog } = usePremiumWarningDialog()
+   const { billingEntityCode } = useParams()
+   const { hasOrganizationPremiumAddon } = useOrganizationInfos()
+ 
+@@ -172,26 +170,16 @@ const BillingEntityEmailScenarios = () => {
+                                 ? hasOrganizationPremiumAddon(integration)
+                                 : isPremium
+ 
++                              if (!hasAccess)
++                                return emailSettings?.includes(setting)
++                                  ? translate('text_1752158016615j1gk6ew4q3t')
++                                  : translate('text_1752157864305e5ihvtb7dys')
+                               return (
+-                                <div className="flex items-center gap-2">
+-                                  <Switch
+-                                    name={uniqName}
+-                                    checked={emailSettings?.includes(setting)}
+-                                    onChange={async (value) => {
+-                                      if (hasAccess) {
+-                                        await updateEmailSettings(setting, value)
+-                                      } else {
+-                                        openPremiumWarningDialog()
+-                                      }
+-                                    }}
+-                                  />
+-
+-                                  {hasAccess ? (
+-                                    <div className="size-4"></div>
+-                                  ) : (
+-                                    <Icon name="sparkles" />
+-                                  )}
+-                                </div>
++                                <Switch
++                                  name={uniqName}
++                                  checked={emailSettings?.includes(setting)}
++                                  onChange={(value) => updateEmailSettings(setting, value)}
++                                />
+                               )
+                             },
+                           } as TableColumn<{
+diff --git a/src/pages/settings/BillingEntity/sections/BillingEntityEmailScenariosConfig.tsx b/src/pages/settings/BillingEntity/sections/BillingEntityEmailScenariosConfig.tsx
+index 9b5dada27..f69dc842c 100644
+--- a/src/pages/settings/BillingEntity/sections/BillingEntityEmailScenariosConfig.tsx
++++ b/src/pages/settings/BillingEntity/sections/BillingEntityEmailScenariosConfig.tsx
+@@ -1,11 +1,9 @@
+-import { Icon } from 'lago-design-system'
+ import { useState } from 'react'
+ import { generatePath, useParams } from 'react-router'
+ 
+ import { Button } from '~/components/designSystem/Button'
+ import { Tooltip } from '~/components/designSystem/Tooltip'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import EmailPreview, { DisplayEnum } from '~/components/emails/EmailPreview'
+ import { Switch } from '~/components/form'
+ import { MainHeader } from '~/components/MainHeader/MainHeader'
+@@ -26,8 +24,6 @@ import { usePermissions } from '~/hooks/usePermissions'
+ import { EMAIL_SCENARIOS } from '~/pages/settings/BillingEntity/sections/BillingEntityEmailScenarios'
+ 
+ const BillingEntityEmailScenariosConfig = () => {
+-  const { open: openPremiumWarningDialog } = usePremiumWarningDialog()
+-
+   const [invoiceLanguage, setInvoiceLanguage] = useState<LocaleEnum>(LocaleEnum.en)
+   const [display, setDisplay] = useState<DisplayEnum>(DisplayEnum.desktop)
+   const { translate } = useInternationalization()
+@@ -81,7 +77,7 @@ const BillingEntityEmailScenariosConfig = () => {
+             {
+               type: 'custom',
+               label: 'email-toggle',
+-              hidden: !hasPermissions(['billingEntitiesUpdate']),
++              hidden: !hasAccess || !hasPermissions(['billingEntitiesUpdate']),
+               snapshotKey: type ? emailSettings?.includes(type) : false,
+               content: (
+                 <div className="flex flex-row items-center gap-3">
+@@ -95,14 +91,9 @@ const BillingEntityEmailScenariosConfig = () => {
+                       e.preventDefault()
+                       e.stopPropagation()
+ 
+-                      if (hasAccess) {
+-                        await updateEmailSettings(type as BillingEntityEmailSettingsEnum, value)
+-                      } else {
+-                        openPremiumWarningDialog()
+-                      }
++                      await updateEmailSettings(type as BillingEntityEmailSettingsEnum, value)
+                     }}
+                   />
+-                  {!hasAccess && <Icon name="sparkles" />}
+                 </div>
+               ),
+             },
+diff --git a/src/pages/settings/BillingEntity/sections/BillingEntityInvoiceSettings.tsx b/src/pages/settings/BillingEntity/sections/BillingEntityInvoiceSettings.tsx
+index ee9e70883..0ebac7071 100644
+--- a/src/pages/settings/BillingEntity/sections/BillingEntityInvoiceSettings.tsx
++++ b/src/pages/settings/BillingEntity/sections/BillingEntityInvoiceSettings.tsx
+@@ -5,7 +5,6 @@ import { Button } from '~/components/designSystem/Button'
+ import { GenericPlaceholder } from '~/components/designSystem/GenericPlaceholder'
+ import { ShowMoreText } from '~/components/designSystem/ShowMoreText'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import {
+   SettingsListItem,
+   SettingsListItemHeader,
+@@ -129,7 +128,6 @@ const BillingEntityInvoiceSettings = () => {
+   const { openEditNetPaymentTermDialog } = useEditNetPaymentTermDialog()
+   const netPaymentTermDialogDescription = translate('text_64c7a89b6c67eb6c988980eb')
+   const { openEditFinalizeZeroAmountInvoiceDialog } = useEditFinalizeZeroAmountInvoiceDialog()
+-  const premiumWarningDialog = usePremiumWarningDialog()
+   const { openEditDefaultCurrencyDialog } = useEditDefaultCurrencyDialog()
+   const { openEditBillingEntityInvoiceTemplateDialog } = useEditBillingEntityInvoiceTemplateDialog()
+   const { openEditBillingEntityInvoiceNumberingDialog } =
+@@ -225,23 +223,20 @@ const BillingEntityInvoiceSettings = () => {
+       id: 'invoice-settings-grace-period',
+       label: translate('text_638dc196fb209d551f3d8141'),
+       sublabel: translate('text_1728031300577ozl3dbfygr7'),
+-      action: (
++      action: isPremium ? (
+         <Button
+           variant="inline"
+-          endIcon={isPremium ? undefined : 'sparkles'}
+           disabled={!canEditInvoiceSettings}
+           onClick={() => {
+-            isPremium
+-              ? openEditBillingEntityGracePeriodDialog({
+-                  id: billingEntity?.id as string,
+-                  invoiceGracePeriod,
+-                })
+-              : premiumWarningDialog.open()
++            openEditBillingEntityGracePeriodDialog({
++              id: billingEntity?.id as string,
++              invoiceGracePeriod,
++            })
+           }}
+         >
+           {translate('text_637f819eff19cd55a56d55e4')}
+         </Button>
+-      ),
++      ) : undefined,
+       content: translate(
+         'text_638dc196fb209d551f3d81a2',
+         { gracePeriod: invoiceGracePeriod },
+diff --git a/src/pages/settings/BillingEntity/sections/BillingEntityMain.tsx b/src/pages/settings/BillingEntity/sections/BillingEntityMain.tsx
+index cd37e299e..cdc99ce24 100644
+--- a/src/pages/settings/BillingEntity/sections/BillingEntityMain.tsx
++++ b/src/pages/settings/BillingEntity/sections/BillingEntityMain.tsx
+@@ -15,10 +15,10 @@ import {
+   BILLING_ENTITY_TAXES_SETTINGS_ROUTE,
+   useNavigate,
+ } from '~/core/router'
+-import { BillingEntity, FeatureFlagEnum } from '~/generated/graphql'
++import { BillingEntity, FeatureFlagEnum, PremiumIntegrationTypeEnum } from '~/generated/graphql'
+ import { useInternationalization } from '~/hooks/core/useInternationalization'
+ import { useOrganizationInfos } from '~/hooks/useOrganizationInfos'
+-import { tw } from '~/styles/utils'
++import { usePermissions } from '~/hooks/usePermissions'
+ 
+ export const BILLING_ENTITY_MAIN_ITEM_TEST_ID = 'billing-entity-main-item'
+ export const BILLING_ENTITY_DUNNING_CAMPAIGNS_ITEM_ID = 'be-dunning-campaigns'
+@@ -31,7 +31,6 @@ type SettingsListItem = {
+   path?: () => string
+   icon: string
+   onClick?: () => void
+-  className?: string
+ }
+ 
+ const SETTINGS_LIST_ITEMS: SettingsListItem[] = [
+@@ -117,7 +116,7 @@ const Item = ({ item, billingEntityCode }: ItemProps) => {
+       {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
+       <div
+         data-test={`${BILLING_ENTITY_MAIN_ITEM_TEST_ID}-${item.id}`}
+-        className={tw('flex cursor-pointer gap-4 pb-8 shadow-b', item.className)}
++        className="flex cursor-pointer gap-4 pb-8 shadow-b"
+         onClick={() => onClick()}
+         onKeyDown={() => {}}
+       >
+@@ -145,11 +144,15 @@ const Item = ({ item, billingEntityCode }: ItemProps) => {
+ 
+ const BillingEntityMain = ({ billingEntity }: BillingEntityMainProps) => {
+   const { translate } = useInternationalization()
+-  const { hasFeatureFlag } = useOrganizationInfos()
+-  const isProductCatalogEnabled = hasFeatureFlag(FeatureFlagEnum.ProductCatalog)
++  const { hasPermissions } = usePermissions()
++  const { hasFeatureFlag, hasOrganizationPremiumAddon } = useOrganizationInfos()
++  const canViewDunning =
++    !hasFeatureFlag(FeatureFlagEnum.ProductCatalog) &&
++    hasOrganizationPremiumAddon(PremiumIntegrationTypeEnum.AutoDunning) &&
++    hasPermissions(['dunningCampaignsView'])
+ 
+   const settingsListItems = SETTINGS_LIST_ITEMS.filter(
+-    (item) => !(isProductCatalogEnabled && item.id === BILLING_ENTITY_DUNNING_CAMPAIGNS_ITEM_ID),
++    (item) => item.id !== BILLING_ENTITY_DUNNING_CAMPAIGNS_ITEM_ID || canViewDunning,
+   )
+ 
+   return (
+@@ -163,23 +166,6 @@ const BillingEntityMain = ({ billingEntity }: BillingEntityMainProps) => {
+           <Item key={item.id} item={item} billingEntityCode={billingEntity?.code} />
+         ))}
+       </div>
+-
+-      <Typography variant="subhead1" color="grey700" className="mt-10">
+-        {translate('text_1742367202529va1w02u4jex')}
+-      </Typography>
+-
+-      <div className="mt-4 flex flex-col gap-6">
+-        <Item
+-          item={{
+-            id: 'billing-entity-delete',
+-            className: 'shadow-b-0',
+-            label: 'text_1742367266659ihskmbc8ugz',
+-            sublabel: 'text_1742367266660brmeya6gbcn',
+-            icon: 'trash',
+-          }}
+-          billingEntityCode={billingEntity?.code}
+-        />
+-      </div>
+     </SettingsPaddedContainer>
+   )
+ }
+diff --git a/src/pages/settings/BillingEntity/sections/dunning-campaigns/BillingEntityDunningCampaigns.tsx b/src/pages/settings/BillingEntity/sections/dunning-campaigns/BillingEntityDunningCampaigns.tsx
+index 415f447e0..716f5f10f 100644
+--- a/src/pages/settings/BillingEntity/sections/dunning-campaigns/BillingEntityDunningCampaigns.tsx
++++ b/src/pages/settings/BillingEntity/sections/dunning-campaigns/BillingEntityDunningCampaigns.tsx
+@@ -3,7 +3,6 @@ import { generatePath, useParams } from 'react-router'
+ 
+ import { Avatar } from '~/components/designSystem/Avatar'
+ import { Button } from '~/components/designSystem/Button'
+-import { ButtonLink } from '~/components/designSystem/ButtonLink'
+ import { GenericPlaceholder } from '~/components/designSystem/GenericPlaceholder'
+ import { Tooltip } from '~/components/designSystem/Tooltip'
+ import { Typography } from '~/components/designSystem/Typography'
+@@ -98,7 +97,7 @@ const BillingEntityDunningCampaigns = () => {
+                   sublabel={translate('text_1750663218390kr7cu0gamqt')}
+                   action={
+                     <>
+-                      {hasPermissions(['billingEntitiesUpdate']) && (
++                      {hasAccessToFeature && hasPermissions(['billingEntitiesUpdate']) && (
+                         <Button
+                           variant="inline"
+                           disabled={loading || !!appliedDunningCampaign?.id}
+@@ -116,35 +115,6 @@ const BillingEntityDunningCampaigns = () => {
+                   }
+                 />
+ 
+-                {!hasAccessToFeature && (
+-                  <div className="flex items-center justify-between gap-4 rounded-lg bg-grey-100 px-6 py-4">
+-                    <div>
+-                      <div className="flex items-center gap-1">
+-                        <Typography variant="bodyHl" color="textSecondary">
+-                          {translate('text_1729263759370k8po52j4m2n')}
+-                        </Typography>
+-                        <Icon name="sparkles" />
+-                      </div>
+-                      <Typography variant="caption">
+-                        {translate('text_1729263759370rhgayszv6yq')}
+-                      </Typography>
+-                    </div>
+-
+-                    <ButtonLink
+-                      buttonProps={{
+-                        variant: 'tertiary',
+-                        size: 'medium',
+-                        endIcon: 'sparkles',
+-                      }}
+-                      type="button"
+-                      external
+-                      to={`mailto:hello@getlago.com?subject=${translate('text_1729263868504ljw2poh51w4')}&body=${translate('text_17292638685046z36ct98v0l')}`}
+-                    >
+-                      {translate('text_65ae73ebe3a66bec2b91d72d')}
+-                    </ButtonLink>
+-                  </div>
+-                )}
+-
+                 {hasAccessToFeature && !appliedDunningCampaign && (
+                   <Typography variant="body" color="grey500">
+                     {translate('text_1750663218390oab5y7r0mai')}
+@@ -174,7 +144,7 @@ const BillingEntityDunningCampaigns = () => {
+                         </div>
+                       </div>
+ 
+-                      {hasPermissions(['billingEntitiesUpdate']) && (
++                      {hasAccessToFeature && hasPermissions(['billingEntitiesUpdate']) && (
+                         <Tooltip placement="top" title={translate('text_175066321839172gm0lkz8eu')}>
+                           <Button
+                             icon="trash"
+diff --git a/src/pages/settings/BillingEntity/sections/general/TimezoneBlock.tsx b/src/pages/settings/BillingEntity/sections/general/TimezoneBlock.tsx
+index af1c703cd..10c0615d8 100644
+--- a/src/pages/settings/BillingEntity/sections/general/TimezoneBlock.tsx
++++ b/src/pages/settings/BillingEntity/sections/general/TimezoneBlock.tsx
+@@ -1,6 +1,5 @@
+ import { Button } from '~/components/designSystem/Button'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { SettingsListItem, SettingsListItemHeader } from '~/components/layouts/Settings'
+ import { getTimezoneConfig } from '~/core/timezone'
+ import { BillingEntity, TimezoneEnum } from '~/generated/graphql'
+@@ -22,7 +21,6 @@ const TimezoneBlock = ({ billingEntity }: TimezoneBlockProps) => {
+   const timezoneConfig = getTimezoneConfig(timezone)
+ 
+   const { openEditBillingEntityTimezoneDialog } = useEditBillingEntityTimezoneDialog()
+-  const premiumWarningDialog = usePremiumWarningDialog()
+ 
+   return (
+     <SettingsListItem>
+@@ -31,14 +29,11 @@ const TimezoneBlock = ({ billingEntity }: TimezoneBlockProps) => {
+         sublabel={translate('text_17279506108559c3u84iznh2')}
+         action={
+           <>
+-            {hasPermissions(['organizationUpdate']) && (
++            {isPremium && hasPermissions(['organizationUpdate']) && (
+               <Button
+                 variant="inline"
+-                endIcon={isPremium ? undefined : 'sparkles'}
+                 onClick={() => {
+-                  isPremium
+-                    ? openEditBillingEntityTimezoneDialog({ id, timezone })
+-                    : premiumWarningDialog.open()
++                  openEditBillingEntityTimezoneDialog({ id, timezone })
+                 }}
+               >
+                 {translate('text_638906e7b4f1a919cb61d0f2')}
+diff --git a/src/pages/settings/teamAndSecurity/authentication/Authentication.tsx b/src/pages/settings/teamAndSecurity/authentication/Authentication.tsx
+index 33a442345..143952d13 100644
+--- a/src/pages/settings/teamAndSecurity/authentication/Authentication.tsx
++++ b/src/pages/settings/teamAndSecurity/authentication/Authentication.tsx
+@@ -9,7 +9,6 @@ import { Chip } from '~/components/designSystem/Chip'
+ import { Popper } from '~/components/designSystem/Popper'
+ import { Selector } from '~/components/designSystem/Selector'
+ import { Tooltip } from '~/components/designSystem/Tooltip'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import {
+   SettingsListItem,
+   SettingsListItemHeader,
+@@ -109,7 +108,6 @@ const Authentication = () => {
+   } = useOrganizationInfos()
+   const navigate = useNavigate()
+ 
+-  const premiumWarningDialog = usePremiumWarningDialog()
+   const { openAddOktaDialog } = useAddOktaDialog()
+   const { openDeleteOktaIntegrationDialog } = useDeleteOktaIntegrationDialog()
+   const { openAddEntraIdDialog } = useAddEntraIdDialog()
+@@ -188,10 +186,7 @@ const Authentication = () => {
+ 
+     const providerConfig = getSSOProviderConfig(method)
+ 
+-    if (providerConfig && !providerConfig.shouldSee) {
+-      isPopperVisible = false
+-      icon = <Icon name="sparkles" size="medium" />
+-    } else if (providerConfig && !providerConfig.integrationId) {
++    if (providerConfig && !providerConfig.integrationId) {
+       isPopperVisible = false
+       icon = undefined
+     } else if (type === 'enabled') {
+@@ -234,10 +229,6 @@ const Authentication = () => {
+               variant="primary"
+               loading={authIntegrationsLoading}
+               onClick={() => {
+-                if (!providerConfig.shouldSee) {
+-                  return premiumWarningDialog.open()
+-                }
+-
+                 return providerConfig.openAddDialog((id) =>
+                   navigate(generatePath(providerConfig.route, { integrationId: id })),
+                 )
+@@ -403,40 +394,38 @@ const Authentication = () => {
+               })}
+             />
+ 
+-            {ssoProviders.map((provider) => (
+-              <Selector
+-                key={provider.method}
+-                data-test={getSSOSelectorTestId(provider.method)}
+-                title={translate(provider.titleKey)}
+-                subtitle={translate(provider.subtitleKey)}
+-                icon={
+-                  <Avatar size="big" variant="connector-full">
+-                    {provider.icon}
+-                  </Avatar>
+-                }
+-                onClick={() => {
+-                  if (!provider.shouldSee) {
+-                    return premiumWarningDialog.open()
++            {ssoProviders
++              .filter((provider) => provider.shouldSee)
++              .map((provider) => (
++                <Selector
++                  key={provider.method}
++                  data-test={getSSOSelectorTestId(provider.method)}
++                  title={translate(provider.titleKey)}
++                  subtitle={translate(provider.subtitleKey)}
++                  icon={
++                    <Avatar size="big" variant="connector-full">
++                      {provider.icon}
++                    </Avatar>
+                   }
+-
+-                  if (provider.integrationId) {
+-                    return navigate(
+-                      generatePath(provider.route, {
+-                        integrationId: provider.integrationId,
+-                      }),
++                  onClick={() => {
++                    if (provider.integrationId) {
++                      return navigate(
++                        generatePath(provider.route, {
++                          integrationId: provider.integrationId,
++                        }),
++                      )
++                    }
++
++                    return provider.openAddDialog((id) =>
++                      navigate(generatePath(provider.route, { integrationId: id })),
+                     )
+-                  }
+-
+-                  return provider.openAddDialog((id) =>
+-                    navigate(generatePath(provider.route, { integrationId: id })),
+-                  )
+-                }}
+-                endContent={getEndContent({
+-                  method: provider.method,
+-                  type: authenticationMethods?.includes(provider.method) ? 'enabled' : 'disabled',
+-                })}
+-              />
+-            ))}
++                  }}
++                  endContent={getEndContent({
++                    method: provider.method,
++                    type: authenticationMethods?.includes(provider.method) ? 'enabled' : 'disabled',
++                  })}
++                />
++              ))}
+           </SettingsListItem>
+         )}
+       </SettingsListWrapper>
+diff --git a/src/pages/settings/teamAndSecurity/members/dialogs/RolePicker.tsx b/src/pages/settings/teamAndSecurity/members/dialogs/RolePicker.tsx
+index cde8d69e5..bde54f154 100644
+--- a/src/pages/settings/teamAndSecurity/members/dialogs/RolePicker.tsx
++++ b/src/pages/settings/teamAndSecurity/members/dialogs/RolePicker.tsx
+@@ -1,10 +1,5 @@
+-import Stack from '@mui/material/Stack'
+-import { Icon } from 'lago-design-system'
+ import { useMemo } from 'react'
+ 
+-import { Button } from '~/components/designSystem/Button'
+-import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { BasicComboBoxData } from '~/components/form/ComboBox/types'
+ import { useInternationalization } from '~/hooks/core/useInternationalization'
+ import { withFieldGroup } from '~/hooks/forms/useAppform'
+@@ -24,7 +19,6 @@ const RolePicker = withFieldGroup({
+     const { isPremium } = useCurrentUser()
+     const { translate } = useInternationalization()
+     const { roles, isLoadingRoles } = useRolesList()
+-    const { open: openPremiumDialog } = usePremiumWarningDialog()
+ 
+     const { getDisplayName, getDisplayDescription } = useRoleDisplayInformation()
+ 
+@@ -54,24 +48,6 @@ const RolePicker = withFieldGroup({
+             />
+           )}
+         </group.AppField>
+-        {!isPremium && (
+-          <div className="flex items-center justify-between gap-4 rounded-xl bg-grey-100 px-6 py-4">
+-            <Stack>
+-              <Stack direction="row" gap={2} alignItems="center">
+-                <Typography variant="bodyHl" color="grey700">
+-                  {translate('text_665edfd17997c0006f09cdb2')}
+-                </Typography>
+-                <Icon name="sparkles" />
+-              </Stack>
+-              <Typography variant="caption" color="grey600">
+-                {translate('text_665edfd17997c0006f09cdb3')}
+-              </Typography>
+-            </Stack>
+-            <Button variant="tertiary" endIcon="sparkles" onClick={() => openPremiumDialog()}>
+-              {translate('text_65ae73ebe3a66bec2b91d72d')}
+-            </Button>
+-          </div>
+-        )}
+       </div>
+     )
+   },
+diff --git a/src/pages/settings/teamAndSecurity/roles/roleDetails/RoleDetails.tsx b/src/pages/settings/teamAndSecurity/roles/roleDetails/RoleDetails.tsx
+index d14153a3c..e4c38f65d 100644
+--- a/src/pages/settings/teamAndSecurity/roles/roleDetails/RoleDetails.tsx
++++ b/src/pages/settings/teamAndSecurity/roles/roleDetails/RoleDetails.tsx
+@@ -3,7 +3,6 @@ import { generatePath, useParams } from 'react-router'
+ 
+ import { ButtonLink } from '~/components/designSystem/ButtonLink'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import { DetailsPage } from '~/components/layouts/DetailsPage'
+ import { SettingsListItemLoadingSkeleton } from '~/components/layouts/Settings'
+ import { MainHeader } from '~/components/MainHeader/MainHeader'
+@@ -41,13 +40,8 @@ const RoleDetails = () => {
+   const { hasOrganizationPremiumAddon } = useOrganizationInfos()
+   const hasPremiumAddon = hasOrganizationPremiumAddon(PremiumIntegrationTypeEnum.CustomRoles)
+ 
+-  const premiumWarningDialog = usePremiumWarningDialog()
+   const { openDeleteRoleDialog } = useDeleteRoleDialog()
+ 
+-  const openPremiumDialog = () => {
+-    premiumWarningDialog.open()
+-  }
+-
+   const form = useAppForm({
+     defaultValues: {
+       permissions: mapPermissionsFromRole(role),
+@@ -98,15 +92,11 @@ const RoleDetails = () => {
+                   label: translate('text_64fa170e02f348164797a6af'),
+                   dataTest: ROLE_DETAILS_DUPLICATE_ACTION_TEST_ID,
+                   onClick: (closePopper) => {
+-                    if (!hasPremiumAddon) {
+-                      openPremiumDialog()
+-                    } else {
+-                      navigateToDuplicate(roleId)
+-                    }
++                    navigateToDuplicate(roleId)
+                     closePopper()
+                   },
+-                  disabled: hasPremiumAddon ? !canBeDuplicated : false,
+-                  endIcon: !hasPremiumAddon ? 'sparkles' : undefined,
++                  hidden: !hasPremiumAddon,
++                  disabled: !canBeDuplicated,
+                 },
+                 {
+                   label: translate('text_63aa15caab5b16980b21b0b8'),
+diff --git a/src/pages/settings/teamAndSecurity/roles/rolesList/RolesList.tsx b/src/pages/settings/teamAndSecurity/roles/rolesList/RolesList.tsx
+index 11d26f033..553984ef1 100644
+--- a/src/pages/settings/teamAndSecurity/roles/rolesList/RolesList.tsx
++++ b/src/pages/settings/teamAndSecurity/roles/rolesList/RolesList.tsx
+@@ -1,12 +1,9 @@
+-import { Icon } from 'lago-design-system'
+ import { generatePath } from 'react-router'
+ 
+-import { Button } from '~/components/designSystem/Button'
+ import { ButtonLink } from '~/components/designSystem/ButtonLink'
+ import { Table, TableColumn } from '~/components/designSystem/Table/Table'
+ import { ActionItem } from '~/components/designSystem/Table/types'
+ import { Typography } from '~/components/designSystem/Typography'
+-import { usePremiumWarningDialog } from '~/components/dialogs/PremiumWarningDialog'
+ import {
+   SettingsListItem,
+   SettingsListItemHeader,
+@@ -41,23 +38,10 @@ const RolesList = () => {
+   const canEditRoles = hasPermissions(['rolesUpdate'])
+   const canDeleteRoles = hasPermissions(['rolesDelete'])
+ 
+-  const premiumWarningDialog = usePremiumWarningDialog()
+   const { openDeleteRoleDialog } = useDeleteRoleDialog()
+ 
+-  const openPremiumDialog = () => {
+-    premiumWarningDialog.open()
+-  }
+-
+   const getRoleHeaderAction = () => {
+-    if (!hasPremiumAddon) {
+-      return (
+-        <Button onClick={openPremiumDialog} variant="inline" endIcon="sparkles">
+-          {translate('text_1765530400261k7yl3n4kk8h')}
+-        </Button>
+-      )
+-    }
+-
+-    if (!canCreateRoles) return
++    if (!hasPremiumAddon || !canCreateRoles) return
+ 
+     return (
+       <ButtonLink type="button" to={ROLE_CREATE_ROUTE} buttonProps={{ variant: 'inline' }}>
+@@ -106,17 +90,6 @@ const RolesList = () => {
+     const isSystem = isSystemRole(role)
+     const canDelete = role.memberships.length === 0 && canDeleteRoles
+ 
+-    if (!hasPremiumAddon) {
+-      return [
+-        {
+-          startIcon: 'duplicate',
+-          endIcon: 'sparkles',
+-          title: translate('text_64fa170e02f348164797a6af'),
+-          onAction: openPremiumDialog,
+-        },
+-      ]
+-    }
+-
+     if (isSystem) {
+       return [
+         {
+@@ -177,30 +150,11 @@ const RolesList = () => {
+               columns={columns}
+               isLoading={isLoadingRoles}
+               actionColumnTooltip={actionColumnTooltip}
+-              actionColumn={actionColumn}
++              actionColumn={hasPremiumAddon ? actionColumn : undefined}
+               onRowActionLink={handleRowClick}
+             />
+           </SettingsListItem>
+         )}
+-        {!hasPremiumAddon && roles.length === 0 && (
+-          <div className="flex w-full flex-row items-center justify-between gap-2 rounded-xl bg-grey-100 px-6 py-4">
+-            <div className="flex flex-col">
+-              <div className="flex flex-row items-center gap-2">
+-                <Typography variant="bodyHl" color="grey700">
+-                  {translate('text_1765450549863hmt6lo6scog')}
+-                </Typography>
+-                <Icon name="sparkles" />
+-              </div>
+-
+-              <Typography variant="caption" color="grey600">
+-                {translate('text_1732286530467gnhwm6q5ftl')}
+-              </Typography>
+-            </div>
+-            <Button endIcon="sparkles" variant="tertiary" onClick={openPremiumDialog}>
+-              {translate('text_65ae73ebe3a66bec2b91d72d')}
+-            </Button>
+-          </div>
+-        )}
+       </SettingsListWrapper>
+     </SettingsWithTabsPaddedContainer>
+   )
