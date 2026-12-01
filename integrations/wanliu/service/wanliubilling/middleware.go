@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"os"
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
@@ -39,6 +41,25 @@ var pathMappings = map[string]routeMapping{
 	"/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding": {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
 	"/v1/ocr/parse": {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
 	"/v1/ocr":       {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+}
+
+// StartGateway owns the production workers in both embedded and standalone hosts.
+func StartGateway(ctx context.Context, engine *gin.Engine, cfg Config) (func(), error) {
+	client := NewClient(cfg)
+	closeWorkers := func() {}
+	if dir := os.Getenv("UNIHUB_RECEIPT_STATE_DIR"); dir != "" && cfg.Enabled && !cfg.UpstreamSimulator && cfg.UpstreamBaseURL != "" {
+		receipts, err := StartNativeReconciler(ctx, client, dir)
+		if err != nil {
+			return nil, err
+		}
+		closeWorkers = func() {
+			if err := receipts.Close(); err != nil {
+				log.Printf("UniHub receipt journal close: %v", err)
+			}
+		}
+	}
+	Register(engine, client)
+	return closeWorkers, nil
 }
 
 func Register(engine *gin.Engine, client *Client) {

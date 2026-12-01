@@ -27,17 +27,13 @@ func main() {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(gin.Recovery())
-	client := unihub.NewClient(cfg)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if dir := os.Getenv("UNIHUB_RECEIPT_STATE_DIR"); dir != "" && native {
-		receipts, err := unihub.StartNativeReconciler(context.Background(), client, dir)
-		if err != nil {
-			log.Fatal(err)
-		}
-		defer receipts.Close()
+	closeGateway, err := unihub.StartGateway(context.Background(), router, cfg)
+	if err != nil {
+		log.Fatal(err)
 	}
-	unihub.Register(router, client)
+	defer closeGateway()
 	port := os.Getenv("UNIHUB_BRIDGE_PORT")
 	if port == "" {
 		port = "14151"
