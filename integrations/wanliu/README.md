@@ -24,7 +24,7 @@ go build -o new-api .
 
 在此基础上应用 `router-rc52-managed-catalog.patch`。计费桥使用中继 Key 请求 `/v1/models?view=model_catalog`，UniHub「模型路由与售价」按该 Key 可用的统一模型、展示名称和兼容 ID 展示。独立 OCR 服务在 UniHub 单列，可继续沿用已发布的计量合同。
 
-随后在原生网关应用 `router-rc52-verified-families.patch`。模型管理和 UniHub 共用以下展示归并。调用旧 ID 时保留其原始渠道、速度、快照和计费合同。
+随后在原生网关应用 `router-rc52-verified-families.patch`。重新构建前端和网关。模型管理、模型广场和 UniHub 共用以下展示归并。广场通过 `/api/pricing?view=model_catalog` 获取统一目录，详情中的兼容 ID 指向各自的定价页。调用旧 ID 时保留其原始渠道、速度、快照和计费合同。
 
 | 统一调用 ID | 新归入的兼容 ID |
 | --- | --- |

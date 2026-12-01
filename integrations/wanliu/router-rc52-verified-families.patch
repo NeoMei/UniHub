@@ -1,5 +1,5 @@
 diff --git a/controller/model_management_test.go b/controller/model_management_test.go
-index d38b860c2..69c19acdf 100644
+index d38b860c2..783a03a48 100644
 --- a/controller/model_management_test.go
 +++ b/controller/model_management_test.go
 @@ -709,7 +709,7 @@ export function parseTaskResult() { return {}; }
@@ -11,7 +11,7 @@ index d38b860c2..69c19acdf 100644
  				rows, err = model.ManagedCatalogModels([]string{economy})
  				require.NoError(t, err)
  				require.Equal(t, economy, rows[0].ID)
-@@ -727,6 +727,36 @@ export function parseTaskResult() { return {}; }
+@@ -727,6 +727,46 @@ export function parseTaskResult() { return {}; }
  				require.Equal(t, aliases[2], search("keyword="+aliases[2], 1)[0].ModelName)
  				require.Equal(t, economy, search("keyword=DeepSeek%20V4.1%20Flash%20Economy", 1)[0].ModelName)
  			})
@@ -36,6 +36,16 @@ index d38b860c2..69c19acdf 100644
 +					require.EqualValues(t, 1, total)
 +					require.Equal(t, tc.want, items[0].ModelName)
 +				}
++				rawPrices := []model.Pricing{{ModelName: "k3.1-pro-highspeed", ModelRatio: 3}, {ModelName: "kimi-k3.1-pro", ModelRatio: 1}}
++				prices, err := model.ManagedCatalogPricing(rawPrices)
++				require.NoError(t, err)
++				require.Len(t, prices, 1)
++				require.Equal(t, float64(1), prices[0].ModelRatio)
++				require.Equal(t, []string{"k3.1-pro-highspeed"}, prices[0].CompatibilityIDs)
++				require.Empty(t, rawPrices[1].CompatibilityIDs)
++				scopedPrices, err := model.ManagedCatalogPricing(rawPrices[:1])
++				require.NoError(t, err)
++				require.Equal(t, rawPrices[:1], scopedPrices)
 +				// One keyword can match aliases of two different canonical records.
 +				items, total, err := model.SearchModelsWithChannels("highspeed", "", "", "", 1, 1)
 +				require.NoError(t, err)
@@ -48,6 +58,25 @@ index d38b860c2..69c19acdf 100644
  			t.Run("channel_model_listing", func(t *testing.T) {
  				exact := model.Model{ModelName: "listing-exact", Status: 1, SyncOfficial: 1}
  				catalog := model.Model{ModelName: "listing-catalog", Status: 1}
+diff --git a/controller/pricing.go b/controller/pricing.go
+index 5df55a364..becf42f5c 100644
+--- a/controller/pricing.go
++++ b/controller/pricing.go
+@@ -44,6 +44,14 @@ func GetPricing(c *gin.Context) {
+ 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+ 	usableGroup := service.GetUserUsableGroups(userGroup)
+ 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
++	if c.Query("view") == "model_catalog" {
++		var err error
++		pricing, err = model.ManagedCatalogPricing(pricing)
++		if err != nil {
++			common.ApiError(c, err)
++			return
++		}
++	}
+ 	groupRatio := ratio_setting.GetGroupRatioCopy()
+ 	for group := range groupRatio {
+ 		if _, ok := usableGroup[group]; !ok {
 diff --git a/model/model_meta.go b/model/model_meta.go
 index 1323ea29e..eff6f3b4c 100644
 --- a/model/model_meta.go
@@ -215,3 +244,188 @@ index 1323ea29e..eff6f3b4c 100644
  		}
  	}
  	total := len(records)
+diff --git a/model/pricing.go b/model/pricing.go
+index 963411c97..e76739540 100644
+--- a/model/pricing.go
++++ b/model/pricing.go
+@@ -27,6 +27,8 @@ type PricingPluginVariant struct {
+ }
+ 
+ type Pricing struct {
++	DisplayName            string   `json:"display_name,omitempty"`
++	CompatibilityIDs       []string `json:"compatibility_ids,omitempty"`
+ 	channelEndpoints       modelChannelEndpoints
+ 	BillingPluginVariants  []PricingPluginVariant               `json:"billing_plugin_variants,omitempty"`
+ 	ModelName              string                               `json:"model_name"`
+@@ -518,3 +520,29 @@ func GetSupportedEndpointMap() map[string]common.EndpointInfo {
+ 	defer updatePricingLock.RUnlock()
+ 	return supportedEndpointMap
+ }
++
++// ManagedCatalogPricing projects only the caller-visible prices. The underlying
++// cache and the raw pricing API keep separate contracts for compatibility IDs.
++func ManagedCatalogPricing(pricing []Pricing) ([]Pricing, error) {
++	names := make([]string, 0, len(pricing))
++	for _, row := range pricing {
++		names = append(names, row.ModelName)
++	}
++	catalog, err := ManagedCatalogModels(names)
++	if err != nil {
++		return nil, err
++	}
++	byName := make(map[string]CatalogModel, len(catalog))
++	for _, item := range catalog {
++		byName[item.ID] = item
++	}
++	rows := make([]Pricing, 0, len(catalog))
++	for _, row := range pricing {
++		if item, ok := byName[row.ModelName]; ok {
++			row.DisplayName = item.DisplayName
++			row.CompatibilityIDs = item.CompatibilityIDs
++			rows = append(rows, row)
++		}
++	}
++	return rows, nil
++}
+diff --git a/web/src/features/pricing/__tests__/sorting.test.ts b/web/src/features/pricing/__tests__/sorting.test.ts
+index 33329a092..8dbb42af7 100644
+--- a/web/src/features/pricing/__tests__/sorting.test.ts
++++ b/web/src/features/pricing/__tests__/sorting.test.ts
+@@ -22,7 +22,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
+ 
+ import { SORT_OPTIONS } from '../constants'
+ import { useFilters } from '../hooks/use-filters'
+-import { compareModelUsage, sortModels } from '../lib/filters'
++import { compareModelUsage, filterBySearch, sortModels } from '../lib/filters'
+ import type { ModelOrder, PricingModel } from '../types'
+ 
+ vi.mock('@tanstack/react-router', async (importOriginal) => ({
+@@ -77,6 +77,15 @@ const models = [
+   }),
+ ]
+ 
++test('finds canonical pricing by display name and legacy ID', () => {
++  const row = pricingModel('kimi-k3.1-pro', {
++    display_name: 'Kimi K3.1 Pro',
++    compatibility_ids: ['k3.1-pro-highspeed'],
++  })
++  expect(filterBySearch([row], 'HighSpeed')).toEqual([row])
++  expect(filterBySearch([row], 'Kimi K3.1 Pro')).toEqual([row])
++})
++
+ describe('price sorting', () => {
+   test.each([
+     [
+diff --git a/web/src/features/pricing/api.ts b/web/src/features/pricing/api.ts
+index a6a8d3163..577374fb8 100644
+--- a/web/src/features/pricing/api.ts
++++ b/web/src/features/pricing/api.ts
+@@ -25,7 +25,7 @@ import type { PricingData } from './types'
+ // ----------------------------------------------------------------------------
+ 
+ // Get model pricing data
+-export async function getPricing(): Promise<PricingData> {
+-  const res = await api.get('/api/pricing')
++export async function getPricing(view?: 'model_catalog'): Promise<PricingData> {
++  const res = await api.get('/api/pricing', { params: { view } })
+   return res.data
+ }
+diff --git a/web/src/features/pricing/components/model-details.tsx b/web/src/features/pricing/components/model-details.tsx
+index e3351c023..405f4f9fb 100644
+--- a/web/src/features/pricing/components/model-details.tsx
++++ b/web/src/features/pricing/components/model-details.tsx
+@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
+ For commercial licensing, please contact support@quantumnous.com
+ */
+ import { useQuery } from '@tanstack/react-query'
+-import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
++import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+ import {
+   ArrowLeft,
+   CalendarClock,
+@@ -629,6 +629,26 @@ function ModelHeader(props: { model: PricingModel }) {
+         <span className='text-muted-foreground/30'>·</span>
+         <ModelBillingModeBadge model={model} />
+       </div>
++      {!!model.compatibility_ids?.length && (
++        <details className='mt-2 text-sm'>
++          <summary className='cursor-pointer'>
++            {t('Compatibility IDs')} ({model.compatibility_ids.length})
++          </summary>
++          <ul className='mt-1 space-y-1'>
++            {model.compatibility_ids.map((id) => (
++              <li key={id}>
++                <Link
++                  to='/pricing/$modelId'
++                  params={{ modelId: id }}
++                  className='font-mono underline'
++                >
++                  {id}
++                </Link>
++              </li>
++            ))}
++          </ul>
++        </details>
++      )}
+       {description && (
+         <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>
+           {description}
+diff --git a/web/src/features/pricing/hooks/use-pricing-data.ts b/web/src/features/pricing/hooks/use-pricing-data.ts
+index acb55c9c1..34fe6b41e 100644
+--- a/web/src/features/pricing/hooks/use-pricing-data.ts
++++ b/web/src/features/pricing/hooks/use-pricing-data.ts
+@@ -24,12 +24,12 @@ import { requireServerSuccess } from '@/lib/server-error-message'
+ 
+ import { getPricing } from '../api'
+ 
+-export function usePricingData(enabled = true) {
++export function usePricingData(enabled = true, view?: 'model_catalog') {
+   const { status } = useStatus()
+ 
+   const { data, isLoading, error, refetch } = useQuery({
+-    queryKey: ['pricing'],
+-    queryFn: async () => requireServerSuccess(await getPricing()),
++    queryKey: view ? ['pricing', view] : ['pricing'],
++    queryFn: async () => requireServerSuccess(await getPricing(view)),
+     staleTime: 5 * 60 * 1000,
+     enabled,
+   })
+diff --git a/web/src/features/pricing/index.tsx b/web/src/features/pricing/index.tsx
+index fe3b3fbf6..9e89ce0e7 100644
+--- a/web/src/features/pricing/index.tsx
++++ b/web/src/features/pricing/index.tsx
+@@ -53,7 +53,7 @@ export function Pricing() {
+     isLoading,
+     priceRate,
+     usdExchangeRate,
+-  } = usePricingData()
++  } = usePricingData(true, 'model_catalog')
+ 
+   const {
+     searchInput,
+diff --git a/web/src/features/pricing/lib/filters.ts b/web/src/features/pricing/lib/filters.ts
+index ce9ae2033..06cb7b4b1 100644
+--- a/web/src/features/pricing/lib/filters.ts
++++ b/web/src/features/pricing/lib/filters.ts
+@@ -56,6 +56,8 @@ export function filterBySearch(
+   return models.filter(
+     (m) =>
+       m.model_name?.toLowerCase().includes(lowerQuery) ||
++      m.display_name?.toLowerCase().includes(lowerQuery) ||
++      m.compatibility_ids?.some((id) => id.toLowerCase().includes(lowerQuery)) ||
+       m.description?.toLowerCase().includes(lowerQuery) ||
+       m.tags?.toLowerCase().includes(lowerQuery) ||
+       m.vendor_name?.toLowerCase().includes(lowerQuery)
+diff --git a/web/src/features/pricing/types.ts b/web/src/features/pricing/types.ts
+index fbb3f7164..cf13dbd54 100644
+--- a/web/src/features/pricing/types.ts
++++ b/web/src/features/pricing/types.ts
+@@ -61,6 +61,8 @@ export type PricingModel = {
+   ordinary_pricing?: boolean
+   id: number
+   model_name: string
++  display_name?: string
++  compatibility_ids?: string[]
+   description?: string
+   icon?: string
+   vendor_id?: number
