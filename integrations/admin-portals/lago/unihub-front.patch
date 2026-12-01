@@ -117,10 +117,10 @@ index a0ed082d8..6eeb08681 100644
              <Stack spacing={3}>
 diff --git a/src/pages/auth/UniHub.tsx b/src/pages/auth/UniHub.tsx
 new file mode 100644
-index 000000000..dd0cd8100
+index 000000000..339c7d175
 --- /dev/null
 +++ b/src/pages/auth/UniHub.tsx
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,85 @@
 +import { useApolloClient } from '@apollo/client'
 +import { InMemoryWebStorage, UserManager, WebStorageStateStore } from 'oidc-client-ts'
 +import { useEffect, useRef, useState } from 'react'
@@ -130,6 +130,7 @@ index 000000000..dd0cd8100
 +import { browserPath } from '~/core/router/appBase'
 +
 +const portal = 'https://unihub.quukk.com'
++const apiResource = portal + '/paylab/api'
 +const manager = new UserManager({
 +  authority: 'https://auth.quukk.com/oidc',
 +  client_id: 'unihub-lago-console',
@@ -137,7 +138,8 @@ index 000000000..dd0cd8100
 +  response_type: 'code',
 +  response_mode: 'fragment',
 +  scope: 'openid',
-+  resource: portal + '/paylab/api',
++  resource: apiResource,
++  extraTokenParams: { resource: apiResource },
 +  automaticSilentRenew: false,
 +  monitorSession: false,
 +  loadUserInfo: false,
