@@ -204,7 +204,7 @@ func TestNativeVideoAcknowledgedTaskWithoutSubmitLog(t *testing.T) {
 	v.wg.Wait()
 	j := &videoJob{ID: "task-only", Phase: "polling", NativeID: taskID, Meter: routeMeter{ModelID: "wan3.0-video"}, Deadline: time.Now().Add(-8 * 24 * time.Hour)}
 	require.NoError(t, v.advance(t.Context(), j))
-	require.Equal(t, "unconfirmed", j.Phase)
+	require.Equal(t, "polling", j.Phase)
 	terminal.Store(true)
 	require.NoError(t, v.advance(t.Context(), j))
 	require.Equal(t, "timing_out", j.Phase)
@@ -222,4 +222,140 @@ func TestNativeVideoAcknowledgedTaskWithoutSubmitLog(t *testing.T) {
 	require.Equal(t, "timing_out", j.Phase)
 	require.Equal(t, "receipt_unverifiable", j.TimeoutReason)
 
+}
+
+func TestNativeVideoSuccessfulTaskWithExpiredReceipts(t *testing.T) {
+	const model = "wan3.0-video"
+	const requestID = "native-submit"
+	const finished = int64(1234567890)
+	for _, tc := range []struct {
+		name, requestID, reason string
+		submitSaved             bool
+	}{
+		{"adjustment rolled out", requestID, "receipt_unverifiable", true},
+		{"submit rolled out", requestID, "receipt_not_found", false},
+		{"task ID only", "", "missing_native_id", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner := "uh_live_" + uuid.NewString()
+			id, taskID := "video_"+strings.Repeat("b", 64), "task_"+strings.Repeat("c", 32)
+			hold := uuid.NewString()
+			var readContent, releases atomic.Int64
+			var taskOffline, logsOffline atomic.Bool
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/log/token", func(w http.ResponseWriter, r *http.Request) {
+				if logsOffline.Load() {
+					w.WriteHeader(503)
+					return
+				}
+				_, _ = w.Write([]byte(`{"success":true,"data":[]}`))
+			})
+			mux.HandleFunc("GET /v1/video/generations/"+taskID, func(w http.ResponseWriter, r *http.Request) {
+				if taskOffline.Load() {
+					w.WriteHeader(502)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(gin.H{"code": "success", "data": gin.H{
+					"id": 7, "user_id": 9, "action": "text_to_video", "task_id": taskID, "status": "SUCCESS",
+					"quota": 37, "finish_time": finished, "properties": gin.H{"origin_model_name": model},
+				}})
+			})
+			mux.HandleFunc("POST /internal/billing/v1/holds/"+hold+"/native-receipt-timeout", func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]string
+				if json.NewDecoder(r.Body).Decode(&body) != nil || body["dispatchRef"] != id || body["reason"] != tc.reason || body["nativeRequestId"] != tc.requestID {
+					t.Error("incorrect audit correlation")
+				}
+				if releases.Add(1) == 1 {
+					w.WriteHeader(502) // Ledger applied the release, reply lost.
+					return
+				}
+				_ = json.NewEncoder(w).Encode(gin.H{"holdId": hold, "status": "released"})
+			})
+			mux.HandleFunc("POST /internal/billing/v1/catalog", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"hasAppSeat":true}`))
+			})
+			mux.HandleFunc("GET /v1/videos/"+taskID+"/content", func(w http.ResponseWriter, r *http.Request) {
+				readContent.Add(1)
+				w.Header().Set("Content-Type", "video/mp4")
+				_, _ = w.Write([]byte("clip"))
+			})
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected endpoint %s", r.URL.Path) // Includes any attempt to charge.
+				w.WriteHeader(500)
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			cfg := Config{Enabled: true, InternalURL: server.URL, UpstreamBaseURL: server.URL, UpstreamAPIKey: "fixture"}
+			v, err := StartNativeVideo(t.Context(), NewClient(cfg), filepath.Join(t.TempDir(), "video"))
+			require.NoError(t, err)
+			defer v.Close()
+			v.cancel()
+			v.wg.Wait()
+			v.client = NewClient(cfg) // Start the stepped worker with a cold receipt cache.
+			ctx := t.Context()
+			j := &videoJob{ID: id, Owner: videoHex("video-owner", owner), Phase: "polling", Hold: hold,
+				NativeID: taskID, NativeRequestID: tc.requestID, Meter: routeMeter{ModelID: model},
+				MaxQuota: 100, SubmitHTTPStatus: 202, Deadline: time.Now().Add(-25 * time.Hour)}
+			if tc.submitSaved {
+				j.Submit = &videoSubmitEvidence{TaskID: taskID, RequestID: tc.requestID, Quota: 50}
+			}
+			logsOffline.Store(true)
+			require.Error(t, v.advance(ctx, j))
+			logsOffline.Store(false)
+			taskOffline.Store(true)
+			require.Error(t, v.advance(ctx, j))
+			taskOffline.Store(false)
+			require.Zero(t, releases.Load())
+
+			j.Deadline = time.Now().Add(-23 * time.Hour)
+			require.NoError(t, v.advance(ctx, j))
+			require.Equal(t, "unconfirmed", j.Phase)
+			require.Zero(t, releases.Load())
+			j.Deadline = time.Now().Add(-25 * time.Hour)
+			require.NoError(t, v.advance(ctx, j))
+			require.Equal(t, "timing_out", j.Phase)
+			require.Error(t, v.advance(ctx, j))
+			j, err = v.load(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, "SUCCESS", j.Terminal)
+			require.Equal(t, finished, j.Finished)
+			require.EqualValues(t, 7, j.Row)
+			require.EqualValues(t, 9, j.NativeUser)
+			require.Empty(t, j.Proof)
+			require.Zero(t, j.Quota)
+			require.NoError(t, v.advance(ctx, j))
+			require.EqualValues(t, 2, releases.Load())
+
+			router := gin.New()
+			router.Use(v.Middleware())
+			get := func(path, key string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest("GET", path, nil)
+				req.Header.Set("Authorization", "Bearer "+key)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				return w
+			}
+			path := "/v1/videos/" + id
+			result := get(path, owner)
+			require.Equal(t, 200, result.Code)
+			var video struct {
+				Status   string
+				Reason   string `json:"billing_reason"`
+				Content  string `json:"content_url"`
+				Finished int64  `json:"completed_at"`
+			}
+			require.NoError(t, json.Unmarshal(result.Body.Bytes(), &video))
+			require.Equal(t, "completed", video.Status)
+			require.Equal(t, finished, video.Finished)
+			require.Equal(t, tc.reason, video.Reason)
+			require.Equal(t, path+"/content", video.Content)
+			require.Equal(t, "released", result.Header().Get("X-UniHub-Billing-State"))
+			require.Equal(t, "0", result.Header().Get("X-UniHub-Settled-Units"))
+			require.Equal(t, 404, get(video.Content, "uh_live_other").Code)
+			require.Zero(t, readContent.Load())
+			content := get(video.Content, owner)
+			require.Equal(t, 200, content.Code)
+			require.Equal(t, "clip", content.Body.String())
+		})
+	}
 }

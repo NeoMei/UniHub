@@ -161,6 +161,7 @@ func (j *videoJob) submitRejected() bool {
 }
 
 func (v *NativeVideo) poll(ctx context.Context, j *videoJob) error {
+	var missingSubmit string
 	if j.Submit == nil {
 		if j.NativeRequestID == "" && j.NativeID == "" {
 			return v.unconfirmed(ctx, j, "missing_native_id")
@@ -174,26 +175,32 @@ func (v *NativeVideo) poll(ctx context.Context, j *videoJob) error {
 			return err
 		}
 		submit, err := videoSubmitReceipt(j, records)
-		if err != nil {
-			reason := "receipt_not_found"
-			switch {
-			case j.NativeRequestID == "":
-				reason = "missing_native_id"
-			case errors.Is(err, errNativeReceiptUnverifiable):
-				reason = "receipt_unverifiable"
-			case j.submitRejected():
-				reason = "rejected_without_receipt"
-			}
-			return v.unconfirmed(ctx, j, reason)
+		if err == nil {
+			j.Phase, j.Status = "polling", "in_progress"
+			j.NativeID, j.NativeRequestID, j.Submit = submit.TaskID, submit.RequestID, submit
+			// The bounded native log window can roll over before the task ends.
+			return v.save(ctx, j, 0)
 		}
-		j.Phase, j.Status = "polling", "in_progress"
-		j.NativeID, j.NativeRequestID, j.Submit = submit.TaskID, submit.RequestID, submit
-		// The bounded native log window can roll over before the task ends.
-		return v.save(ctx, j, 0)
+		switch {
+		case j.NativeRequestID == "":
+			missingSubmit = "missing_native_id"
+		case errors.Is(err, errNativeReceiptUnverifiable):
+			missingSubmit = "receipt_unverifiable"
+		case j.submitRejected():
+			missingSubmit = "rejected_without_receipt"
+		default:
+			missingSubmit = "receipt_not_found"
+		}
+		if j.NativeID == "" {
+			return v.unconfirmed(ctx, j, missingSubmit)
+		}
 	}
 	r, err := v.readTask(ctx, j)
 	if errors.Is(err, errNativeReceiptAbsent) {
-		return v.unconfirmed(ctx, j, "receipt_unverifiable")
+		if missingSubmit == "" {
+			missingSubmit = "receipt_unverifiable"
+		}
+		return v.unconfirmed(ctx, j, missingSubmit)
 	}
 	if err != nil {
 		return err
@@ -210,22 +217,21 @@ func (v *NativeVideo) poll(ctx context.Context, j *videoJob) error {
 	if r.Finished <= 0 {
 		return errProEvidence
 	}
+	// The authenticated task row proves the outcome independently of its cost.
+	j.Terminal, j.Finished = r.Status, r.Finished
+	if missingSubmit != "" {
+		return v.unconfirmed(ctx, j, missingSubmit)
+	}
 	records, err := v.client.relayUsageHistory(ctx, "", false)
 	if err != nil {
 		return err
 	}
 	proof, err := videoFinalEvidence(j, *r, records)
 	if err != nil {
-		// A failed task (or rejected POST with a correlated task) may have
-		// only the provisional debit. Give delayed adjustments the review
-		// window before the ledger records an unverifiable timeout.
-		if r.Status == "FAILURE" || j.submitRejected() {
-			return v.unconfirmed(ctx, j, "receipt_unverifiable")
-		}
-		return err
+		return v.unconfirmed(ctx, j, "receipt_unverifiable")
 	}
 	j.Proof = proof
-	j.Phase, j.Quota, j.Terminal, j.Finished = "settling", *r.Quota, r.Status, r.Finished
+	j.Phase, j.Quota = "settling", *r.Quota
 	// Pin the exact terminal evidence before the idempotent ledger call.
 	return v.save(ctx, j, 0)
 }
@@ -315,18 +321,6 @@ func (v *NativeVideo) unconfirmed(ctx context.Context, j *videoJob, reason strin
 		}
 		return v.save(ctx, j, delay)
 	}
-	// If the acknowledgement contained a task ID, a missing log alone cannot
-	// close a running task. Only a correlated terminal row or rc52's explicit
-	// task_not_exist can corroborate a write-off.
-	if j.NativeID != "" && j.Submit == nil {
-		r, err := v.readTask(ctx, j)
-		if err != nil && !errors.Is(err, errNativeReceiptAbsent) {
-			return err
-		}
-		if r != nil && ((r.Status != "SUCCESS" && r.Status != "FAILURE") || r.Finished <= 0) {
-			return v.save(ctx, j, videoPollInterval)
-		}
-	}
 	// Persist the exact timeout request before sending it. If its reply is
 	// lost, recovery must replay that decision against the same hold.
 	j.Phase, j.TimeoutReason = "timing_out", reason
@@ -365,6 +359,12 @@ func (v *NativeVideo) closeUnconfirmed(ctx context.Context, j *videoJob) error {
 		}
 		return err
 	}
-	j.Phase, j.Status, j.SettledUnits, j.Finished = "done", "failed", "0", time.Now().Unix()
+	j.Phase, j.Status, j.SettledUnits = "done", "failed", "0"
+	if j.Terminal == "SUCCESS" {
+		j.Status = "completed"
+	}
+	if j.Finished == 0 {
+		j.Finished = time.Now().Unix()
+	}
 	return v.save(ctx, j, -1)
 }
