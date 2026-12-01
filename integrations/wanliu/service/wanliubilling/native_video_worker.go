@@ -14,7 +14,10 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-const videoPollInterval = 10 * time.Second
+const (
+	videoPollInterval = 10 * time.Second
+	videoReserveTTL   = 5 * time.Minute
+)
 
 func (j *videoJob) amount(quota int64) (string, error) {
 	unit, err := decimal.NewFromString(j.UnitPrice)
@@ -64,9 +67,25 @@ func videoJSON(resp *http.Response, limit int64, dst any) error {
 
 func (v *NativeVideo) advance(ctx context.Context, j *videoJob) error {
 	switch j.Phase {
+	case "creating":
+		// A lost CreateHold reply may leave a reservation, but this phase has
+		// never committed it. The ordinary reservation sweep releases it.
+		if delay := time.Until(time.Unix(j.Created, 0).Add(videoReserveTTL)); delay > 0 {
+			return v.save(ctx, j, delay)
+		}
+		j.Phase, j.Status, j.SettledUnits, j.Finished = "done", "failed", "0", time.Now().Unix()
+		return v.save(ctx, j, -1)
 	case "reserved":
+		// No native POST is possible before the polling barrier. Do not send
+		// an expired intent after a long outage or start an unprotected job.
+		if j.Deadline.IsZero() || !time.Now().Before(j.Deadline) {
+			j.Body = nil
+			return v.unconfirmed(ctx, j, "missing_native_id")
+		}
 		return v.dispatch(ctx, j)
-	case "polling":
+	case "timing_out":
+		return v.closeUnconfirmed(ctx, j)
+	case "unconfirmed", "polling":
 		return v.poll(ctx, j)
 	case "settling":
 		return v.settle(ctx, j)
@@ -96,14 +115,18 @@ func (v *NativeVideo) dispatch(ctx context.Context, j *videoJob) error {
 		return err
 	}
 	defer resp.Body.Close()
-	// Store rc52's server-generated request ID before reading the body. If
+	// Store the HTTP outcome and server-issued correlation before reading the body. If
 	// the body is lost, the exact token-scoped submit log can recover task_id.
 	requestID := resp.Header.Get(common.RequestIdKey)
 	if len(resp.Header.Values(common.RequestIdKey)) == 1 && nativeIDPattern.MatchString(requestID) {
 		j.NativeRequestID = requestID
-		if err = v.save(ackCtx, j, 0); err != nil {
-			return err
-		}
+	}
+	j.SubmitHTTPStatus = resp.StatusCode
+	if err = v.save(ackCtx, j, 0); err != nil {
+		return err
+	}
+	if j.submitRejected() {
+		return nil // A correlated debit, if present, still takes precedence.
 	}
 	var ack struct {
 		ID, Object, Model string
@@ -133,75 +156,112 @@ type videoReceipt struct {
 	}
 }
 
+func (j *videoJob) submitRejected() bool {
+	return j.SubmitHTTPStatus != 0 && (j.SubmitHTTPStatus < 200 || j.SubmitHTTPStatus >= 300)
+}
+
 func (v *NativeVideo) poll(ctx context.Context, j *videoJob) error {
 	if j.Submit == nil {
 		if j.NativeRequestID == "" && j.NativeID == "" {
-			// No receipt can distinguish this submit from another customer's
-			// job. Preserve the committed hold for operator reconciliation.
-			j.Phase, j.Status = "unconfirmed", "unknown"
-			return v.save(ctx, j, -1)
+			return v.unconfirmed(ctx, j, "missing_native_id")
 		}
-		records, err := v.client.relayUsageHistory(ctx, j.NativeRequestID, false)
+		lookupID := j.NativeRequestID
+		if !time.Now().Before(j.Deadline) {
+			lookupID = "" // refresh even a previously cached, conflicting consume record
+		}
+		records, err := v.client.relayUsageHistory(ctx, lookupID, false)
 		if err != nil {
 			return err
 		}
 		submit, err := videoSubmitReceipt(j, records)
 		if err != nil {
-			return err
+			reason := "receipt_not_found"
+			switch {
+			case j.NativeRequestID == "":
+				reason = "missing_native_id"
+			case errors.Is(err, errNativeReceiptUnverifiable):
+				reason = "receipt_unverifiable"
+			case j.submitRejected():
+				reason = "rejected_without_receipt"
+			}
+			return v.unconfirmed(ctx, j, reason)
 		}
+		j.Phase, j.Status = "polling", "in_progress"
 		j.NativeID, j.NativeRequestID, j.Submit = submit.TaskID, submit.RequestID, submit
 		// The bounded native log window can roll over before the task ends.
 		return v.save(ctx, j, 0)
 	}
-	if !videoTaskID.MatchString(j.NativeID) {
-		return errProEvidence
+	r, err := v.readTask(ctx, j)
+	if errors.Is(err, errNativeReceiptAbsent) {
+		return v.unconfirmed(ctx, j, "receipt_unverifiable")
 	}
-	req, err := v.nativeRequest(ctx, "GET", "/v1/video/generations/"+j.NativeID, nil)
 	if err != nil {
 		return err
-	}
-	resp, err := v.client.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	var receipt struct {
-		Code string
-		Data videoReceipt
-	}
-	if err = videoJSON(resp, 4<<20, &receipt); err != nil {
-		return err
-	}
-	r := receipt.Data
-	if receipt.Code != "success" || r.TaskID != j.NativeID || r.Properties.Model != j.Meter.ModelID ||
-		r.ID <= 0 || r.UserID <= 0 || r.Action != "text_to_video" || (j.Row != 0 && (j.Row != r.ID || j.NativeUser != r.UserID)) {
-		return errProEvidence
 	}
 	j.Row, j.NativeUser = r.ID, r.UserID
 	switch r.Status {
 	case "NOT_START", "SUBMITTED", "QUEUED", "IN_PROGRESS":
-		j.Phase = "polling"
+		j.Phase, j.Status = "polling", "in_progress"
 		return v.save(ctx, j, videoPollInterval)
 	case "SUCCESS", "FAILURE":
 	default:
 		return errProEvidence
 	}
-	if r.Quota == nil || *r.Quota < 0 || *r.Quota > j.MaxQuota || r.Finished <= 0 {
+	if r.Finished <= 0 {
 		return errProEvidence
 	}
-	quota := *r.Quota
 	records, err := v.client.relayUsageHistory(ctx, "", false)
 	if err != nil {
 		return err
 	}
-	proof, err := videoFinalEvidence(j, r, records)
+	proof, err := videoFinalEvidence(j, *r, records)
 	if err != nil {
+		// A failed task (or rejected POST with a correlated task) may have
+		// only the provisional debit. Give delayed adjustments the review
+		// window before the ledger records an unverifiable timeout.
+		if r.Status == "FAILURE" || j.submitRejected() {
+			return v.unconfirmed(ctx, j, "receipt_unverifiable")
+		}
 		return err
 	}
 	j.Proof = proof
-	j.Phase, j.Quota, j.Terminal, j.Finished = "settling", quota, r.Status, r.Finished
+	j.Phase, j.Quota, j.Terminal, j.Finished = "settling", *r.Quota, r.Status, r.Finished
 	// Pin the exact terminal evidence before the idempotent ledger call.
 	return v.save(ctx, j, 0)
+}
+
+func (v *NativeVideo) readTask(ctx context.Context, j *videoJob) (*videoReceipt, error) {
+	if !videoTaskID.MatchString(j.NativeID) {
+		return nil, errProEvidence
+	}
+	req, err := v.nativeRequest(ctx, "GET", "/v1/video/generations/"+j.NativeID, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := v.client.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusBadRequest {
+		var failure struct{ Code string }
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure) == nil && failure.Code == "task_not_exist" {
+			return nil, errNativeReceiptAbsent
+		}
+	}
+	var receipt struct {
+		Code string
+		Data videoReceipt
+	}
+	if err = videoJSON(resp, 4<<20, &receipt); err != nil {
+		return nil, err
+	}
+	r := receipt.Data
+	if receipt.Code != "success" || r.TaskID != j.NativeID || r.Properties.Model != j.Meter.ModelID ||
+		r.ID <= 0 || r.UserID <= 0 || r.Action != "text_to_video" || (j.Row != 0 && (j.Row != r.ID || j.NativeUser != r.UserID)) {
+		return nil, errProEvidence
+	}
+	return &r, nil
 }
 
 func (v *NativeVideo) settle(ctx context.Context, j *videoJob) error {
@@ -238,5 +298,73 @@ func (v *NativeVideo) settle(ctx context.Context, j *videoJob) error {
 	if j.Terminal == "FAILURE" {
 		j.Status = "failed"
 	}
+	return v.save(ctx, j, -1)
+}
+
+// Keep looking for a correlated submit until the ledger deadline. An absent
+// acknowledgement is never permission to repeat the native POST.
+func (v *NativeVideo) unconfirmed(ctx context.Context, j *videoJob, reason string) error {
+	j.Phase, j.Status = "unconfirmed", "unknown"
+	deadline := j.Deadline
+	if reason == "receipt_not_found" || reason == "receipt_unverifiable" || (reason == "missing_native_id" && j.NativeID != "") {
+		deadline = deadline.Add(24 * time.Hour)
+	}
+	if delay := time.Until(deadline); delay > 0 {
+		if j.NativeRequestID != "" || j.NativeID != "" {
+			delay = min(delay, videoPollInterval)
+		}
+		return v.save(ctx, j, delay)
+	}
+	// If the acknowledgement contained a task ID, a missing log alone cannot
+	// close a running task. Only a correlated terminal row or rc52's explicit
+	// task_not_exist can corroborate a write-off.
+	if j.NativeID != "" && j.Submit == nil {
+		r, err := v.readTask(ctx, j)
+		if err != nil && !errors.Is(err, errNativeReceiptAbsent) {
+			return err
+		}
+		if r != nil && ((r.Status != "SUCCESS" && r.Status != "FAILURE") || r.Finished <= 0) {
+			return v.save(ctx, j, videoPollInterval)
+		}
+	}
+	// Persist the exact timeout request before sending it. If its reply is
+	// lost, recovery must replay that decision against the same hold.
+	j.Phase, j.TimeoutReason = "timing_out", reason
+	return v.save(ctx, j, 0)
+}
+
+func (v *NativeVideo) closeUnconfirmed(ctx context.Context, j *videoJob) error {
+	if j.Deadline.IsZero() {
+		// Older spools used ordinary holds. Their original sweep owns expiry.
+		// Only a fully released, matching reservation can close this job.
+		var ledger struct {
+			Hold struct {
+				HoldRecord
+				RequestID string
+			}
+		}
+		if err := v.client.doInternalJSON(ctx, http.MethodGet, "/internal/billing/v1/holds/"+j.Hold, nil, &ledger); err != nil {
+			return err
+		}
+		h := ledger.Hold
+		if h.ID != j.Hold || h.RequestID != j.LedgerRequest || (h.UpstreamRef != "" && h.UpstreamRef != j.ID) ||
+			h.Status != "released" || h.SettledUnits != "0" || h.ReleasedUnits != h.AuthorizedUnits || !positiveUnits.MatchString(h.AuthorizedUnits) {
+			// A late legacy receipt can still be found while its hold is open.
+			j.Phase, j.TimeoutReason = "unconfirmed", ""
+			return v.save(ctx, j, time.Minute)
+		}
+	} else if err := v.client.timeoutNativeReceipt(ctx, j.Hold, j.ID, j.NativeRequestID, j.TimeoutReason); err != nil {
+		var httpErr *HTTPError
+		var body struct{ Error string }
+		if errors.As(err, &httpErr) && httpErr.Status == http.StatusConflict &&
+			json.Unmarshal(httpErr.Body, &body) == nil && body.Error == "receipt_timeout_unavailable" {
+			// The ledger owns its clock. Resume receipt checks if it positively
+			// refused release; an ambiguous transport failure must instead replay.
+			j.Phase, j.TimeoutReason = "unconfirmed", ""
+			return v.save(ctx, j, time.Minute)
+		}
+		return err
+	}
+	j.Phase, j.Status, j.SettledUnits, j.Finished = "done", "failed", "0", time.Now().Unix()
 	return v.save(ctx, j, -1)
 }

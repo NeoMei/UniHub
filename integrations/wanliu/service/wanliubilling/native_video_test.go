@@ -60,7 +60,7 @@ func TestNativeVideoWorkerSurvivesLostReplies(t *testing.T) {
 	key, other := "uh_live_"+uuid.NewString(), "uh_live_"+uuid.NewString()
 	relayKey := uuid.NewString()
 	var submits, polls, settles, charges, holds, contents atomic.Int64
-	var proof atomic.Bool
+	var proof, protected, historyGone atomic.Bool
 	var nativeID atomic.Value
 	var settleMu sync.Mutex
 	var settled map[string]any
@@ -84,8 +84,8 @@ func TestNativeVideoWorkerSurvivesLostReplies(t *testing.T) {
 	})
 	native.GET("/v1/models", func(c *gin.Context) { c.JSON(200, gin.H{"data": []gin.H{{"id": model}}}) })
 	native.GET("/api/log/token", func(c *gin.Context) {
-		var records []gin.H
-		if id := nativeID.Load(); id != nil {
+		records := []gin.H{}
+		if id := nativeID.Load(); id != nil && !historyGone.Load() {
 			other, _ := json.Marshal(gin.H{"is_task": true, "task_id": id, "request_path": "/v1/videos", "billing_mode": "tiered_expr", "expr_b64": base64.StdEncoding.EncodeToString([]byte(prices.Rows[0].Expr)),
 				"group_ratio": 1, "usage_facts": gin.H{"seconds": 5, "resolution": "720P"}})
 			records = append(records, gin.H{"request_id": "native-submit", "model_name": model, "type": 2, "quota": 500000, "other": string(other)})
@@ -99,9 +99,9 @@ func TestNativeVideoWorkerSurvivesLostReplies(t *testing.T) {
 	native.POST("/v1/videos", func(c *gin.Context) {
 		nativeID.Store("task_" + strings.Repeat("a", 32))
 		submits.Add(1)
-		// rc52 returned its request ID but the submit response body was lost.
+		// A failed submit reply can still have a correlated native debit.
 		c.Header(common.RequestIdKey, "native-submit")
-		c.Data(200, "application/json", []byte("{"))
+		c.Data(502, "application/json", []byte("{"))
 	})
 	native.GET("/v1/video/generations/:id", func(c *gin.Context) {
 		polls.Add(1)
@@ -144,10 +144,10 @@ func TestNativeVideoWorkerSurvivesLostReplies(t *testing.T) {
 	billing.HandleFunc("POST /internal/billing/v1/holds", func(w http.ResponseWriter, r *http.Request) {
 		holds.Add(1)
 		var req HoldRequest
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.APIKey != key || req.BaseAmount != "7.3" {
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.APIKey != key || req.BaseAmount != "7.3" || !req.NativeReceiptRecovery || req.ReconcileTTLSeconds != 3600 {
 			t.Error("incorrect bounded reservation")
 		}
-		write(w, gin.H{"hold": gin.H{"id": hold, "status": "reserved", "authorizedUnits": "10000"}})
+		write(w, gin.H{"hold": gin.H{"id": hold, "status": "reserved", "authorizedUnits": "10000", "reconcileDeadline": time.Now().Add(time.Hour), "pricingSnapshot": gin.H{"nativeReceiptRecovery": protected.Load()}}})
 	})
 	billing.HandleFunc("POST /internal/billing/v1/holds/"+hold+"/commit", func(w http.ResponseWriter, r *http.Request) {
 		var data map[string]any
@@ -160,13 +160,17 @@ func TestNativeVideoWorkerSurvivesLostReplies(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&req) != nil || req.BaseAmount != "0.1314" || req.UpstreamRef != nativeID.Load() {
 			t.Error("incorrect final ledger amount")
 		}
+		if sets == 1 {
+			http.Error(w, "ledger offline", 503)
+			return
+		}
 		settleMu.Lock()
 		defer settleMu.Unlock()
 		if settled == nil {
 			charges.Add(1)
 			settled = gin.H{"id": hold, "status": "settled", "settledUnits": "27", "upstreamRef": req.UpstreamRef, "actualUsage": req.ActualUsage}
 		}
-		if sets == 1 {
+		if sets == 2 {
 			http.Error(w, "response lost", 502)
 			return
 		}
@@ -204,6 +208,10 @@ func TestNativeVideoWorkerSurvivesLostReplies(t *testing.T) {
 		return rec
 	}
 	body := `{"model":"wan3.0-video","prompt":"a cat"}`
+	// A ledger that has not enabled protected video reservations cannot dispatch.
+	require.Equal(t, 503, call("POST", "/v1/videos", key, body).Code)
+	require.Zero(t, submits.Load())
+	protected.Store(true)
 	resp := call("POST", "/v1/videos", key, body)
 	require.Equal(t, 202, resp.Code, resp.Body.String())
 	var ack struct{ ID string }
@@ -230,13 +238,23 @@ func TestNativeVideoWorkerSurvivesLostReplies(t *testing.T) {
 	require.Zero(t, settles.Load(), "repeated terminal status still carried the provisional quota")
 	proof.Store(true)
 	require.Eventually(t, func() bool { tick(); return settles.Load() == 1 }, 8*time.Second, 20*time.Millisecond)
+	v.cancel()
+	v.wg.Wait()
+	require.Zero(t, charges.Load())
+	j, err := v.load(t.Context(), ack.ID)
+	require.NoError(t, err)
+	require.Equal(t, "settling", j.Phase)
+	require.NotEmpty(t, j.Proof)
+	j.Deadline = time.Now().Add(-8 * 24 * time.Hour)
+	require.NoError(t, v.save(t.Context(), j, 0))
+	historyGone.Store(true)
 	require.NoError(t, v.Close())
 	v = nil
 	v, router = start()
 	require.Eventually(t, func() bool { tick(); j, err := v.load(t.Context(), ack.ID); return err == nil && j.Phase == "done" }, 8*time.Second, 20*time.Millisecond)
 	require.EqualValues(t, 1, submits.Load())
 	require.EqualValues(t, 1, charges.Load())
-	require.EqualValues(t, 1, holds.Load())
+	require.EqualValues(t, 2, holds.Load()) // the same idempotent reservation was read twice
 	final := call("GET", "/v1/videos/"+ack.ID, key, "")
 	require.Equal(t, 200, final.Code)
 	require.Contains(t, final.Body.String(), "completed")

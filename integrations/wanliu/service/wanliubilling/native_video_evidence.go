@@ -48,16 +48,16 @@ func videoSubmitReceipt(j *videoJob, records []nativeReceipt) (*videoSubmitEvide
 		if submit != nil || r.Model != j.Meter.ModelID || r.Quota == nil || *r.Quota < 0 || *r.Quota > j.MaxQuota ||
 			!decoded || !nativeIDPattern.MatchString(r.RequestID) || !m.Task || m.Path != "/v1/videos" || !videoTaskID.MatchString(m.TaskID) ||
 			(j.NativeID != "" && m.TaskID != j.NativeID) || m.Mode != "tiered_expr" || m.Group == nil || *m.Group < 0 || (*m.Group == 0 && *r.Quota != 0) || m.Pre != nil || m.Actual != nil {
-			return nil, errProEvidence
+			return nil, errNativeReceiptUnverifiable
 		}
 		expr, err := base64.StdEncoding.DecodeString(m.Expr)
 		if err != nil || len(expr) == 0 || len(expr) > 4096 || len(m.Facts) == 0 {
-			return nil, errProEvidence
+			return nil, errNativeReceiptUnverifiable
 		}
 		submit = &videoSubmitEvidence{RequestID: r.RequestID, TaskID: m.TaskID, Quota: *r.Quota, Expr: string(expr), Group: *m.Group, Facts: m.Facts}
 	}
 	if submit == nil {
-		return nil, errProEvidence
+		return nil, errNativeReceiptAbsent
 	}
 	return submit, nil
 }
@@ -66,7 +66,7 @@ func videoSubmitReceipt(j *videoJob, records []nativeReceipt) (*videoSubmitEvide
 // post-accounting log or prove the exact no-delta amount from the frozen
 // native submission. Absence of an adjustment log carries no price evidence.
 func videoFinalEvidence(j *videoJob, r videoReceipt, records []nativeReceipt) (string, error) {
-	if j.Submit == nil || r.TaskID != j.Submit.TaskID || r.Quota == nil {
+	if j.Submit == nil || r.TaskID != j.Submit.TaskID || r.Quota == nil || *r.Quota < 0 || *r.Quota > j.MaxQuota {
 		return "", errProEvidence
 	}
 	initial, actual := j.Submit.Quota, *r.Quota

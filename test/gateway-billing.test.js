@@ -465,18 +465,19 @@ test('journaled native debits survive the production sweep and unknown dispatche
   const route = { modelId: 'qa-native', routeId: 'native:qa', operation: 'chat', unit: 'quota',
     meterVersion: 'm_native_quota_v1', routerRateVersion: 'qa-native-v1', minBillableQty: '1',
     baseAmountDecimal: '0.00001', unihubMultiplier: '1.25' };
-  ctx.gatewayRoutes.push(route);
+  const video = { ...route, modelId: 'wan3.0-video', routeId: 'native:qa-video', operation: 'video_generation' };
+  ctx.gatewayRoutes.push(route, video);
   const published = await ctx.req(operator, 'POST', `/api/admin/apps/${app.id}/route-pricing/publish`,
-    { accountKind: 'personal', creditsPerCurrency: 200, routes: [route] });
+    { accountKind: 'personal', creditsPerCurrency: 200, routes: [route, video] });
   assert.equal(published.statusCode, 201, published.body);
   await ctx.topUp(user, 9900, 'topup-native');
   await ctx.req(user, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'pro_monthly', quantity: 1 });
   await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
   const apiKey = (await ctx.req(user, 'POST', '/api/keys', { appId: app.id, name: 'Native' })).json().plaintextKey;
   const post = (id, action, body) => ctx.gw('POST', `/internal/billing/v1/holds/${id}/${action}`, body);
-  async function reserve(label, { commit = true, managed = true } = {}) {
+  async function reserve(label, { commit = true, managed = true, meter = route } = {}) {
     const res = await ctx.gw('POST', '/internal/billing/v1/holds', {
-      apiKey, requestId: label, routeId: route.routeId, meterVersion: route.meterVersion, routerRateVersion: route.routerRateVersion,
+      apiKey, requestId: label, routeId: meter.routeId, meterVersion: meter.meterVersion, routerRateVersion: meter.routerRateVersion,
       providerCurrency: 'CNY', baseAmount: '0.001', nativeReceiptRecovery: managed,
     });
     assert.equal(res.statusCode, 201, res.body);
@@ -487,9 +488,10 @@ test('journaled native debits survive the production sweep and unknown dispatche
   }
 
   const paid = await reserve('paid');
+  const paidVideo = await reserve('paid-video', { meter: video });
   const zero = await reserve('zero');
-  const missing = await reserve('missing-id');
-  const rejected = await reserve('rejected');
+  const missing = await reserve('missing-id', { meter: video });
+  const rejected = await reserve('rejected', { meter: video });
   const unknown = await reserve('unknown');
   const reserved = await reserve('uncommitted', { commit: false });
   const ordinary = await reserve('ordinary', { managed: false });
@@ -499,7 +501,7 @@ test('journaled native debits survive the production sweep and unknown dispatche
   assert.equal((await timeout(missing, 'missing-id', '', 'missing_native_id')).statusCode, 409);
   await ctx.pool.query(`UPDATE credit_holds SET expires_at = now() - interval '2 hours', reconcile_deadline = now() - interval '1 hour'`);
   const sweep = await reconcileExpiredHolds(ctx.pool);
-  assert.deepEqual(new Set(sweep.extendedToReconciling), new Set([paid, zero, missing, rejected, unknown]));
+  assert.deepEqual(new Set(sweep.extendedToReconciling), new Set([paid, paidVideo, zero, missing, rejected, unknown]));
   assert.deepEqual(sweep.autoReleased, [reserved]);
   assert.deepEqual(sweep.timedOutDifferences, [ordinary]);
   assert.equal((await timeout(missing, 'different-dispatch', '', 'missing_native_id')).statusCode, 409);
@@ -515,13 +517,13 @@ test('journaled native debits survive the production sweep and unknown dispatche
     }
   }
   assert.equal((await timeout(rejected, 'rejected', 'wrong-native-id', 'rejected_without_receipt')).statusCode, 409);
-  // Two days of bridge downtime. A verified charge can still settle against the original reservation.
-  await ctx.pool.query(`UPDATE credit_holds SET expires_at = now() - interval '1 day', reconcile_deadline = now() - interval '2 days'`);
+  // More than seven days of bridge downtime. A verified charge can still settle against the original reservation.
+  await ctx.pool.query(`UPDATE credit_holds SET expires_at = now() - interval '7 days', reconcile_deadline = now() - interval '8 days'`);
   const secondSweep = await reconcileExpiredHolds(ctx.pool);
-  assert.deepEqual(new Set(secondSweep.extendedToReconciling), new Set([paid, zero, unknown]));
+  assert.deepEqual(new Set(secondSweep.extendedToReconciling), new Set([paid, paidVideo, zero, unknown]));
   assert.equal((await timeout(unknown, 'unknown', 'native-unknown', 'receipt_not_found')).statusCode, 200);
-  for (const [id, label, qty, expectedUnits] of [[paid, 'paid', 7, '17500'], [zero, 'zero', 0, '0']]) {
-    const actualUsage = { qty, modelId: route.modelId, nativeRequestId: 'native-' + label, dispatchRef: 'up-' + label };
+  for (const [id, label, qty, expectedUnits] of [[paid, 'paid', 7, '17500'], [paidVideo, 'paid-video', 7, '17500'], [zero, 'zero', 0, '0']]) {
+    const actualUsage = { qty, modelId: id === paidVideo ? video.modelId : route.modelId, nativeRequestId: 'native-' + label, dispatchRef: 'up-' + label };
     for (const duplicate of [false, true]) {
       const result = await post(id, 'settle', { baseAmount: qty ? '0.00007' : '0', providerCurrency: 'CNY',
         actualUsage, upstreamRef: actualUsage.nativeRequestId });
@@ -537,7 +539,9 @@ test('journaled native debits survive the production sweep and unknown dispatche
   assert.deepEqual(Object.fromEntries(rows.map(row => [row.hold_id, row.reason])), {
     [ordinary]: null, [missing]: 'missing_native_id', [rejected]: 'rejected_without_receipt', [unknown]: 'receipt_not_found',
   });
-  const ledger = await ctx.pool.query("SELECT count(*)::int AS n, sum(delta_settled_units)::text AS units FROM credit_ledger_entries WHERE ref_id = $1 AND entry_type = 'settle'", [paid]);
-  assert.deepEqual(ledger.rows[0], { n: 1, units: '17500' });
+  for (const id of [paid, paidVideo]) {
+    const ledger = await ctx.pool.query("SELECT count(*)::int AS n, sum(delta_settled_units)::text AS units FROM credit_ledger_entries WHERE ref_id = $1 AND entry_type = 'settle'", [id]);
+    assert.deepEqual(ledger.rows[0], { n: 1, units: '17500' });
+  }
   assert.equal((await ctx.req(operator, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
 });

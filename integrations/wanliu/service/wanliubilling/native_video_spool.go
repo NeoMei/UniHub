@@ -55,6 +55,10 @@ type videoJob struct {
 	Quota           int64
 	Created         int64
 	Finished        int64
+
+	Deadline         time.Time // ledger reconciliation deadline for protected holds
+	SubmitHTTPStatus int
+	TimeoutReason    string
 }
 
 // StartNativeVideo starts recovery immediately. The parent owns ctx and Close.
@@ -91,7 +95,8 @@ func StartNativeVideo(ctx context.Context, client *Client, spoolDir string) (*Na
 	db.SetMaxOpenConns(1)
 	_, err = db.ExecContext(ctx, `
 	CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, task TEXT UNIQUE, due INTEGER, record BLOB NOT NULL);
-	CREATE INDEX IF NOT EXISTS jobs_due ON jobs(due) WHERE due IS NOT NULL;`)
+	CREATE INDEX IF NOT EXISTS jobs_due ON jobs(due) WHERE due IS NOT NULL;
+	UPDATE jobs SET due=0 WHERE due IS NULL AND json_extract(record, '$.Phase') IN ('creating','unconfirmed');`)
 	if err != nil {
 		db.Close()
 		lock.Close()

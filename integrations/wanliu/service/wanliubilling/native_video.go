@@ -215,7 +215,7 @@ func (v *NativeVideo) submit(c *gin.Context, key string) {
 		}
 		job = &videoJob{ID: id, Owner: owner, Digest: digest, LedgerRequest: "vid_" + uuid.NewString(),
 			Meter: m, Currency: v.client.cfg.Currency, UnitPrice: rate.amount(1), MaxQuota: bound, Phase: "creating", Status: "queued", Created: time.Now().Unix()}
-		if err = v.save(ctx, job, -1); err != nil {
+		if err = v.save(ctx, job, videoReserveTTL); err != nil {
 			videoError(c, 503, "video_spool_unavailable")
 			return
 		}
@@ -234,7 +234,7 @@ func (v *NativeVideo) submit(c *gin.Context, key string) {
 	hold, err := v.client.CreateHold(ctx, HoldRequest{APIKey: key, RequestID: job.LedgerRequest, RouteID: job.Meter.RouteID,
 		MeterVersion: job.Meter.MeterVersion, RouterRateVersion: job.Meter.RouterRateVersion, ProviderCurrency: job.Currency,
 		BaseAmount: amount, OfficialAmount: gin.H{"maxNativeQuota": job.MaxQuota, "baseAmountDecimal": job.UnitPrice, "videoId": id},
-		TTLSeconds: 300, ReconcileTTLSeconds: 7 * 24 * 3600})
+		TTLSeconds: int(videoReserveTTL.Seconds()), ReconcileTTLSeconds: 3600, NativeReceiptRecovery: true})
 	if err != nil {
 		writeUpstreamError(c, err)
 		return
@@ -243,6 +243,11 @@ func (v *NativeVideo) submit(c *gin.Context, key string) {
 		videoError(c, 409, "video_reservation_unconfirmed")
 		return
 	}
+	if !hold.Hold.PricingSnapshot.NativeReceiptRecovery || hold.Hold.ReconcileDeadline.IsZero() {
+		videoError(c, 503, "video_hold_recovery_unavailable")
+		return
+	}
+	job.Deadline = hold.Hold.ReconcileDeadline
 	job.Hold, job.Phase, job.Body = hold.Hold.ID, "reserved", input.body
 	if err = v.save(context.WithoutCancel(ctx), job, 0); err != nil {
 		videoError(c, 503, "video_spool_unavailable")
@@ -261,10 +266,18 @@ func videoReply(c *gin.Context, j *videoJob, status int) {
 	if j.Phase == "done" {
 		body["completed_at"] = j.Finished
 		c.Header("X-UniHub-Settled-Units", j.SettledUnits)
+		if j.TimeoutReason != "" {
+			c.Header("X-UniHub-Billing-State", "released")
+			body["billing_reason"] = j.TimeoutReason
+		}
+		if j.Hold == "" && j.Status == "failed" {
+			c.Header("X-UniHub-Billing-State", "not_dispatched")
+			body["billing_reason"] = "reservation_unconfirmed"
+		}
 		if j.Status == "completed" {
 			body["content_url"] = "/v1/videos/" + j.ID + "/content"
 		}
-	} else if j.Phase == "unconfirmed" {
+	} else if j.Phase == "unconfirmed" || j.Phase == "timing_out" {
 		c.Header("X-UniHub-Billing-State", "reconciliation_required")
 	} else if j.Phase == "settling" {
 		c.Header("X-UniHub-Billing-State", "pending")

@@ -193,7 +193,8 @@ type HoldRequest struct {
 }
 
 type HoldRecord struct {
-	PricingSnapshot struct {
+	ReconcileDeadline time.Time `json:"reconcileDeadline"`
+	PricingSnapshot   struct {
 		NativeReceiptRecovery bool `json:"nativeReceiptRecovery"`
 	} `json:"pricingSnapshot"`
 	UpstreamRef string `json:"upstreamRef"`
