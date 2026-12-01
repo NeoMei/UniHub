@@ -182,7 +182,7 @@ index 000000000..339c7d175
 +      if (authTokenVar() !== token) throw new Error('session')
 +      navigate('/', { replace: true })
 +    }
-+    void finish().catch(() => setMessage('无法验证这两个账号的关联。请核对当前 UniHub 身份及 Lago 组织账号后重试。'))
++    void finish().catch(() => setMessage('Lago 未能验证当前 UniHub 身份。请重新登录，并确认账号已获相应权限。'))
 +      .finally(() => { void manager.removeUser(); setBusy(false) })
 +  }, [client, nativeToken, navigate])
 +
@@ -196,7 +196,7 @@ index 000000000..339c7d175
 +  }
 +
 +  return <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center gap-4 p-8">
-+    <h1 className="text-2xl font-semibold">Quukk 账单后台</h1>
++    <h1 className="text-2xl font-semibold">Lago 账单后台</h1>
 +    {message && <p role="alert">{message}</p>}
 +    {busy ? <p role="status">正在验证身份…</p> : <>
 +      <button className="rounded border p-3" onClick={() => start('login')}>使用 UniHub 登录</button>
