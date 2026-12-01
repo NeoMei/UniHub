@@ -215,9 +215,13 @@ func (r *NativeReconciler) recoverDispatch(ctx context.Context, id string, dispa
 			return err
 		}
 	}
+	return r.client.timeoutNativeReceipt(ctx, id, dispatch.DispatchRef, dispatch.NativeID, reason)
+}
+
+func (c *Client) timeoutNativeReceipt(ctx context.Context, id, ref, requestID, reason string) error {
 	var result struct{ HoldID, Status string }
-	err := r.client.doInternalJSON(ctx, "POST", "/internal/billing/v1/holds/"+id+"/native-receipt-timeout",
-		map[string]string{"reason": reason, "dispatchRef": dispatch.DispatchRef, "nativeRequestId": dispatch.NativeID}, &result)
+	err := c.doInternalJSON(ctx, "POST", "/internal/billing/v1/holds/"+id+"/native-receipt-timeout",
+		map[string]string{"reason": reason, "dispatchRef": ref, "nativeRequestId": requestID}, &result)
 	if err != nil {
 		return err
 	}

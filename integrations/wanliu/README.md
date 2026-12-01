@@ -29,6 +29,7 @@ rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启�
 | `UNIHUB_GATEWAY_SERVICE_TOKEN` | 与 UniHub 配对的计费服务凭据 |
 | `UNIHUB_NATIVE_USAGE_TOKEN` | 可选。同一原生账户的 `usage:read` 令牌，用于按请求 ID 定向查询回执。默认使用中继 Key 自身的消费记录 |
 | `UNIHUB_RECEIPT_STATE_DIR` | 计费桥专用的持久回执目录，随附 systemd 单元自动创建。已提交的请求在重启后继续核对 |
+| `UNIHUB_VIDEO_SPOOL_DIR` | 异步视频专用的持久目录，使用绝对路径，由网关账户独占（权限 0700）。随附 systemd 单元配置为 `/var/lib/unihub-billing-bridge/videos` |
 | `UNIHUB_EXECUTOR_ID` | 当前实例标识 |
 | `UNIHUB_UPSTREAM_BASE_URL` | 万流原生根地址，可使用本进程回环地址 |
 | `UNIHUB_UPSTREAM_API_KEY` | 专用原生中继 Key，其可调用的模型构成网关目录 |
@@ -41,6 +42,16 @@ rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启�
 在目标应用的国内定价版本中追加 Pro 路由，并保留现有路由。定义见 `src/commerce/deepseek-pricing.js`。目录显示高峰和空闲分项价。网关以高峰价预扣输入上界与输出限额，再用供应商实际回报的缓存命中、未命中和输出 tokens 按适用时段结算。默认日历覆盖 2026–2027 年。传输结果或用量无法确认时，保留 hold 供 UniHub 对账。可按返回的 hold ID 和原生请求号检查两侧日志。客户端重试同一逻辑请求须复用 `X-Request-Id`。
 
 生产请求必须先得到可调度的预扣上界。文本按 UTF-8 输入字节及协议控制 tokens 计算，rerank 对每个 query/document 对分别计算。生图 `n` 限制为 1–8，不支持未确定数量上限的 sequential generation。多模态仅接受本地可解码的 PNG/JPEG/GIF data URL，单图 64–2048 像素且总像素受限，视频和无法确定规格的远程 URL 在预扣前拒绝。图片响应可按去重后的有效 URL/Base64 产物数结算，其他路由缺少官方 usage 时保留 hold。
+
+## 异步视频
+
+独立计费桥和内嵌网关均由 `StartGateway` 启动视频任务恢复。后台用原生中继 Key 探测 `/api/log/token`。目录仅列出中继 Key 可调度、具有可验证费率且视频回执可读的模型，应用发布后才出现在对应 Key 的 `GET /v1/models` 中。目录支持 `wan3.0-video`、`wan3.0-video-prime`、`doubao-seedance-2-5-260628`、`doubao-seedance-2-5-flash-261115`。视频目录配置错误时网关继续启动。回执暂时不可读时，后台重试，恢复后视频路由自动可用。
+
+在 UniHub HTTPS 入口提交 `POST /v1/videos`。JSON 传入 `model` 和文本 `prompt`，可指定 `seconds`（4–30 秒）及 `size`（480p、720p 或支持的 1080p）。重试时复用同一 `X-Request-Id`。收到 HTTP 202 后，用提交时的 UniHub Key 查询 `GET /v1/videos/{id}`，完成后按响应中的 `content_url` 读取视频。
+
+UniHub 账本须先支持视频预扣的 `nativeReceiptRecovery` 标记。账本未确认保护时，提交返回 HTTP 503。计费桥持久保存任务归属、预扣和费率，由后台核对原生提交记录与终态额度并结算，客户端可在提交后断开。缺少调账记录时，仅在供应商终态用量与原生提交费率能证明最终金额时结算。桥恢复后按落盘的终态凭证重试结算，即使停机超过七天。
+
+提交结果不明确时，桥按已有标识继续查证，不重复提交。两个关联标识均缺失，或原生拒绝且回执查询成功但未找到扣费记录时，桥在预扣对账截止时间（一小时）后申请释放。已确认终态的视频缺少提交或最终调账凭证时，对账截止后再保留 24 小时。任务或回执查询暂时不可用时继续重试。UniHub 确认释放后，响应包含 `billing_reason` 和零结算额，账本按派发编号记录 `reconcile_timeout`。已核实成功的任务返回 `completed` 和仅供原 Key 读取的 `content_url`，其他释放的任务返回 `failed`。未获得派发权的预扣按普通预扣到期释放。
 
 ## 验收
 
