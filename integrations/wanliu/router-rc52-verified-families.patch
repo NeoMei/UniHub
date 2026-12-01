@@ -1,5 +1,5 @@
 diff --git a/controller/model_management_test.go b/controller/model_management_test.go
-index d38b860c2..69c19acdf 100644
+index d38b860c2..c87820392 100644
 --- a/controller/model_management_test.go
 +++ b/controller/model_management_test.go
 @@ -709,7 +709,7 @@ export function parseTaskResult() { return {}; }
@@ -11,12 +11,12 @@ index d38b860c2..69c19acdf 100644
  				rows, err = model.ManagedCatalogModels([]string{economy})
  				require.NoError(t, err)
  				require.Equal(t, economy, rows[0].ID)
-@@ -727,6 +727,36 @@ export function parseTaskResult() { return {}; }
+@@ -727,6 +727,41 @@ export function parseTaskResult() { return {}; }
  				require.Equal(t, aliases[2], search("keyword="+aliases[2], 1)[0].ModelName)
  				require.Equal(t, economy, search("keyword=DeepSeek%20V4.1%20Flash%20Economy", 1)[0].ModelName)
  			})
 +			t.Run("verified_model_families", func(t *testing.T) {
-+				names := []string{"kimi-k3.1-pro", "k3.1-pro-highspeed", "kimi/kimi-k3.1-pro", "kimi-k2.7-code", "kimi-for-coding-highspeed", "k3", "glm-5.3", "glm-5.3-flash", "ZHIPU/GLM-5.3-Flash", "qwen3.8-max", "qwen3.8-max-0902", "wan3.0-video", "wan3.0-video-prime"}
++				names := []string{"kimi-k3.1-pro", "k3.1-pro-highspeed", "kimi/kimi-k3.1-pro", "kimi-k2.7-code", "kimi/kimi-k2.7-code", "kimi-for-coding-highspeed", "k3", "glm-5.3", "glm-5.3-flash", "ZHIPU/GLM-5.3-Flash", "qwen3.8-max", "qwen3.8-max-0902", "wan3.0-video", "wan3.0-video-prime"}
 +				ch := model.Channel{Name: "Family listing", Key: "fixture", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: strings.Join(names, ",")}
 +				require.NoError(t, ch.Insert())
 +				t.Cleanup(func() {
@@ -26,9 +26,14 @@ index d38b860c2..69c19acdf 100644
 +				})
 +				rows, err := model.ManagedCatalogModels(names)
 +				require.NoError(t, err)
-+				require.Len(t, rows, 8)
++				require.Len(t, rows, 10)
++				require.Contains(t, rows, model.CatalogModel{ID: "kimi-k3.1-pro", DisplayName: "Kimi K3.1 Pro", CompatibilityIDs: []string{"kimi/kimi-k3.1-pro"}})
++				require.Contains(t, rows, model.CatalogModel{ID: "kimi-k2.7-code", DisplayName: "Kimi K2.7 Code", CompatibilityIDs: []string{"kimi/kimi-k2.7-code"}})
++				require.Contains(t, rows, model.CatalogModel{ID: "k3.1-pro-highspeed", DisplayName: "Kimi K3.1 Pro Highspeed"})
++				require.Contains(t, rows, model.CatalogModel{ID: "kimi-for-coding-highspeed", DisplayName: "Kimi K2.7 Code Highspeed"})
 +				for _, tc := range []struct{ term, want string }{
-+					{"KIMI/KIMI-K3.1-PRO", "kimi-k3.1-pro"}, {"kimi-for-coding-highspeed", "kimi-k2.7-code"},
++					{"KIMI/KIMI-K3.1-PRO", "kimi-k3.1-pro"}, {"kimi-for-coding-highspeed", "kimi-for-coding-highspeed"},
++					{"Kimi K3.1 Pro Highspeed", "k3.1-pro-highspeed"},
 +					{"zhipu/", "glm-5.3-flash"}, {"qwen3.8-max-0902", "qwen3.8-max"},
 +				} {
 +					items, total, err := model.SearchModelsWithChannels(tc.term, "", "", "", 0, 1)
@@ -36,23 +41,23 @@ index d38b860c2..69c19acdf 100644
 +					require.EqualValues(t, 1, total)
 +					require.Equal(t, tc.want, items[0].ModelName)
 +				}
-+				// One keyword can match aliases of two different canonical records.
++				// The highspeed filter paginates the two standalone speed tiers.
 +				items, total, err := model.SearchModelsWithChannels("highspeed", "", "", "", 1, 1)
 +				require.NoError(t, err)
 +				require.EqualValues(t, 2, total)
-+				require.Equal(t, "kimi-k3.1-pro", items[0].ModelName)
++				require.Equal(t, "kimi-for-coding-highspeed", items[0].ModelName)
 +				scoped, err := model.ManagedCatalogModels([]string{"kimi-for-coding-highspeed", "k3"})
 +				require.NoError(t, err)
-+				require.Equal(t, []model.CatalogModel{{ID: "k3"}, {ID: "kimi-for-coding-highspeed"}}, scoped)
++				require.Equal(t, []model.CatalogModel{{ID: "k3"}, {ID: "kimi-for-coding-highspeed", DisplayName: "Kimi K2.7 Code Highspeed"}}, scoped)
 +			})
  			t.Run("channel_model_listing", func(t *testing.T) {
  				exact := model.Model{ModelName: "listing-exact", Status: 1, SyncOfficial: 1}
  				catalog := model.Model{ModelName: "listing-catalog", Status: 1}
 diff --git a/model/model_meta.go b/model/model_meta.go
-index 1323ea29e..eff6f3b4c 100644
+index 1323ea29e..00bcb08fd 100644
 --- a/model/model_meta.go
 +++ b/model/model_meta.go
-@@ -191,20 +191,21 @@ func GetConfiguredModelChannels() (map[string][]int, error) {
+@@ -191,20 +191,23 @@ func GetConfiguredModelChannels() (map[string][]int, error) {
  	return configured, nil
  }
  
@@ -81,14 +86,16 @@ index 1323ea29e..eff6f3b4c 100644
 +	}},
 +	"deepseek-v4-1-flash-economy-261017": {"DeepSeek V4.1 Flash Economy", nil},
 +	"deepseek-v4-pro":                    {"DeepSeek V4 Pro", []string{"vanchin/deepseek-v4-pro"}},
-+	"kimi-k3.1-pro":                      {"Kimi K3.1 Pro", []string{"k3.1-pro", "kimi-k3-1-pro-261024", "kimi/kimi-k3.1-pro", "k3.1-pro-highspeed"}},
-+	"kimi-k2.7-code":                     {"Kimi K2.7 Code", []string{"kimi/kimi-k2.7-code", "kimi-for-coding-highspeed"}},
++	"kimi-k3.1-pro":                      {"Kimi K3.1 Pro", []string{"k3.1-pro", "kimi-k3-1-pro-261024", "kimi/kimi-k3.1-pro"}},
++	"kimi-k2.7-code":                     {"Kimi K2.7 Code", []string{"kimi/kimi-k2.7-code"}},
++	"k3.1-pro-highspeed":                 {"Kimi K3.1 Pro Highspeed", nil},
++	"kimi-for-coding-highspeed":          {"Kimi K2.7 Code Highspeed", nil},
 +	"glm-5.3-flash":                      {"GLM-5.3 Flash", []string{"ZHIPU/GLM-5.3-Flash", "glm-5-3-flash-260828"}},
 +	"qwen3.8-max":                        {"Qwen3.8-Max", []string{"qwen3.8-max-0902"}},
  }
  
  // CatalogModel identifies one selectable model and the legacy IDs accepted by this key.
-@@ -214,17 +215,23 @@ type CatalogModel struct {
+@@ -214,17 +217,23 @@ type CatalogModel struct {
  	CompatibilityIDs []string `json:"compatibilityIds,omitempty"`
  }
  
@@ -120,7 +127,7 @@ index 1323ea29e..eff6f3b4c 100644
  }
  
  func ManagedCatalogModels(names []string) ([]CatalogModel, error) {
-@@ -232,26 +239,25 @@ func ManagedCatalogModels(names []string) ([]CatalogModel, error) {
+@@ -232,26 +241,25 @@ func ManagedCatalogModels(names []string) ([]CatalogModel, error) {
  	for _, name := range names {
  		available[name] = true
  	}
@@ -159,7 +166,7 @@ index 1323ea29e..eff6f3b4c 100644
  	}
  	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
  	return rows, nil
-@@ -271,29 +277,29 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
+@@ -271,29 +279,29 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
  
  	// A compatibility ID with its own metadata must remain editable. Fold
  	// channel-only names only while the canonical route is configured.
@@ -202,7 +209,7 @@ index 1323ea29e..eff6f3b4c 100644
  		}
  	}
  	records, _, err := searchModels(keyword, vendor, status, syncOfficial, 0, -1, extraNames)
-@@ -316,10 +322,8 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
+@@ -316,10 +324,8 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
  	}
  	for _, row := range records {
  		if row.NameRule == NameRuleExact {

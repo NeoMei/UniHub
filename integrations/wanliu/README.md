@@ -28,13 +28,13 @@ go build -o new-api .
 
 | 统一调用 ID | 新归入的兼容 ID |
 | --- | --- |
-| `kimi-k3.1-pro` | `k3.1-pro`、`kimi-k3-1-pro-261024`、`kimi/kimi-k3.1-pro`、`k3.1-pro-highspeed` |
-| `kimi-k2.7-code` | `kimi/kimi-k2.7-code`、`kimi-for-coding-highspeed` |
+| `kimi-k3.1-pro` | `k3.1-pro`、`kimi-k3-1-pro-261024`、`kimi/kimi-k3.1-pro` |
+| `kimi-k2.7-code` | `kimi/kimi-k2.7-code` |
 | `glm-5.3-flash` | `ZHIPU/GLM-5.3-Flash`、`glm-5-3-flash-260828` |
 | `deepseek-v4-pro` | `vanchin/deepseek-v4-pro` |
 | `qwen3.8-max` | `qwen3.8-max-0902`（固定快照） |
 
-Kimi 高速 ID 的归属见 [Kimi Code 模型配置](https://www.kimi.com/code/docs/kimi-code/models.html)。Qwen 0902 的快照定义见[百炼模型说明](https://help.aliyun.com/zh/model-studio/qwen3-8-max)。
+Kimi 高速档在两个目录中独立列出。Kimi K3.1 Pro Highspeed 使用 `k3.1-pro-highspeed`，Kimi K2.7 Code Highspeed 使用 `kimi-for-coding-highspeed`。型号归属见 [Kimi Code 模型配置](https://www.kimi.com/code/docs/kimi-code/models.html)。Qwen 0902 的快照定义见[百炼模型说明](https://help.aliyun.com/zh/model-studio/qwen3-8-max)。
 
 中国区使用 `deepseek-flash`、`deepseek-v4-pro`、`glm-5.3-flash`、`kimi-k2.7-code` 和 `kimi-k3.1-pro` 作为已核对型号的统一调用名。供应商的旧 ID 保留原渠道映射。部署新网关时，在万流原生 PostgreSQL 执行 `router-rc52-unify-kimi-channel.sql`，为 Kimi Coding Plan 增加 `kimi-k3.1-pro → k3.1-pro`，随后刷新渠道缓存或重启原生网关。火山和百炼已有该统一 ID。部署本次模型归并时，同库执行 `router-rc52-unify-kimi-code-channel.sql`，让 `kimi-k2.7-code` 同时可调度百炼和 Kimi Coding Plan（上游 `kimi-for-coding-highspeed`），再重启网关以载入配置。
 
