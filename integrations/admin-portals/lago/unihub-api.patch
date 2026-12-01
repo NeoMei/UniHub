@@ -1,0 +1,210 @@
+diff --git a/app/controllers/unihub_sessions_controller.rb b/app/controllers/unihub_sessions_controller.rb
+new file mode 100644
+index 000000000..230e4a6ac
+--- /dev/null
++++ b/app/controllers/unihub_sessions_controller.rb
+@@ -0,0 +1,47 @@
++# frozen_string_literal: true
++
++class UnihubSessionsController < ApplicationController
++  include AuthenticableUser
++  skip_before_action :renew_token
++
++  # Only the UniHub-gated billing portal forwards these requests.
++  before_action :require_portal
++  rescue_from JWT::DecodeError, with: -> { head :unauthorized }
++
++  def create
++    subject = Auth::UnihubAccessToken.subject(params[:access_token])
++    return head :forbidden unless Base64.urlsafe_encode64(subject, padding: false) == request.headers["X-UniHub-Operator-Subject"]
++    link = UnihubIdentityLink.find_by(issuer: Auth::UnihubAccessToken::ISSUER, subject: subject)
++    return head :forbidden unless link
++
++    link.with_lock do
++      membership = link.membership
++      return head :forbidden unless membership.active? && !membership.revoked_at && membership.admin?
++
++      if params[:operation] == "link"
++        return head :forbidden unless current_user && current_user.id == membership.user_id &&
++          [Organizations::AuthenticationMethods::EMAIL_PASSWORD, Organizations::AuthenticationMethods::GOOGLE_OAUTH].include?(login_method) &&
++          membership.organization.accessible_by_session?(**session_claims)
++        link.update!(verified_at: Time.current) unless link.verified_at
++      elsif params[:operation] != "login"
++        return head :bad_request
++      end
++      return render(json: {error: "link_required"}, status: :conflict) unless link.verified_at
++      UserDevices::RegisterService.call!(user: membership.user)
++      render json: {token: Utils::AuthToken.encode(user: membership.user,
++        login_method: Organizations::AuthenticationMethods::UNIHUB_OIDC,
++        sso_organization_id: membership.organization_id, sso_issuer: link.issuer, unihub_link_id: link.id)}
++    end
++  end
++
++  private
++
++  def require_portal
++    response.headers["Cache-Control"] = "no-store"
++    expected = File.read(ENV.fetch("UNIHUB_LAGO_PROXY_KEY_FILE")).strip
++    supplied = request.env.delete("HTTP_X_UNIHUB_PORTAL_KEY").to_s
++    head :forbidden unless expected.bytesize >= 32 && ActiveSupport::SecurityUtils.secure_compare(expected, supplied) &&
++      request.headers["Origin"] == "https://unihub.quukk.com" &&
++      request.headers["X-UniHub-Operator-Subject"].present? && request.media_type == "application/json"
++  end
++end
+diff --git a/app/graphql/concerns/authenticable_admin_user.rb b/app/graphql/concerns/authenticable_admin_user.rb
+index ea15b3d68..f9c1cc377 100644
+--- a/app/graphql/concerns/authenticable_admin_user.rb
++++ b/app/graphql/concerns/authenticable_admin_user.rb
+@@ -6,6 +6,7 @@ module AuthenticableAdminUser
+   # NOTE: Okta and Entra ID identities come from a provider configured by a tenant, so they never
+   #       grant access to the admin endpoints.
+   SSO_LOGIN_METHODS = [
++    Organizations::AuthenticationMethods::UNIHUB_OIDC,
+     Organizations::AuthenticationMethods::OKTA,
+     Organizations::AuthenticationMethods::ENTRA_ID
+   ].freeze
+diff --git a/app/graphql/types/organizations/authentication_methods_enum.rb b/app/graphql/types/organizations/authentication_methods_enum.rb
+index 82189aa3f..02f1dc2cb 100644
+--- a/app/graphql/types/organizations/authentication_methods_enum.rb
++++ b/app/graphql/types/organizations/authentication_methods_enum.rb
+@@ -5,6 +5,8 @@ module Types
+     class AuthenticationMethodsEnum < Types::BaseEnum
+       description "Organization Authentication Methods Values"
+ 
++      value ::Organizations::AuthenticationMethods::UNIHUB_OIDC
++
+       Organization::AUTHENTICATION_METHODS.each do |method|
+         value method
+       end
+diff --git a/app/models/concerns/organizations/authentication_methods.rb b/app/models/concerns/organizations/authentication_methods.rb
+index 97435f704..0d805e17c 100644
+--- a/app/models/concerns/organizations/authentication_methods.rb
++++ b/app/models/concerns/organizations/authentication_methods.rb
+@@ -9,6 +9,8 @@ module Organizations
+     OKTA = "okta"
+     ENTRA_ID = "entra_id"
+ 
++    UNIHUB_OIDC = "unihub_oidc"
++
+     FREE_AUTHENTICATION_METHODS = [EMAIL_PASSWORD, GOOGLE_OAUTH].freeze
+     PREMIUM_AUTHENTICATION_METHODS = [OKTA, ENTRA_ID].freeze
+     AUTHENTICATION_METHODS = FREE_AUTHENTICATION_METHODS + PREMIUM_AUTHENTICATION_METHODS
+@@ -64,6 +66,9 @@ module Organizations
+     #       that answered it. Other organizations accept the session only when their own
+     #       integration points to that same provider tenant, or when both organizations are flagged.
+     def accessible_by_session?(login_method: nil, sso_organization_id: nil, sso_issuer: nil)
++      if login_method == UNIHUB_OIDC
++        return id == sso_organization_id && sso_issuer == Auth::UnihubAccessToken::ISSUER
++      end
+       return false unless authentication_methods.include?(login_method)
+       return true unless SSO_INTEGRATION_TYPES.key?(login_method)
+ 
+diff --git a/app/models/unihub_identity_link.rb b/app/models/unihub_identity_link.rb
+new file mode 100644
+index 000000000..3e96cc612
+--- /dev/null
++++ b/app/models/unihub_identity_link.rb
+@@ -0,0 +1,5 @@
++# frozen_string_literal: true
++
++class UnihubIdentityLink < ApplicationRecord
++  belongs_to :membership
++end
+diff --git a/app/services/auth/unihub_access_token.rb b/app/services/auth/unihub_access_token.rb
+new file mode 100644
+index 000000000..51f60fd13
+--- /dev/null
++++ b/app/services/auth/unihub_access_token.rb
+@@ -0,0 +1,33 @@
++# frozen_string_literal: true
++
++require "net/http"
++
++module Auth
++  class UnihubAccessToken
++    ISSUER = "https://auth.quukk.com/oidc"
++    AUDIENCE = "https://unihub.quukk.com/paylab/api"
++    CLIENT = "unihub-lago-console"
++
++    def self.subject(token)
++      raise JWT::DecodeError unless token.is_a?(String) && token.bytesize.between?(1, 16_384)
++
++      claims, = JWT.decode(token, nil, true, algorithms: ["ES384"], jwks: signing_keys,
++        iss: ISSUER, verify_iss: true, aud: AUDIENCE, verify_aud: true, verify_iat: true,
++        required_claims: %w[exp iat iss sub aud client_id])
++      raise JWT::DecodeError unless claims["client_id"] == CLIENT && claims["sub"].is_a?(String) && claims["sub"].present?
++      claims.fetch("sub")
++    end
++
++    def self.signing_keys
++      Rails.cache.fetch("unihub/oidc/signing-keys/v1", expires_in: 5.minutes) do
++        uri = URI("#{ISSUER}/jwks")
++        response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 4, read_timeout: 4) do |http|
++          http.get(uri.request_uri)
++        end
++        raise IOError, "UniHub signing keys unavailable" unless response.is_a?(Net::HTTPSuccess)
++        JSON.parse(response.body).fetch("keys")
++      end.then { |keys| {keys: keys} }
++    end
++    private_class_method :signing_keys
++  end
++end
+diff --git a/app/services/utils/auth_token.rb b/app/services/utils/auth_token.rb
+index 7dfd350f5..de0debfce 100644
+--- a/app/services/utils/auth_token.rb
++++ b/app/services/utils/auth_token.rb
+@@ -26,10 +26,22 @@ module Utils
+     # NOTE: Okta and Entra ID sessions issued before the SSO claims existed cannot be tied to an
+     #       identity provider, so they are treated as expired and the user logs in again.
+     def self.sso_session_without_claims?(decoded_token)
++      if decoded_token["login_method"] == Organizations::AuthenticationMethods::UNIHUB_OIDC
++        return true unless decoded_token["sso_issuer"] == Auth::UnihubAccessToken::ISSUER
++        return !unihub_link_active?(decoded_token)
++      end
+       Organizations::AuthenticationMethods::SSO_INTEGRATION_TYPES.key?(decoded_token["login_method"]) &&
+         decoded_token["sso_organization_id"].blank?
+     end
+ 
++    def self.unihub_link_active?(claims)
++      UnihubIdentityLink.joins(membership: :roles).where.not(verified_at: nil)
++        .where(id: claims["unihub_link_id"], issuer: claims["sso_issuer"],
++          memberships: {user_id: claims["sub"], organization_id: claims["sso_organization_id"], status: :active, revoked_at: nil},
++          roles: {admin: true}).exists?
++    end
++    private_class_method :unihub_link_active?
++
+     def self.renew(token:)
+       return nil if token.blank?
+ 
+diff --git a/config/routes.rb b/config/routes.rb
+index 2f15c9aab..8c132ead6 100644
+--- a/config/routes.rb
++++ b/config/routes.rb
+@@ -10,6 +10,7 @@ Rails.application.routes.draw do
+   mount Yabeda::Prometheus::Exporter, at: "/metrics"
+   mount ActionCable.server, at: "/cable"
+ 
++  post "/unihub/session", to: "unihub_sessions#create"
+   post "/graphql", to: "graphql#execute"
+ 
+   # Health Check status
+diff --git a/db/migrate/20261201000000_create_unihub_identity_links.rb b/db/migrate/20261201000000_create_unihub_identity_links.rb
+new file mode 100644
+index 000000000..3208408e7
+--- /dev/null
++++ b/db/migrate/20261201000000_create_unihub_identity_links.rb
+@@ -0,0 +1,14 @@
++# frozen_string_literal: true
++
++class CreateUnihubIdentityLinks < ActiveRecord::Migration[8.1]
++  def change
++    create_table :unihub_identity_links, id: :uuid do |t|
++      t.references :membership, type: :uuid, null: false, foreign_key: true, index: {unique: true}
++      t.string :issuer, null: false
++      t.string :subject, null: false
++      t.datetime :verified_at
++      t.timestamps
++    end
++    add_index :unihub_identity_links, [:issuer, :subject], unique: true
++  end
++end

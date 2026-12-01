@@ -438,7 +438,7 @@ function Subsystems({ session, onNavigate }) {
     </Panel>
     <details className="ops-inset"><summary>原生后台</summary>
       <div className="ops-actions ops-pad"><PortalLink href="/auth">打开 Logto 原后台</PortalLink>
-        <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink><PortalLink href="/paylab/">打开 Lago 原后台</PortalLink></div>
+        <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink><PortalLink href="/paylab/auth/unihub">打开 Lago 原后台</PortalLink></div>
     </details>
     <AdminRuntimeControls session={session} onSaved={status.reload} />
     <details className="ops-inset"><summary>其他非密钥运行参数</summary><Settings session={session} /></details>

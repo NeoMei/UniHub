@@ -310,6 +310,8 @@ async function run() {
   fs.symlinkSync(stage, dest + '/paylab')
   const locations = fs
     .readFileSync(path.join(__dirname, 'locations.conf'), 'utf8')
+    .replace('include /etc/nginx/unihub-lago-portal-key.inc;',
+      'proxy_set_header X-UniHub-Portal-Key fixture;')
     .replaceAll('/srv/unihub-admin-portals', dest)
     .replaceAll('127.0.0.1:18781', '127.0.0.1:' + upstreamPort)
     .replaceAll('127.0.0.1:18780', '127.0.0.1:' + upstreamPort)

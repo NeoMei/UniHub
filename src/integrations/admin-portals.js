@@ -19,7 +19,9 @@ function loginRequired(request, reply, name) {
 
 export function registerAdminPortals(app, auth, readUserSession, isPlatformOperator) {
   app.get('/internal/portals/operator', auth, async (request, reply) =>
-    isPlatformOperator(request.auth) ? reply.code(204).send() : reply.code(403).send({ error: 'forbidden' }));
+    isPlatformOperator(request.auth)
+      ? reply.header('x-unihub-operator-subject', Buffer.from(request.auth.subject).toString('base64url')).code(204).send()
+      : reply.code(403).send({ error: 'forbidden' }));
   app.get('/internal/portals/login', async (request, reply) => {
     const name = String(request.headers['x-original-uri'] ?? '').split(/[/?]/)[1];
     return loginRequired(request, reply, name);

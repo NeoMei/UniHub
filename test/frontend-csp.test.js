@@ -146,7 +146,9 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   const op = await signIn('operator', billPath.slice(1));
   assert.equal(op.returnTo, billPath);
   assert.equal((await app.inject('/internal/portals/operator')).statusCode, 401);
-  assert.equal((await app.inject({ url: '/internal/portals/operator', cookies: op.cookies })).statusCode, 204);
+  const operatorGate = await app.inject({ url: '/internal/portals/operator', cookies: op.cookies });
+  assert.equal(operatorGate.statusCode, 204);
+  assert.equal(operatorGate.headers['x-unihub-operator-subject'], Buffer.from('operator').toString('base64url'));
   for (const url of ['/llmrouter', '/llmrouter/', '/llmrouter?redirect=https://example.invalid']) {
     const gateway = await app.inject({ url, cookies: op.cookies });
     assert.equal(gateway.statusCode, 303);

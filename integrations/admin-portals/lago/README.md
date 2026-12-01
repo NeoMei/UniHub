@@ -20,6 +20,16 @@
 
 Lago 使用独立的管理员登录令牌和组织 ID。上游请求头采用白名单，Cookie 被清空，后台 401 原样返回。ActionCable 使用 Lago 自己的协商子协议。静态响应禁止嵌入和共享缓存。源站的原生根站、对外 REST API 及 Webhook 配置保持独立。
 
+### 关联现有 Lago 管理员
+
+从 UniHub 打开 Lago 原后台，首次进入选择「登录已有 Lago 管理员账号」。返回后选择「将当前 Lago 管理员账号与 UniHub 关联」。后续选择「使用 UniHub 登录」即可进入原组织。关联使用 OIDC 授权码、PKCE 和专用 API audience。Lago 同时核对签名令牌的主体、UniHub 网关验证的运营员主体和预登记的组织成员。首次关联还需该成员的原生登录会话。
+
+安装时使用 `unihub-api.Dockerfile` 和相邻的 `unihub-api.patch` 构建原生 API 镜像，执行迁移 `20261201000000`。给 API 容器挂载仅本机可读的随机网关密钥文件，通过 `UNIHUB_LAGO_PROXY_KEY_FILE` 指定其路径。Nginx 的 `/etc/nginx/unihub-lago-portal-key.inc` 仅在会话交换 location 中设置同一密钥的 `X-UniHub-Portal-Key` 请求头。Nginx 自行设置运营员主体并丢弃客户端提供的代理头。
+
+在 Logto 数据库演练 `unihub-client.sql` 后，以 `psql -X -v ON_ERROR_STOP=1 -v apply=1` 部署公开 SPA 和五分钟有效的 API audience。核实 UniHub 的 issuer、subject 及 Lago 的具体组织成员后，在 `unihub_identity_links` 建立待关联记录。`verified_at` 必须为空，由用户在两个系统的真实会话完成关联。撤销关联时删除该记录。原生密码和组织角色继续由 Lago 管理。
+
+隔离验收使用临时 PostgreSQL、Redis 和测试签发密钥。通过 `bin/rails runner test-unihub-session.rb` 验证首次关联、真实 Lago 登录、发票 GraphQL 查询、组织范围及撤销。须显式设置 `UNIHUB_FEDERATION_FIXTURE=1` 并按脚本要求使用隔离测试主机。
+
 ## 重建
 
 在本目录执行。需要 Git、Node 24、Corepack 和 ripgrep。脚本在独立临时 clone 中使用锁定的 pnpm，并要求输出目录尚不存在。
