@@ -347,7 +347,8 @@ export async function buildApp({
     request.session.set('form', form);
     const notice = !registering && request.query?.reset === '1' ? '密码已重置，请使用新密码登录。'
       : !registering && wikiLogin && handoff?.appId === wikiLogin.appId
-        ? '首次登录可使用原 AgentWiki 邮箱和密码，验证后自动开通同名 UniHub 账户。' : '';
+        ? (capabilities.acceptsUsernameOnlyAccount ? '首次登录可使用原 AgentWiki 邮箱和密码，验证后自动开通同名 UniHub 账户。'
+          : '首次关联时请先按 UniHub 的要求验证邮箱，也可返回 AgentWiki 使用原账号登录。') : '';
     return reply.type('text/html; charset=utf-8')
       .send(renderLoginForm({ ...form, capabilities, region }, '', { notice }));
   }
@@ -440,7 +441,7 @@ export async function buildApp({
     try {
       const alias = !registering && requestedType === 'email' && wikiLogin
         ? await wikiLogin.identifier({ email: normalized.value, originalEmail: rawIdentifier.trim(), password,
-          appId: form.handoff?.appId, ip: request.ip }) : null;
+          appId: form.handoff?.appId, ip: request.ip, acceptsUsernameOnlyAccount: capabilities.acceptsUsernameOnlyAccount }) : null;
       expectedSubject = alias?.subject;
       result = await authenticateWithLogto({
         issuer,

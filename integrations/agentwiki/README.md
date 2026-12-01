@@ -2,7 +2,7 @@
 
 在 UniHub 登记 AgentWiki，回调指向 AgentWiki 的 `/api/auth/unihub/callback`，将应用 ID 和一次性显示的客户端密钥配置在 AgentWiki 服务端。两侧均默认关闭。
 
-从 AgentWiki 发起登录时，已有 UniHub 会话直接返回。首次使用原 AgentWiki 邮箱和密码时，UniHub 在同机 PostgreSQL 内验证启用接入前已存在的人类账号。验证通过后通过 Logto Management API 建号，沿用原显示名和密码，并在 UniHub 保存原邮箱登录别名。AgentWiki 旧注册流程未验证邮箱归属，Logto 的主邮箱及邮件找回需另行验证。此后密码由 Logto 验证，初始迁移只执行一次。UniHub 已有主邮箱优先，关联既有账号须通过原 AgentWiki 身份验证。新建 AgentWiki 账号可通过常规 UniHub 注册和关联流程接入。
+从 AgentWiki 发起登录时，已有 UniHub 会话直接返回。首次使用原 AgentWiki 邮箱和密码时，UniHub 在同机 PostgreSQL 内验证启用接入前已存在的人类账号。验证通过后通过 Logto Management API 建号，沿用原显示名和密码，并在 UniHub 保存原邮箱登录别名。AgentWiki 旧注册流程未验证邮箱归属，Logto 的主邮箱及邮件找回需另行验证。当前租户若强制主邮箱或手机号，旧账号仅凭原密码无法完成首次接入，服务将提示完成 UniHub 的资料验证并在建号前停止。此后密码由 Logto 验证，初始迁移只执行一次。UniHub 已有主邮箱优先，关联既有账号须通过原 AgentWiki 身份验证。新建 AgentWiki 账号可通过常规 UniHub 注册和关联流程接入。
 
 ## 部署
 

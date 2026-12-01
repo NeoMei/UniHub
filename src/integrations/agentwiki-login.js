@@ -64,7 +64,7 @@ export function agentWikiLogin({ pool, issuer, config, app }) {
 
   return {
     appId: config.appId,
-    async identifier({ email, originalEmail, password, appId, ip }) {
+    async identifier({ email, originalEmail, password, appId, ip, acceptsUsernameOnlyAccount }) {
       const args = [issuer.href, email];
       const { rows: [known] } = await pool.query(
         'SELECT * FROM agentwiki_login_bindings WHERE issuer=$1 AND login_email=$2', args);
@@ -78,6 +78,9 @@ export function agentWikiLogin({ pool, issuer, config, app }) {
       const { rows: [user] } = await source.query(
         'SELECT * FROM unihub_login.verify_human($1,$2)', [originalEmail, password]);
       if (!user) throw denied();
+      if (!acceptsUsernameOnlyAccount) {
+        throw new ExperienceError(422, '原密码验证成功。当前 UniHub 要求先验证邮箱，请完成 UniHub 注册后关联原 AgentWiki 账号。');
+      }
       // Commit an unguessable reservation before calling Logto. A retry after a lost
       // create response must prove ownership of the exact account created by this import.
       await pool.query(`INSERT INTO agentwiki_login_bindings

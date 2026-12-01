@@ -74,7 +74,7 @@ test('AgentWiki 原密码建号、禁用状态、重试与同邮箱已有账号'
     config: { appId, socketDir: process.env.AGENTWIKI_TEST_PG_SOCKET, port: Number(url.port) || 5432,
       database, user: role, m2mId: 'fixture', m2mSecret: 'fixture', resource: 'fixture' },
     app: { log: console, addHook: (_, cleanup) => cleanups.push(cleanup) } });
-  const input = { email, originalEmail: email, password, appId, ip: 'test' };
+  const input = { email, originalEmail: email, password, appId, ip: 'test', acceptsUsernameOnlyAccount: true };
   assert.equal(await login.identifier({ ...input, appId: randomUUID() }), null);
   await assert.rejects(login.identifier({ ...input, password: 'incorrect' }), { status: 401 });
   for (const column of ['"lockedAt"', '"deletedAt"', '"mustChangePassword"']) {
@@ -83,6 +83,12 @@ test('AgentWiki 原密码建号、禁用状态、重试与同邮箱已有账号'
     await assert.rejects(login.identifier(input), { status: 401 });
     await pool.query('UPDATE "User" SET ' + column + '=' + (boolean ? 'false' : 'null'));
   }
+  await add('needs-email', 'profile@example.test');
+  const profileInput = { ...input, email: 'profile@example.test', originalEmail: 'profile@example.test', acceptsUsernameOnlyAccount: false };
+  // Make this fixture a pre-cutover user; later registrations are checked separately.
+  await pool.query(`UPDATE "User" SET "createdAt"='2000-01-01' WHERE id='needs-email'`);
+  await assert.rejects(login.identifier(profileInput), { status: 422 });
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM agentwiki_login_bindings')).rows[0].n, 0);
   assert.equal(identities.length, 0);
   const [first, retry] = await Promise.all([login.identifier(input), login.identifier(input)]);
   assert.deepEqual(retry, first);

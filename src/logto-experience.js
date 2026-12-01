@@ -26,6 +26,7 @@ export function defaultSignInExperience() {
   return {
     signInMode: 'SignInAndRegister',
     registrationEnabled: true,
+    acceptsUsernameOnlyAccount: false,
     signUp: {
       identifiers: ['username'],
       password: true,
@@ -86,6 +87,10 @@ export function normalizeSignInExperience(raw) {
   return {
     signInMode,
     registrationEnabled: signInMode !== 'SignIn',
+    acceptsUsernameOnlyAccount: rawSignUpIds.includes('username') &&
+      (raw.signUp.secondaryIdentifiers === undefined ||
+        (Array.isArray(raw.signUp.secondaryIdentifiers) && raw.signUp.secondaryIdentifiers.every(field => field?.identifier === 'username'))) &&
+      rawMethods.some((method) => method.identifier === 'username' && method.password),
     signUp: {
       identifiers: signUpIdentifiers,
       password: typeof raw.signUp?.password === 'boolean' ? raw.signUp.password : defaults.signUp.password,
