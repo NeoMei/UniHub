@@ -1,3 +1,4 @@
+import { agentWikiLogin } from './integrations/agentwiki-login.js';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +65,7 @@ const mimeByExt = new Map([
 export async function buildApp({
   origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(),
   paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
-  routeCatalogUrl, routeCatalogToken, routerAdminConfig = {}, codeResendCooldownMs = 60_000,
+  routeCatalogUrl, routeCatalogToken, routerAdminConfig = {}, codeResendCooldownMs = 60_000, agentWikiConfig = null,
 }) {
   await migrateDatabase(pool, region, currency);
   const execution = [oidc.enableNonRepudiationChecks];
@@ -77,6 +78,8 @@ export async function buildApp({
   const app = fastify({
     logger: true, logController: new fastify.LogController({ disableRequestLogging: true }), bodyLimit: 4096,
   });
+
+  const wikiLogin = agentWikiLogin({ pool, issuer, config: agentWikiConfig, app });
 
   app.register(secureSession, {
     key: sessionKey,
@@ -342,7 +345,9 @@ export async function buildApp({
     };
     request.session.regenerate();
     request.session.set('form', form);
-    const notice = !registering && request.query?.reset === '1' ? '密码已重置，请使用新密码登录。' : '';
+    const notice = !registering && request.query?.reset === '1' ? '密码已重置，请使用新密码登录。'
+      : !registering && wikiLogin && handoff?.appId === wikiLogin.appId
+        ? '首次登录可使用原 AgentWiki 邮箱和密码，验证后自动开通同名 UniHub 账户。' : '';
     return reply.type('text/html; charset=utf-8')
       .send(renderLoginForm({ ...form, capabilities, region }, '', { notice }));
   }
@@ -431,14 +436,19 @@ export async function buildApp({
 
     const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
     let result;
+    let expectedSubject;
     try {
+      const alias = !registering && requestedType === 'email' && wikiLogin
+        ? await wikiLogin.identifier({ email: normalized.value, originalEmail: rawIdentifier.trim(), password,
+          appId: form.handoff?.appId, ip: request.ip }) : null;
+      expectedSubject = alias?.subject;
       result = await authenticateWithLogto({
         issuer,
         authorization,
         callback,
         registering,
-        identifierType: requestedType,
-        identifier: normalized.value,
+        identifierType: alias ? 'username' : requestedType,
+        identifier: alias?.username ?? normalized.value,
         password,
       });
     } catch (error) {
@@ -454,7 +464,7 @@ export async function buildApp({
       const mfaCsrf = oidc.randomState();
       const mfaId = saveBoundedEntry(pendingMfa, {
         jar: result.mfaRequired.jar, authorization, verifier, state, nonce,
-        handoff: form.handoff, returnTo: form.returnTo, factors, expiresAt,
+        handoff: form.handoff, returnTo: form.returnTo, factors, expiresAt, expectedSubject,
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
@@ -462,7 +472,7 @@ export async function buildApp({
     }
     request.session.regenerate();
     request.session.set('login', {
-      verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo,
+      verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo, expectedSubject,
       expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
@@ -759,7 +769,7 @@ export async function buildApp({
     request.session.regenerate();
     request.session.set('login', {
       verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
-      handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
+      handoff: pending.handoff, returnTo: pending.returnTo, expectedSubject: pending.expectedSubject, expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
   });
@@ -786,7 +796,7 @@ export async function buildApp({
       return reply.redirect('/?login=failed', 303);
     }
 
-    if (!claims || claims.iss !== issuer.href || typeof claims.sub !== 'string' || !claims.sub || claims.sub.includes('\0')) {
+    if (!claims || (attempt.expectedSubject && claims.sub !== attempt.expectedSubject) || claims.iss !== issuer.href || typeof claims.sub !== 'string' || !claims.sub || claims.sub.includes('\0')) {
       return reply.redirect('/?login=failed', 303);
     }
     const rawName = [claims.name, claims.username, claims.preferred_username, claims.email, claims.phone_number]
