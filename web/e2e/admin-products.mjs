@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright';
+import { seedSuperWagie } from '../../src/seed/superwagie.js';
 import { seedDocFlow } from '../../src/seed/docflow.js';
 
 export async function verifyProductWorkflow({ app, pool, operator }) {
@@ -104,6 +105,18 @@ export async function verifyProductWorkflow({ app, pool, operator }) {
       await page.waitForLoadState('networkidle');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, path);
     }
+    await seedSuperWagie(pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
+    await page.goto(origin + '/console/store');
+    await page.locator('main select').first().selectOption({ label: 'SuperWagie' });
+    const renewal = page.getByRole('checkbox', { name: /连续包年.*6,?720/ });
+    assert.equal(await renewal.isChecked(), false);
+    await renewal.check();
+    const ultra = page.locator('div.rounded-2xl').filter({ has: renewal }).last();
+    const request = page.waitForRequest(req => new URL(req.url()).pathname === '/api/billing/checkout');
+    await ultra.getByRole('button', { name: '立即开通' }).click();
+    const payload = (await request).postDataJSON();
+    assert.equal(payload.tierId, 'ultra_yearly');
+    assert.equal(payload.autoRenew, true);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

@@ -1,3 +1,4 @@
+import { superWagieCnCards } from './superwagie-cn-cards.js';
 import { deepSeekFlashRoute } from '../commerce/deepseek-pricing.js';
 import { applyDeclarativeSeed } from './apply-seed.js';
 
@@ -13,50 +14,50 @@ export async function seedSuperWagie(pool, { operatorUserId, region, currency })
     region,
     currency,
     creditsPerCurrency: cpc,
-    personalCards: [
+    personalCards: isUs ? [
       {
         tierId: 'pro_monthly', tierRank: 20, productType: 'membership',
-        rule: { billingCycle: 'monthly', priceMinor: isUs ? 1500 : 9900, baseCredits: 2000, bonusCredits: 500 },
+        rule: { billingCycle: 'monthly', priceMinor: 1500, baseCredits: 2000, bonusCredits: 500 },
         display: { name: 'Pro 月付', description: '高频个人工作流', benefits: ['每月 2,000 基础积分 + 500 赠送积分', '全五类云 API 模型目录接入'] },
       },
       {
         tierId: 'pro_yearly', tierRank: 30, productType: 'membership',
-        rule: { billingCycle: 'yearly', priceMinor: isUs ? 9900 : 67200, baseCredits: 2000, bonusCredits: 500 },
+        rule: { billingCycle: 'yearly', priceMinor: 9900, baseCredits: 2000, bonusCredits: 500 },
         display: { name: 'Pro 年付', description: '按月发放全年享优惠', benefits: ['连续 12 个月每月 2,000+500 积分', '等价月均大幅节省'] },
       },
       {
         tierId: 'max_monthly', tierRank: 40, productType: 'membership',
-        rule: { billingCycle: 'monthly', priceMinor: isUs ? 2900 : 19900, baseCredits: 5000, bonusCredits: 1000 },
+        rule: { billingCycle: 'monthly', priceMinor: 2900, baseCredits: 5000, bonusCredits: 1000 },
         display: { name: 'Max 月付', description: '重度多模态与批量分析', benefits: ['每月 5,000 基础积分 + 1,000 赠送积分', '高额度优先调度'] },
       },
       {
         tierId: 'ultra_monthly', tierRank: 60, productType: 'membership',
-        rule: { billingCycle: 'monthly', priceMinor: isUs ? 5900 : 39900, baseCredits: 12000, bonusCredits: 3000 },
+        rule: { billingCycle: 'monthly', priceMinor: 5900, baseCredits: 12000, bonusCredits: 3000 },
         display: { name: 'Ultra 月付', description: '旗舰高频工作站档位', benefits: ['每月 12,000 基础积分 + 3,000 赠送积分', '高并发配额支持'] },
       },
       {
         tierId: 'pack_1000', tierRank: 90, productType: 'credit_pack',
-        rule: { priceMinor: isUs ? 600 : 3900, packCredits: 1000, validDays: 90, packEligibility: 'active_member' },
+        rule: { priceMinor: 600, packCredits: 1000, validDays: 90, packEligibility: 'active_member' },
         display: { name: '加量积分包 1,000', description: '90 天有效期（限有效会员加购）', benefits: ['到账即用，1,000 独立积分', '先到期先扣'] },
       },
-    ],
-    enterpriseCards: [
+    ] : superWagieCnCards.personalCards,
+    enterpriseCards: isUs ? [
       {
         tierId: 'ent_monthly', tierRank: 100, productType: 'membership',
-        rule: { billingCycle: 'monthly', priceMinor: isUs ? 2200 : 14900, baseCredits: 3000, bonusCredits: 500 },
+        rule: { billingCycle: 'monthly', priceMinor: 2200, baseCredits: 3000, bonusCredits: 500 },
         display: { name: 'Enterprise 席位月付', description: '按席位订阅共享企业积分池', benefits: ['每席每月 3,000 基础 + 500 赠送积分', '支持管理员分席位与成员周期上限'] },
       },
       {
         tierId: 'ent_yearly', tierRank: 110, productType: 'membership',
-        rule: { billingCycle: 'yearly', priceMinor: isUs ? 22000 : 149000, baseCredits: 3000, bonusCredits: 500 },
+        rule: { billingCycle: 'yearly', priceMinor: 22000, baseCredits: 3000, bonusCredits: 500 },
         display: { name: 'Enterprise 席位年付', description: '年度企业席位合同价', benefits: ['12 期按月发放共享积分池', '随时增席按剩余周期自动折算'] },
       },
       {
         tierId: 'ent_pack_10000', tierRank: 190, productType: 'credit_pack',
-        rule: { priceMinor: isUs ? 5200 : 35000, packCredits: 10000, validDays: 180, packEligibility: 'active_member' },
+        rule: { priceMinor: 5200, packCredits: 10000, validDays: 180, packEligibility: 'active_member' },
         display: { name: '企业共享池积分包 10,000', description: '180 天企业共享加量包', benefits: ['10,000 积分注入企业共享池', '所有已分配应用席位成员共用'] },
       },
-    ],
+    ] : superWagieCnCards.enterpriseCards,
     routes: [
       ...(!isUs ? [deepSeekFlashRoute] : []),
       {

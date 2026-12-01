@@ -1,3 +1,4 @@
+import { subscriptionPriceMinor } from '../commerce/validation.js';
 import { randomUUID } from 'node:crypto';
 import { resolveCommerceVersion } from '../commerce/versions.js';
 import { isUuid, transaction } from '../database.js';
@@ -149,7 +150,7 @@ async function readUpgradeState(connection, { accountId, appId, targetTierId, ta
 }
 
 export async function quotePersonalUpgrade(pool, {
-  accountId, appId, targetTierId, targetVersionId = null, region, currency,
+  accountId, appId, targetTierId, targetVersionId = null, region, currency, autoRenew = false,
 }) {
   if (!isUuid(accountId) || !isUuid(appId) || typeof targetTierId !== 'string') {
     throw new BillingError('invalid_upgrade_request', 400);
@@ -163,7 +164,7 @@ export async function quotePersonalUpgrade(pool, {
     const state = await readUpgradeState(connection, {
       accountId, appId, targetTierId, targetVersionId, region, currency,
     });
-    const newPriceMinor = BigInt(state.targetCard.rule.priceMinor);
+    const newPriceMinor = BigInt(subscriptionPriceMinor(state.targetCard.rule, autoRenew));
     return {
       appId,
       oldSubscriptionId: state.activeSub.id,
@@ -305,7 +306,7 @@ export async function executePersonalUpgrade(pool, {
     const state = await readUpgradeState(connection, {
       accountId, appId, targetTierId, targetVersionId, region, currency,
     });
-    const newPriceMinor = BigInt(state.targetCard.rule.priceMinor);
+    const newPriceMinor = BigInt(subscriptionPriceMinor(state.targetCard.rule, autoRenew));
     const { rows: [wallet] } = await connection.query(
       'SELECT * FROM wallet_accounts WHERE account_id = $1 FOR UPDATE', [accountId],
     );

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { normalizePackEligibility } from '../commerce/validation.js';
+import { normalizePackEligibility, subscriptionPriceMinor } from '../commerce/validation.js';
 import { resolveCommerceVersion } from '../commerce/versions.js';
 import { transaction } from '../database.js';
 import { BillingError } from './errors.js';
@@ -105,8 +105,8 @@ function priceToStore(snapshot, order) {
   return (BigInt(order.paid_minor) / BigInt(order.quantity || 1)).toString();
 }
 
-function readPrice(card) {
-  const price = card?.rule?.priceMinor;
+function readPrice(card, autoRenew) {
+  const price = subscriptionPriceMinor(card.rule, autoRenew);
   return Number.isSafeInteger(price) && price >= 0 ? BigInt(price) : null;
 }
 
@@ -221,9 +221,10 @@ async function fulfillOrder(connection, orderId) {
       units: unitsForCredits(rule.bonusCredits, order.quantity), expiresAt, suffix: 'bonus:0',
     });
   } else {
-    const validDays = Number.isSafeInteger(rule.validDays) && rule.validDays > 0 ? rule.validDays : 1;
+    const months = rule.validMonths ?? 0;
+    const days = rule.validDays ?? 0;
     const { rows: [expiry] } = await connection.query(
-      `SELECT statement_timestamp() + ($1::integer * interval '1 day') AS expires_at`, [validDays],
+      `SELECT statement_timestamp() + make_interval(months => $1, days => $2) AS expires_at`, [months, days],
     );
     expiresAt = expiry.expires_at;
     await insertCreditBatch(connection, {
@@ -265,7 +266,7 @@ export async function createCheckout(pool, {
     }
     const card = cardFromVersion(version, normalized.tierId);
     if (!card) throw new BillingError('product_not_found', 404);
-    const price = readPrice(card);
+    const price = readPrice(card, normalized.autoRenew);
     if (price === null) throw new BillingError('invalid_product_price', 409);
     const productType = card.productType;
     const expectedOrderType = productType === 'credit_pack' ? 'credit_pack' : normalized.orderType;

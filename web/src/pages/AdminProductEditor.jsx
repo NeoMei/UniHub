@@ -1,5 +1,5 @@
 import React, { useId } from 'react';
-import { editionLabel, priceLabel, statusLabels, typeLabel } from './adminProductForm.js';
+import { editionLabel, packDuration, priceLabel, statusLabels, typeLabel } from './adminProductForm.js';
 
 export function ProductStatus({ status }) {
   return <span className="pc-badge" data-tone={status}>{statusLabels[status]}</span>;
@@ -19,7 +19,7 @@ export function ProductFace({ card, kind, currency, children }) {
   const { display, rule } = card;
   const pack = card.productType === 'credit_pack';
   const tags = pack
-    ? [rule.packCredits != null && rule.packCredits + ' 积分', rule.validDays != null && rule.validDays + ' 天有效',
+    ? [rule.packCredits != null && rule.packCredits + ' 积分', (rule.validDays != null || rule.validMonths != null) && packDuration(rule) + '有效',
       packEligibilityLabel(rule)]
     : [typeLabel(card), rule.carryoverPolicy === 'carryover_next' ? '可结转' : '不结转', kind === 'enterprise' ? '增席对齐到期日' : '升档立即生效'];
   return <>
@@ -72,7 +72,7 @@ export function ProductEditor({ card, form, errors, showErrors, fieldErrors, dir
     const pool = enterprise ? '企业共享积分池' : '个人应用积分池';
     const description = pack ? '一次性加购积分，支付后发放至' + pool + '。'
       : editionLabel(kind) + period + (enterprise ? '席位订阅。' : '会员订阅。');
-    const benefits = pack ? '到账 ' + form.packCredits + ' 积分，' + form.validDays + ' 天有效\n' + packEligibilityLabel(card.rule)
+    const benefits = pack ? '到账 ' + form.packCredits + ' 积分，' + packDuration(card.rule) + '有效\n' + packEligibilityLabel(card.rule)
       : (enterprise ? '每席' : '') + '每月发放 ' + form.baseCredits + ' 基础积分及 ' + form.bonusCredits + ' 赠送积分\n' + carryoverPolicies[form.carryoverPolicy];
     onEdit({ description, benefits });
   }
@@ -89,8 +89,10 @@ export function ProductEditor({ card, form, errors, showErrors, fieldErrors, dir
           {field('price', '售价（' + currency + (enterprise && !pack ? ' / 席' : '') + '）', { decimal: true })}
           {pack ? <>
             {field('packCredits', '到账积分', { numeric: true })}
-            {field('validDays', '有效期（天）', { numeric: true })}
+            {field('validityUnit', '有效期单位', { options: { days: '天', months: '月' } })}
+            {field('validDays', '有效期（' + (form.validityUnit === 'months' ? '月' : '天') + '）', { numeric: true })}
           </> : <>
+            {field('recurringPrice', '连续订阅价（可选，' + currency + '）', { decimal: true })}
             {field('baseCredits', '月均基础积分', { numeric: true })}
             {field('bonusCredits', '月均赠送积分', { numeric: true })}
             {field('carryoverPolicy', '积分结转策略', { options: carryoverPolicies })}

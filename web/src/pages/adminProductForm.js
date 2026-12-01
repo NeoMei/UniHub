@@ -12,18 +12,35 @@ export function priceLabel(card, kind, currency) {
   return price + (kind === 'enterprise' ? ' / 席 / ' : ' / ') + (card.rule.billingCycle === 'yearly' ? '年' : '月');
 }
 
+function moneyText(minor) {
+  if (minor == null) return '';
+  const value = BigInt(minor);
+  return String(value / 100n) + '.' + String(value % 100n).padStart(2, '0');
+}
+
+function parseMoney(text) {
+  if (!/^\d{1,14}(\.\d{1,2})?$/.test(text)) return null;
+  const [whole, fraction = ''] = text.split('.');
+  const minor = Number(BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0')));
+  return Number.isSafeInteger(minor) ? minor : null;
+}
+
+export function packDuration(rule) {
+  return rule.validMonths != null ? rule.validMonths + ' 个月' : rule.validDays + ' 天';
+}
+
 export function toProductForm(card) {
   const { rule = {}, display = {} } = card;
-  const minor = rule.priceMinor == null ? null : BigInt(rule.priceMinor);
   return {
     productType: card.productType, tierId: card.tierId ?? '', tierRank: String(card.tierRank ?? 0),
-    price: minor === null ? '' : String(minor / 100n) + '.' + String(minor % 100n).padStart(2, '0'),
+    price: moneyText(rule.priceMinor), recurringPrice: moneyText(rule.recurringPriceMinor),
     billingCycle: rule.billingCycle ?? 'monthly', baseCredits: String(rule.baseCredits ?? ''),
     bonusCredits: String(rule.bonusCredits ?? 0), carryoverPolicy: rule.carryoverPolicy ?? 'expire_each_cycle',
     downgradePolicy: rule.downgradePolicy ?? 'period_end', packEligibility: rule.packEligibility ?? 'active_member',
     minTierRank: String(rule.minTierRank ?? ''),
     entitlementKeys: (rule.entitlementKeys ?? []).join('\n'),
-    packCredits: String(rule.packCredits ?? ''), validDays: String(rule.validDays ?? ''),
+    packCredits: String(rule.packCredits ?? ''), validDays: String(rule.validMonths ?? rule.validDays ?? ''),
+    validityUnit: rule.validMonths != null ? 'months' : 'days',
     name: display.name ?? '', description: display.description ?? '', benefits: (display.benefits ?? []).join('\n'),
   };
 }
@@ -52,13 +69,7 @@ export function readProductForm(form, accountKind) {
   const tierId = form.tierId.trim();
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(tierId)) errors.tierId = '编码须为 1 至 64 个字符，以字母或数字开头，可含点、下划线和短横线';
   const tierRank = integer('tierRank', '排序', 0, 100000);
-  const price = form.price.trim();
-  let priceMinor = null;
-  if (/^\d{1,14}(\.\d{1,2})?$/.test(price)) {
-    const [whole, fraction = ''] = price.split('.');
-    const minor = Number(BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0')));
-    if (Number.isSafeInteger(minor)) priceMinor = minor;
-  }
+  const priceMinor = parseMoney(form.price.trim());
   if (priceMinor === null) errors.price = '请输入非负售价，最多两位小数，金额须在可结算范围内';
   const rule = { priceMinor, packEligibility: form.packEligibility };
   if (form.packEligibility === 'min_tier_pro') {
@@ -67,8 +78,14 @@ export function readProductForm(form, accountKind) {
   }
   if (form.productType === 'credit_pack') {
     rule.packCredits = integer('packCredits', '到账积分', 1);
-    rule.validDays = integer('validDays', '有效期', 1, 3650);
+    if (form.validityUnit === 'months') rule.validMonths = integer('validDays', '有效期（月）', 1, 120);
+    else rule.validDays = integer('validDays', '有效期（天）', 1, 3650);
   } else {
+    if (form.recurringPrice?.trim()) {
+      const recurring = parseMoney(form.recurringPrice.trim());
+      if (recurring == null || recurring > priceMinor) errors.recurringPrice = '连续订阅价须为有效金额，且不超过单次售价';
+      else rule.recurringPriceMinor = recurring;
+    }
     const keys = form.entitlementKeys.trim().split(/[\s,，]+/).filter(Boolean);
     if (keys.length > 32 || keys.some(key => !/^[a-zA-Z0-9_.:-]+=[a-zA-Z0-9_.:-]+$/.test(key))) {
       errors.entitlementKeys = '最多 32 个权益键，每项使用 Key=Value，以空格、逗号或换行分隔';

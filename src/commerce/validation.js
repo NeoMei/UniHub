@@ -81,6 +81,10 @@ export function normalizePackEligibility(productType, rule) {
   return { packEligibility };
 }
 
+export function subscriptionPriceMinor(rule, autoRenew) {
+  return autoRenew && rule.recurringPriceMinor != null ? rule.recurringPriceMinor : rule.priceMinor;
+}
+
 export function validateProductRule(productType, rule) {
   if (!PRODUCT_TYPES.has(productType) || !rule || typeof rule !== 'object' || Array.isArray(rule)) return null;
   const priceMinor = rule.priceMinor;
@@ -90,12 +94,18 @@ export function validateProductRule(productType, rule) {
   if (!eligibility) return null;
 
   if (productType === 'credit_pack') {
-    const { packCredits, validDays } = rule;
+    const { packCredits, validDays, validMonths } = rule;
     if (!Number.isSafeInteger(packCredits) || packCredits <= 0) return null;
+    if (validMonths != null) {
+      if (validDays != null || !Number.isSafeInteger(validMonths) || validMonths < 1 || validMonths > 120) return null;
+      return { priceMinor, packCredits, validMonths, ...eligibility };
+    }
     if (!Number.isSafeInteger(validDays) || validDays < 1 || validDays > 3650) return null;
     return { priceMinor, packCredits, validDays, ...eligibility };
   }
 
+  const { recurringPriceMinor } = rule;
+  if (recurringPriceMinor != null && (!Number.isSafeInteger(recurringPriceMinor) || recurringPriceMinor < 0 || recurringPriceMinor > priceMinor)) return null;
   const { billingCycle, baseCredits, bonusCredits = 0, carryoverPolicy = 'expire_each_cycle', downgradePolicy = 'period_end', entitlementKeys = [] } = rule;
   if (!BILLING_CYCLES.has(billingCycle)) return null;
   if (!Number.isSafeInteger(baseCredits) || baseCredits < 0) return null;
@@ -111,6 +121,7 @@ export function validateProductRule(productType, rule) {
   return {
     billingCycle,
     priceMinor,
+    ...(recurringPriceMinor == null ? {} : { recurringPriceMinor }),
     baseCredits,
     bonusCredits,
     carryoverPolicy,
