@@ -46,20 +46,31 @@ var pathMappings = map[string]routeMapping{
 // StartGateway owns the production workers in both embedded and standalone hosts.
 func StartGateway(ctx context.Context, engine *gin.Engine, cfg Config) (func(), error) {
 	client := NewClient(cfg)
-	closeWorkers := func() {}
+	var workers []io.Closer
 	if dir := os.Getenv("UNIHUB_RECEIPT_STATE_DIR"); dir != "" && cfg.Enabled && !cfg.UpstreamSimulator && cfg.UpstreamBaseURL != "" {
 		receipts, err := StartNativeReconciler(ctx, client, dir)
 		if err != nil {
 			return nil, err
 		}
-		closeWorkers = func() {
-			if err := receipts.Close(); err != nil {
-				log.Printf("UniHub receipt journal close: %v", err)
-			}
+		workers = append(workers, receipts)
+	}
+	if dir := os.Getenv("UNIHUB_VIDEO_SPOOL_DIR"); dir != "" && cfg.Enabled && !cfg.UpstreamSimulator && cfg.UpstreamBaseURL != "" {
+		video, err := StartNativeVideo(ctx, client, dir)
+		if err != nil {
+			log.Printf("UniHub video spool unavailable: %v", err)
+		} else {
+			engine.Use(video.Middleware())
+			workers = append(workers, video)
 		}
 	}
 	Register(engine, client)
-	return closeWorkers, nil
+	return func() {
+		for _, worker := range slices.Backward(workers) {
+			if err := worker.Close(); err != nil {
+				log.Printf("UniHub worker close: %v", err)
+			}
+		}
+	}, nil
 }
 
 func Register(engine *gin.Engine, client *Client) {

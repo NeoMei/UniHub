@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -243,6 +244,7 @@ type catalogCacheEntry struct {
 }
 
 type Client struct {
+	videoReady        atomic.Bool
 	tokenLog          tokenLogCache
 	reconciler        *NativeReconciler
 	lastNativeRates   map[string]nativeTariff
@@ -443,6 +445,9 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 func (c *Client) supportedProductionRoutes(model CatalogModel, catalog CatalogResponse) []CatalogRoute {
 	supported := make([]CatalogRoute, 0, len(model.Routes))
 	for _, route := range model.Routes {
+		if route.Operation == "video_generation" && !c.videoAvailable() {
+			continue
+		}
 		meter, ok := c.productionMeter(route.RouteID, catalog.Region, catalog.Currency)
 		if !ok && route.MeterVersion == nativeQuotaMeter {
 			rate, found := catalog.nativeRates[model.ModelID]

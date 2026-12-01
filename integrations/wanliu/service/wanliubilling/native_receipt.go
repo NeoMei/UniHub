@@ -76,7 +76,8 @@ func (c *Client) availableNativeRates(ctx context.Context) (map[string]nativeTar
 	} else if _, err := c.usageRecords(ctx, "unihub-receipt-readiness"); err != nil {
 		status = "receipt_unavailable"
 	}
-	if status != "ready" {
+	videoAvailable := c.videoAvailable()
+	if status != "ready" && !videoAvailable {
 		return nil, status
 	}
 	rates, err := c.nativeTariffs(ctx)
@@ -84,7 +85,8 @@ func (c *Client) availableNativeRates(ctx context.Context) (map[string]nativeTar
 		return nil, "pricing_unavailable"
 	}
 	for model, rate := range rates {
-		if rate.Meter.Operation == "video_generation" {
+		isVideo := rate.Meter.Operation == "video_generation"
+		if (isVideo && !videoAvailable) || (!isVideo && status != "ready") {
 			delete(rates, model)
 		}
 	}
