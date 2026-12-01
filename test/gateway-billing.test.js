@@ -456,3 +456,88 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
   // Final reconciliation conservation passes
   assert.equal((await ctx.req(operator, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
 });
+
+test('journaled native debits survive the production sweep and unknown dispatches time out with evidence', async (t) => {
+  const ctx = await fixture(t);
+  const operator = await ctx.signIn('operator');
+  const user = await ctx.signIn('native-receipts');
+  const { app } = await seedSuperWagie(ctx.pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
+  const route = { modelId: 'qa-native', routeId: 'native:qa', operation: 'chat', unit: 'quota',
+    meterVersion: 'm_native_quota_v1', routerRateVersion: 'qa-native-v1', minBillableQty: '1',
+    baseAmountDecimal: '0.00001', unihubMultiplier: '1.25' };
+  ctx.gatewayRoutes.push(route);
+  const published = await ctx.req(operator, 'POST', `/api/admin/apps/${app.id}/route-pricing/publish`,
+    { accountKind: 'personal', creditsPerCurrency: 200, routes: [route] });
+  assert.equal(published.statusCode, 201, published.body);
+  await ctx.topUp(user, 9900, 'topup-native');
+  await ctx.req(user, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'pro_monthly', quantity: 1 });
+  await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  const apiKey = (await ctx.req(user, 'POST', '/api/keys', { appId: app.id, name: 'Native' })).json().plaintextKey;
+  const post = (id, action, body) => ctx.gw('POST', `/internal/billing/v1/holds/${id}/${action}`, body);
+  async function reserve(label, { commit = true, managed = true } = {}) {
+    const res = await ctx.gw('POST', '/internal/billing/v1/holds', {
+      apiKey, requestId: label, routeId: route.routeId, meterVersion: route.meterVersion, routerRateVersion: route.routerRateVersion,
+      providerCurrency: 'CNY', baseAmount: '0.001', nativeReceiptRecovery: managed,
+    });
+    assert.equal(res.statusCode, 201, res.body);
+    const { id, pricingSnapshot } = res.json().hold;
+    assert.equal(pricingSnapshot.nativeReceiptRecovery === true, managed);
+    if (commit) assert.equal((await post(id, 'commit', { executorId: 'bridge', upstreamRef: 'up-' + label })).statusCode, 200);
+    return id;
+  }
+
+  const paid = await reserve('paid');
+  const zero = await reserve('zero');
+  const missing = await reserve('missing-id');
+  const rejected = await reserve('rejected');
+  const unknown = await reserve('unknown');
+  const reserved = await reserve('uncommitted', { commit: false });
+  const ordinary = await reserve('ordinary', { managed: false });
+  const timeout = (id, label, nativeRequestId, reason) => post(id, 'native-receipt-timeout', {
+    dispatchRef: 'up-' + label, nativeRequestId, reason,
+  });
+  assert.equal((await timeout(missing, 'missing-id', '', 'missing_native_id')).statusCode, 409);
+  await ctx.pool.query(`UPDATE credit_holds SET expires_at = now() - interval '2 hours', reconcile_deadline = now() - interval '1 hour'`);
+  const sweep = await reconcileExpiredHolds(ctx.pool);
+  assert.deepEqual(new Set(sweep.extendedToReconciling), new Set([paid, zero, missing, rejected, unknown]));
+  assert.deepEqual(sweep.autoReleased, [reserved]);
+  assert.deepEqual(sweep.timedOutDifferences, [ordinary]);
+  assert.equal((await timeout(missing, 'different-dispatch', '', 'missing_native_id')).statusCode, 409);
+  assert.equal((await timeout(rejected, 'rejected', '', 'rejected_without_receipt')).statusCode, 400);
+  assert.equal((await timeout(unknown, 'unknown', 'native-unknown', 'receipt_not_found')).statusCode, 409);
+  for (const [id, label, nativeId, reason] of [
+    [missing, 'missing-id', '', 'missing_native_id'], [rejected, 'rejected', 'native-reject', 'rejected_without_receipt'],
+  ]) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await timeout(id, label, nativeId, reason);
+      assert.equal(result.statusCode, 200, result.body);
+      assert.deepEqual(result.json(), { holdId: id, status: 'released' });
+    }
+  }
+  assert.equal((await timeout(rejected, 'rejected', 'wrong-native-id', 'rejected_without_receipt')).statusCode, 409);
+  // Two days of bridge downtime. A verified charge can still settle against the original reservation.
+  await ctx.pool.query(`UPDATE credit_holds SET expires_at = now() - interval '1 day', reconcile_deadline = now() - interval '2 days'`);
+  const secondSweep = await reconcileExpiredHolds(ctx.pool);
+  assert.deepEqual(new Set(secondSweep.extendedToReconciling), new Set([paid, zero, unknown]));
+  assert.equal((await timeout(unknown, 'unknown', 'native-unknown', 'receipt_not_found')).statusCode, 200);
+  for (const [id, label, qty, expectedUnits] of [[paid, 'paid', 7, '17500'], [zero, 'zero', 0, '0']]) {
+    const actualUsage = { qty, modelId: route.modelId, nativeRequestId: 'native-' + label, dispatchRef: 'up-' + label };
+    for (const duplicate of [false, true]) {
+      const result = await post(id, 'settle', { baseAmount: qty ? '0.00007' : '0', providerCurrency: 'CNY',
+        actualUsage, upstreamRef: actualUsage.nativeRequestId });
+      assert.equal(result.statusCode, 200, result.body);
+      const settled = result.json();
+      assert.equal(settled.duplicate, duplicate);
+      assert.equal(settled.hold.status, qty ? 'settled' : 'released');
+      assert.equal(settled.hold.settledUnits, expectedUnits);
+      assert.deepEqual(settled.hold.actualUsage, actualUsage);
+    }
+  }
+  const { rows } = await ctx.pool.query(`SELECT hold_id, details_json->>'reason' AS reason FROM platform_cost_differences`);
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.hold_id, row.reason])), {
+    [ordinary]: null, [missing]: 'missing_native_id', [rejected]: 'rejected_without_receipt', [unknown]: 'receipt_not_found',
+  });
+  const ledger = await ctx.pool.query("SELECT count(*)::int AS n, sum(delta_settled_units)::text AS units FROM credit_ledger_entries WHERE ref_id = $1 AND entry_type = 'settle'", [paid]);
+  assert.deepEqual(ledger.rows[0], { n: 1, units: '17500' });
+  assert.equal((await ctx.req(operator, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
+});

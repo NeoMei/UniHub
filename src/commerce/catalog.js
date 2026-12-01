@@ -114,6 +114,13 @@ export async function resolveCatalogModels(pool, {
     const pricing = [];
     const unitsByUnit = new Map();
     for (const r of routes) {
+      if (r.meterVersion === 'm_native_quota_v1') {
+        pricing.push({
+          unit: r.unit, minLedgerUnits: r.unitLedgerUnits, maxLedgerUnits: r.unitLedgerUnits,
+          display: `按 LLMRouter 实扣金额 × ${r.unihubMultiplier} 计价，每 1 ${pricingVersion.currency} 折算 ${pricingVersion.creditsPerCurrency} 积分`,
+        });
+        continue;
+      }
       const componentPrices = deepSeekPrices(r, pricingVersion);
       if (componentPrices) {
         pricing.push(...componentPrices);

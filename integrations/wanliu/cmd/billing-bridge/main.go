@@ -2,11 +2,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 
 	unihub "github.com/QuantumNous/new-api/service/wanliubilling"
@@ -23,7 +27,13 @@ func main() {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(gin.Recovery())
-	unihub.Register(router, unihub.NewClient(cfg))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	closeGateway, err := unihub.StartGateway(context.Background(), router, cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer closeGateway()
 	port := os.Getenv("UNIHUB_BRIDGE_PORT")
 	if port == "" {
 		port = "14151"
@@ -33,5 +43,18 @@ func main() {
 		log.Fatal("invalid bridge port")
 	}
 	server := &http.Server{Addr: net.JoinHostPort("127.0.0.1", port), Handler: router, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}
-	log.Fatal(server.ListenAndServe())
+	done := make(chan error, 1)
+	go func() { done <- server.ListenAndServe() }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	case <-ctx.Done():
+		drain, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		if err := server.Shutdown(drain); err != nil {
+			log.Print(err)
+		}
+	}
 }

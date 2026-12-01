@@ -85,6 +85,27 @@ function mapHoldRow(row) {
   };
 }
 
+// A timeout is an audited platform difference, including when no charge could be established.
+async function closeReconcileTimeout(connection, hold, verifiedUnits, details = {}) {
+  const authorizedUnits = BigInt(hold.authorized_units);
+  const mode = verifiedUnits > 0n ? 'settle' : 'release';
+  await closeHold(connection, hold.id, verifiedUnits, mode);
+
+  const settled = verifiedUnits > authorizedUnits ? authorizedUnits : verifiedUnits;
+  const diffUnits = authorizedUnits - settled;
+  await connection.query(`
+    INSERT INTO platform_cost_differences (
+      id, hold_id, account_id, app_id, user_id, region, currency, reason,
+      expected_units, settled_units, diff_units, details_json
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'reconcile_timeout', $8, $9, $10, $11::jsonb)
+    ON CONFLICT (hold_id, reason) DO NOTHING`, [
+    randomUUID(), hold.id, hold.account_id, hold.app_id, hold.user_id,
+    hold.region ?? 'cn', hold.currency ?? 'CNY',
+    authorizedUnits.toString(), settled.toString(), diffUnits.toString(),
+    JSON.stringify({ reconcileDeadline: hold.reconcile_deadline, statusBefore: hold.status, ...details }),
+  ]);
+}
+
 export async function reconcileExpiredHolds(pool, { now = new Date(), evidenceLookup = null } = {}) {
   const autoReleased = [];
   const extendedToReconciling = [];
@@ -126,10 +147,13 @@ export async function reconcileExpiredHolds(pool, { now = new Date(), evidenceLo
       }
 
       const deadline = hold.reconcile_deadline ? new Date(hold.reconcile_deadline) : now;
-      if (now < deadline) {
+      const journaled = hold.pricing_snapshot.nativeReceiptRecovery === true;
+      if (journaled || now < deadline) {
+        // The bridge owns the journal and can distinguish a missing receipt
+        // from an outage. Elapsed time alone is insufficient to close its hold.
+        const pollAt = now.getTime() + 5 * 60_000;
         const nextCheck = evidence?.nextCheckAt
-          ? new Date(evidence.nextCheckAt)
-          : new Date(Math.min(deadline.getTime(), now.getTime() + 5 * 60_000));
+          ? new Date(evidence.nextCheckAt) : new Date(journaled ? pollAt : Math.min(deadline.getTime(), pollAt));
         await connection.query(`
           UPDATE credit_holds SET status = 'reconciling', expires_at = $1
           WHERE id = $2`, [nextCheck, hold.id]);
@@ -139,23 +163,7 @@ export async function reconcileExpiredHolds(pool, { now = new Date(), evidenceLo
 
       // Past reconcile_deadline: settle verified units (or 0n -> release) and log platform_cost_differences
       const verifiedUnits = evidence?.verifiedUnits !== undefined ? BigInt(evidence.verifiedUnits) : 0n;
-      const authorizedUnits = BigInt(hold.authorized_units);
-      const mode = verifiedUnits > 0n ? 'settle' : 'release';
-      await closeHold(connection, hold.id, verifiedUnits, mode);
-
-      const settled = verifiedUnits > authorizedUnits ? authorizedUnits : verifiedUnits;
-      const diffUnits = authorizedUnits - settled;
-      await connection.query(`
-        INSERT INTO platform_cost_differences (
-          id, hold_id, account_id, app_id, user_id, region, currency, reason,
-          expected_units, settled_units, diff_units, details_json
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'reconcile_timeout', $8, $9, $10, $11::jsonb)
-        ON CONFLICT (hold_id, reason) DO NOTHING`, [
-        randomUUID(), hold.id, hold.account_id, hold.app_id, hold.user_id,
-        hold.region ?? 'cn', hold.currency ?? 'CNY',
-        authorizedUnits.toString(), settled.toString(), diffUnits.toString(),
-        JSON.stringify({ reconcileDeadline: deadline.toISOString(), statusBefore: hold.status }),
-      ]);
+      await closeReconcileTimeout(connection, hold, verifiedUnits, { reconcileDeadline: deadline.toISOString() });
       timedOutDifferences.push(hold.id);
     });
   }
@@ -275,6 +283,8 @@ export function registerGatewayBillingRoutes(app, pool, {
         fxVersion,
         unihubMultiplier: route.unihubMultiplier,
         creditsPerCurrency: pricingVersion.creditsPerCurrency,
+        ...(body.nativeReceiptRecovery === true && route.meterVersion === 'm_native_quota_v1'
+          && ['chat', 'image_generation'].includes(route.operation) ? { nativeReceiptRecovery: true } : {}),
         officialAmount: body.officialAmount ?? null,
         baseAmount: String(body.baseAmount),
         items: Array.isArray(body.items) ? body.items : [],
@@ -639,6 +649,55 @@ export function registerGatewayBillingRoutes(app, pool, {
         };
       });
       return settled;
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  // A journal owner can surrender an unknown dispatch only after the ledger
+  // deadline. Healthy empty reads on a successful response get a full extra
+  // day for delayed receipts. Transport/lookup failures do not qualify.
+  app.post('/internal/billing/v1/holds/:holdId/native-receipt-timeout', gwOpts, async (request, reply) => {
+    try {
+      const { holdId } = request.params;
+      const { dispatchRef, nativeRequestId, reason } = request.body ?? {};
+      const noId = reason === 'missing_native_id';
+      const needsReview = reason === 'receipt_not_found' || reason === 'receipt_unverifiable';
+      const hasNativeId = typeof nativeRequestId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(nativeRequestId);
+      if (!isUuid(holdId) || !cleanId(dispatchRef)
+        || !(noId || needsReview || reason === 'rejected_without_receipt')
+        || (noId ? nativeRequestId !== '' : !hasNativeId)) {
+        throw new BillingError('invalid_receipt_resolution', 400);
+      }
+      return await transaction(pool, async (connection) => {
+        const { rows: [hold] } = await connection.query(`
+          SELECT *, reconcile_deadline + ($2::integer * interval '1 hour') <= statement_timestamp() AS timeout_due
+          FROM credit_holds WHERE id = $1 FOR UPDATE`, [holdId, needsReview ? 24 : 0]);
+        if (!hold) throw new BillingError('credit_hold_not_found', 404);
+        const neverDispatched = noId && hold.commit_attempt === 0 && hold.upstream_ref === null;
+        if (hold.pricing_snapshot.nativeReceiptRecovery !== true || (!neverDispatched && hold.upstream_ref !== dispatchRef)) {
+          throw new BillingError('receipt_dispatch_conflict', 409);
+        }
+        if (hold.status === 'released' && hold.actual_usage_json == null) {
+          if (!neverDispatched) {
+            const recorded = await connection.query(`
+              SELECT 1 FROM platform_cost_differences WHERE hold_id = $1 AND reason = 'reconcile_timeout'
+                AND details_json->>'dispatchRef' = $2 AND details_json->>'nativeRequestId' = $3`,
+            [holdId, dispatchRef, nativeRequestId]);
+            if (!recorded.rowCount) throw new BillingError('receipt_dispatch_conflict', 409);
+          }
+          return { holdId, status: 'released' };
+        }
+        if (hold.status === 'settled' || hold.status === 'released' || !hold.timeout_due) {
+          throw new BillingError('receipt_timeout_unavailable', 409);
+        }
+        if (neverDispatched) {
+          await closeHold(connection, holdId, 0n, 'release');
+        } else {
+          await closeReconcileTimeout(connection, hold, 0n, { reason, dispatchRef, nativeRequestId });
+        }
+        return { holdId, status: 'released' };
+      });
     } catch (error) {
       return sendBillingError(reply, error);
     }

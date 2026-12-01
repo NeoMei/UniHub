@@ -98,7 +98,8 @@ export async function startUniHub(resources, pool, gatewayServiceToken, options 
     }));
   });
   const operator = 'qa-fixture-operator';
-  const app = await buildApp({ origin: new URL(origin), issuer: new URL(origin), routeCatalogUrl: origin + '/route-catalog',
+  const app = await buildApp({ origin: new URL(origin), issuer: new URL(origin),
+    routeCatalogUrl: options.routeCatalogUrl ?? origin + '/route-catalog', routeCatalogToken: gatewayServiceToken,
     clientId: 'wanliu-smoke', clientSecret: secret(), sessionKey: randomBytes(32), pool,
     region: 'cn', currency: 'CNY', operatorSubjects: new Set([operator]), gatewayServiceToken,
     paymentConfig: { allowSandboxSettle: true },
@@ -118,7 +119,7 @@ export async function startUniHub(resources, pool, gatewayServiceToken, options 
       assert.equal(res.statusCode, status, `QA fixture ${url} returned HTTP ${res.statusCode}`);
       return res.json();
     }
-    return { ...session, post };
+    return { ...session, post, headers: { cookie: `unihub_session=${encodeURIComponent(cookie)}`, 'x-csrf-token': csrf } };
   }
   const admin = await qaSession(operator);
   const payer = await qaSession(`qa-${randomUUID()}`);
@@ -128,7 +129,7 @@ export async function startUniHub(resources, pool, gatewayServiceToken, options 
     personalCards: [{ tierId: 'qa_monthly', tierRank: 1, productType: 'membership',
       rule: { billingCycle: 'monthly', priceMinor: 100, baseCredits: creditGrant },
       display: { name: 'QA membership', description: 'Local QA points', benefits: [] } }],
-    routes: seedRoutes,
+    enterpriseCards: options.enterpriseCards, routes: seedRoutes,
   });
   const { paymentOrder } = await payer.post('/api/wallet/recharges', { amountMinor: 100 }, 201);
   await payer.post(`/api/wallet/payment-orders/${paymentOrder.id}/sandbox-settle`, { providerTradeNo: randomUUID() });
@@ -137,17 +138,22 @@ export async function startUniHub(resources, pool, gatewayServiceToken, options 
   assert.equal(outbox.failed.length, 0, 'QA entitlement outbox failed');
   const key = await payer.post('/api/keys', { appId: product.id, name: 'Disposable QA key' }, 201);
   assert.ok(key.plaintextKey?.startsWith('uh_live_'), 'QA key issuance failed');
-  return { internalURL, apiKey: key.plaintextKey, accountId: payer.activeAccountId, userId: payer.userId, appId: product.id };
+  return { internalURL, apiKey: key.plaintextKey, accountId: payer.activeAccountId, userId: payer.userId,
+    appId: product.id, operatorHeaders: admin.headers };
 }
 
-export async function startBridge(resources, { dir, internalURL, gatewayServiceToken, upstream, calendar, signal, environment = {} }) {
-  // The Go executable accepts a port number, not a pre-bound socket.
-  let url;
-  { await using reservation = new AsyncDisposableStack(); url = await serve(reservation, () => {}); }
-  const executable = process.env.WANLIU_GATEWAY_BIN ? resolve(process.env.WANLIU_GATEWAY_BIN) : 'new-api';
+// The Go executables accept a port number, not a pre-bound socket.
+export async function unusedLoopbackURL() {
+  await using reservation = new AsyncDisposableStack();
+  return await serve(reservation, () => {});
+}
+
+export async function startBridge(resources, { dir, internalURL, gatewayServiceToken, upstream, calendar, signal, environment = {},
+  bridgeURL, executable = process.env.WANLIU_GATEWAY_BIN ? resolve(process.env.WANLIU_GATEWAY_BIN) : 'new-api' }) {
+  const url = bridgeURL ?? await unusedLoopbackURL();
   const done = childProcess(resources, executable, ['--log-dir='], dir, {
     HOST: host, SERVER_BIND_ADDRESS: host, PORT: new URL(url).port, GIN_MODE: 'release', SQLITE_PATH: 'file:qa?mode=memory&cache=shared',
-    SESSION_SECRET: secret(), UNIHUB_V2_BILLING_ENABLED: 'true', UNIHUB_INTERNAL_URL: internalURL,
+    UNIHUB_BRIDGE_PORT: new URL(url).port, SESSION_SECRET: secret(), UNIHUB_V2_BILLING_ENABLED: 'true', UNIHUB_INTERNAL_URL: internalURL,
     UNIHUB_GATEWAY_SERVICE_TOKEN: gatewayServiceToken, UNIHUB_EXECUTOR_ID: 'wanliu-smoke',
     UNIHUB_REGION: 'cn', UNIHUB_CURRENCY: 'CNY', UNIHUB_UPSTREAM_SIMULATOR: 'false',
     UNIHUB_DEEPSEEK_CN_CALENDAR_JSON: calendar,

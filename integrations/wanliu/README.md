@@ -27,9 +27,11 @@ rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启�
 | `UNIHUB_REGION`、`UNIHUB_CURRENCY` | `cn`、`CNY` |
 | `UNIHUB_INTERNAL_URL` | UniHub 私有入口，根地址 |
 | `UNIHUB_GATEWAY_SERVICE_TOKEN` | 与 UniHub 配对的计费服务凭据 |
+| `UNIHUB_NATIVE_USAGE_TOKEN` | 可选。同一原生账户的 `usage:read` 令牌，用于按请求 ID 定向查询回执。默认使用中继 Key 自身的消费记录 |
+| `UNIHUB_RECEIPT_STATE_DIR` | 计费桥专用的持久回执目录，随附 systemd 单元自动创建。已提交的请求在重启后继续核对 |
 | `UNIHUB_EXECUTOR_ID` | 当前实例标识 |
 | `UNIHUB_UPSTREAM_BASE_URL` | 万流原生根地址，可使用本进程回环地址 |
-| `UNIHUB_UPSTREAM_API_KEY` | 专用原生中继 Key，授权 已启用的 DeepSeek 模型、限制来源与额度 |
+| `UNIHUB_UPSTREAM_API_KEY` | 专用原生中继 Key，其可调用的模型构成网关目录 |
 | `UNIHUB_OCR_UPSTREAM_BASE_URL`、`UNIHUB_OCR_UPSTREAM_API_KEY` | OCR 独立 provider 根地址与凭据，不复用同进程原生中继 Key |
 | `UNIHUB_OCR_UPSTREAM_PATH` | OCR provider 协议路径，默认 `/v1/ocr/parse` |
 | `UNIHUB_OCR_MAX_PAGES` | 单次 OCR 页数上界，默认 100；请求必须显式提供不超过此值的 `pages` |
@@ -58,3 +60,13 @@ rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启�
 已部署的实例可在 UniHub 工作目录运行 `node --env-file=.env src/seed/upgrade-model-routes.js` 发布新的个人和企业定价快照。该命令针对 SuperWagie 和 DocFlow AI 的当前版本，保留历史快照及独立应用的设置。网关按实际中继渠道和 OCR 服务配置提供模型。
 
 分机部署参考 `billing-bridge.service` 和 `bridge-location.conf`。在万流 HTTPS 入口，只将上述路径中使用 `Bearer uh_live_` 的请求通过受验证的 TLS 转给 UniHub 的该 location。万流原生 Key 继续使用原生入口。UniHub 的 `LLMROUTER_ADMIN_URL` 可设置为 `http://127.0.0.1:14151`。用 `--dry-run` 可预览目录升级影响的账户类型和模型。
+
+### 从网关目录发布模型
+
+在 UniHub 的「模型路由与售价」中选择应用及个人版或企业版。在「待加入对外服务的路由」中将目标路由加入草稿，填写售价系数并发布。生效后，该范围的客户门户和 API Key 的 `GET /v1/models` 使用同一版本。
+
+按网关实扣计价的路由先按请求上限预扣。计费桥用网关返回的请求 ID 查询该次消费，按 `实扣额度 × 每额度本位币金额 × 应用售价系数 × 积分换算比例` 结算。CNY 账区每额度的金额来自网关的 `usd_exchange_rate / quota_per_unit`。网关延迟提供回执时保留预扣，计费桥后台继续查询。网关限制回执查询频率时，新调用返回 HTTP 429 和重试时间。运营员可以在目录中查看计费连接状态。
+
+启用回执目录后，计费桥先记下预扣和派发编号，再提交派发。UniHub 在预扣快照保存 `nativeReceiptRecovery`。桥或回执接口中断期间，后台清理任务保留已提交的预扣。桥核实实扣后将最终额度写入本地日志，直到 UniHub 确认结算。核实为零的回执按零结算并释放预扣。
+
+缺少原生请求 ID，或上游拒绝请求且回执查询成功、多次未查到扣费时，桥可在原对账截止时间（默认一小时）后申请释放。对成功请求缺失的回执、冲突的消费记录和缺乏最终计费凭证的失败任务，UniHub 在截止后再留 24 小时用于恢复。释放时记录 `reconcile_timeout` 平台差异、派发编号和原因，供运营复核。查询限流、网络故障和仍在运行的任务继续重试。桥恢复时需挂载原持久目录。若目录永久丢失，运营须按待对账预扣逐笔核查上游记录。

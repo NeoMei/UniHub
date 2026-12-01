@@ -1,0 +1,464 @@
+package unihub
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/QuantumNous/new-api/types"
+	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/parser"
+	"github.com/shopspring/decimal"
+)
+
+// Each coefficient bounds one native charge dimension after quota conversion.
+// For a conditional, each coefficient can come from the more expensive branch.
+type nativeRates map[string]decimal.Decimal
+
+type nativeTariff struct {
+	Meter     routeMeter
+	unitPrice decimal.Decimal
+	rates     nativeRates
+}
+
+func (t nativeTariff) amount(quota int64) string {
+	return t.unitPrice.Mul(decimal.NewFromInt(quota)).String()
+}
+
+func (t nativeTariff) reserve(facts map[string]float64) (int64, error) {
+	quota := decimal.Zero
+	for dimension, rate := range t.rates {
+		fact := dimension
+		switch dimension {
+		case "cr", "cc", "cc1h", "cc12h":
+			fact = "p" // Each cache category is independently bounded by total input.
+		}
+		v, ok := facts[fact]
+		if !ok || math.IsNaN(v) || v < 0 || v > 1<<53-1 || (fact != "seconds" && v != math.Trunc(v)) {
+			return 0, fmt.Errorf("invalid native reserve fact %s", fact)
+		}
+		quota = quota.Add(rate.Mul(decimal.NewFromFloat(v)))
+	}
+	bound := quota.Ceil().BigInt()
+	if bound.Sign() <= 0 || !bound.IsInt64() {
+		return 0, errors.New("native quota bound out of range")
+	}
+	return bound.Int64(), nil
+}
+
+type nativeUsageField struct {
+	Type string   `json:"type"`
+	Unit string   `json:"unit"`
+	Enum []string `json:"enum"`
+}
+
+type nativePriceRow struct {
+	Model     string                      `json:"model_name"`
+	Mode      string                      `json:"billing_mode"`
+	Expr      string                      `json:"billing_expr"`
+	Groups    []string                    `json:"enable_groups"`
+	Endpoints []string                    `json:"supported_endpoint_types"`
+	Schema    map[string]nativeUsageField `json:"billing_usage_schema"`
+	Variants  []json.RawMessage           `json:"billing_plugin_variants"`
+}
+
+type nativeEndpoint struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
+type nativePriceList struct {
+	Success     bool                       `json:"success"`
+	Rows        []nativePriceRow           `json:"data"`
+	GroupRatios map[string]json.RawMessage `json:"group_ratio"`
+	Endpoints   map[string]nativeEndpoint  `json:"supported_endpoint"`
+}
+
+// Bound decimal length and exponent before allocating arbitrary-precision numbers.
+var nativeNumberPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]{1,2})?$`)
+
+func nativeNumber(s string) (decimal.Decimal, bool) {
+	if len(s) > 64 || !nativeNumberPattern.MatchString(s) {
+		return decimal.Zero, false
+	}
+	d, err := decimal.NewFromString(s)
+	return d, err == nil
+}
+
+func (c *Client) nativeTariffs(ctx context.Context) (map[string]nativeTariff, error) {
+	var status struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Quota json.RawMessage `json:"quota_per_unit"`
+			FX    json.RawMessage `json:"usd_exchange_rate"`
+		} `json:"data"`
+	}
+	if err := c.nativePublicJSON(ctx, "/api/status", &status); err != nil {
+		return nil, err
+	}
+	quota, qOK := nativeNumber(string(status.Data.Quota))
+	fx, fxOK := nativeNumber(string(status.Data.FX))
+	if !status.Success || !qOK || !quota.IsPositive() || !fxOK || !fx.IsPositive() {
+		return nil, errors.New("invalid native quota or exchange rate")
+	}
+	currencyPerUSD := decimal.NewFromInt(1)
+	switch c.cfg.Currency {
+	case "CNY":
+		currencyPerUSD = fx
+	case "USD":
+	default:
+		return nil, errors.New("unsupported native tariff currency")
+	}
+	// UniHub's ledger accepts up to twelve fractional places.
+	unitPrice, remainder := currencyPerUSD.QuoRem(quota, 12)
+	if !remainder.IsZero() || !unitPrice.IsPositive() || len(unitPrice.String()) > 64 {
+		return nil, errors.New("native quota price is not representable in the ledger")
+	}
+
+	var prices nativePriceList
+	if err := c.nativePublicJSON(ctx, "/api/pricing", &prices); err != nil {
+		return nil, err
+	}
+	if !prices.Success || prices.Rows == nil || len(prices.GroupRatios) == 0 {
+		return nil, errors.New("incomplete native price list")
+	}
+	groupMax := decimal.NewFromInt(1) // rc.52's fallback for a group with no override.
+	groups := make(map[string]string, len(prices.GroupRatios))
+	for name, raw := range prices.GroupRatios {
+		ratio, ok := nativeNumber(string(raw))
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, errors.New("invalid native group ratio")
+		}
+		groups[name] = ratio.String()
+		groupMax = decimal.Max(groupMax, ratio)
+	}
+
+	tariffs := make(map[string]nativeTariff)
+	seen := make(map[string]bool)
+	for _, row := range prices.Rows {
+		if seen[row.Model] {
+			delete(tariffs, row.Model) // A duplicate model cannot pin a unique tariff.
+			continue
+		}
+		seen[row.Model] = true
+		if !row.supported(groups) {
+			continue
+		}
+		operation := row.operation(prices.Endpoints)
+		rates := row.upperRates(operation)
+		if len(rates) == 0 {
+			continue
+		}
+		scale := quota.Mul(groupMax)
+		if operation == "chat" {
+			scale = scale.Shift(-6) // Chat prices are USD per million tokens. Task expressions yield USD.
+		}
+		for key, rate := range rates {
+			rates[key] = rate.Mul(scale)
+		}
+		slices.Sort(row.Groups)
+		slices.Sort(row.Endpoints)
+		// Use semantic row fields. rc.52 attaches an unrelated global pricing_version
+		// marker to whichever row happens to be first in its map iteration.
+		pin, err := json.Marshal([]any{row, groups, quota.String(), fx.String(), c.cfg.Currency, operation})
+		if err != nil {
+			return nil, err
+		}
+		digest := sha256.Sum256(pin)
+		modelHash := sha256.Sum256([]byte(row.Model))
+		tariffs[row.Model] = nativeTariff{
+			Meter: routeMeter{
+				RouteID: "native:" + hex.EncodeToString(modelHash[:16]), ModelID: row.Model,
+				Operation: operation, Unit: "网关消费额度", MinBillableQty: "1",
+				MeterVersion: "m_native_quota_v1", RouterRateVersion: hex.EncodeToString(digest[:]),
+				BaseAmountDecimal: unitPrice.String(),
+			},
+			unitPrice: unitPrice, rates: rates,
+		}
+	}
+	return tariffs, nil
+}
+
+// Price metadata is public. Keep this independent of the authenticated model and log requests.
+func (c *Client) nativePublicJSON(ctx context.Context, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.UpstreamBaseURL+path, nil)
+	if err != nil {
+		return fmt.Errorf("invalid native metadata URL for %s", path)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("native metadata unavailable at %s", path)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("native metadata at %s returned HTTP %d", path, resp.StatusCode)
+	}
+	const limit = 8 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(body) > limit || json.Unmarshal(body, dst) != nil {
+		return fmt.Errorf("invalid native metadata at %s", path)
+	}
+	return nil
+}
+
+func (r nativePriceRow) supported(groups map[string]string) bool {
+	if r.Model == "" || len(r.Model) > 128 || strings.TrimSpace(r.Model) != r.Model || strings.ContainsRune(r.Model, 0) ||
+		r.Mode != "tiered_expr" || r.Expr == "" || len(r.Expr) > 4096 || len(r.Groups) == 0 || len(r.Variants) != 0 {
+		return false
+	}
+	for _, group := range r.Groups {
+		if group != "all" && groups[group] == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (r nativePriceRow) operation(endpoints map[string]nativeEndpoint) string {
+	has := func(name, path string) bool {
+		return slices.Contains(r.Endpoints, name) && endpoints[name] == (nativeEndpoint{Method: "POST", Path: path})
+	}
+	chat := has("openai", "/v1/chat/completions")
+	// These four rc.52 plugins implement /v1/videos even when model pricing
+	// reports only the channel's generic OpenAI endpoint. An arbitrary task
+	// charging for seconds or tokens does not establish a video protocol.
+	switch r.Model {
+	case "wan3.0-video", "wan3.0-video-prime", "doubao-seedance-2-5-260628", "doubao-seedance-2-5-flash-261115":
+		if chat || has("openai-video", "/v1/videos") {
+			return "video_generation"
+		}
+	default:
+		if has("image-generation", "/v1/images/generations") {
+			return "image_generation"
+		}
+		if chat && len(r.Schema) == 0 {
+			return "chat"
+		}
+	}
+	return ""
+}
+
+type nativeBoundExpr struct {
+	source []rune // expr AST locations count runes.
+	schema map[string]nativeUsageField
+	op     string
+}
+
+func (r nativePriceRow) upperRates(operation string) nativeRates {
+	if operation == "" {
+		return nil
+	}
+	src := strings.TrimPrefix(r.Expr, "v1:")
+	tree, err := parser.Parse(src)
+	if err != nil {
+		return nil
+	}
+	b := nativeBoundExpr{[]rune(src), r.Schema, operation}
+	rates := b.rates(tree.Node)
+	// Require actual charge terms in addition to the relay protocol. A
+	// prompt-only embedding or rerank expression cannot establish chat.
+	switch operation {
+	case "chat":
+		if !rates["p"].IsPositive() || !rates["c"].IsPositive() {
+			return nil
+		}
+		// BuildTieredTokenParams folds an unpriced long write into cc (or p).
+		// The raw write count is at most total input, but its billed weight can
+		// exceed one. Only one provider's fallback applies to a given request.
+		writeRate := rates["cc"]
+		if writeRate.IsZero() {
+			writeRate = rates["p"]
+		}
+		weight := decimal.NewFromInt(1)
+		if rates["cc1h"].IsZero() {
+			weight = decimal.NewFromFloat(types.ClaudeCacheCreation1hMultiplier)
+		}
+		if rates["cc12h"].IsZero() {
+			weight = decimal.Max(weight, decimal.NewFromFloat(types.OpenAICacheCreation12hMultiplier))
+		}
+		rates["p"] = rates["p"].Add(writeRate.Mul(weight.Sub(decimal.NewFromInt(1))))
+	case "image_generation":
+		if !rates["image_count"].IsPositive() {
+			return nil
+		}
+	case "video_generation":
+		fact := "tokens"
+		if r.Model == "wan3.0-video" || r.Model == "wan3.0-video-prime" {
+			fact = "seconds"
+		}
+		if len(rates) != 1 || !rates[fact].IsPositive() {
+			return nil
+		}
+	}
+	return rates
+}
+
+func nativeCall(n ast.Node) (string, []ast.Node) {
+	switch a := n.(type) {
+	case *ast.CallNode:
+		if id, ok := a.Callee.(*ast.IdentifierNode); ok {
+			return id.Value, a.Arguments
+		}
+	case *ast.BuiltinNode:
+		return a.Name, a.Arguments
+	}
+	return "", nil
+}
+
+func nativeStringArg(n ast.Node) (string, string) {
+	name, args := nativeCall(n)
+	if len(args) == 1 {
+		if s, ok := args[0].(*ast.StringNode); ok && s.Value != "" {
+			return name, s.Value
+		}
+	}
+	return "", ""
+}
+
+func (b nativeBoundExpr) number(n ast.Node) (decimal.Decimal, bool) {
+	switch n.(type) {
+	case *ast.IntegerNode, *ast.FloatNode:
+		loc := n.Location()
+		return nativeNumber(string(b.source[loc.From:loc.To]))
+	}
+	return decimal.Zero, false
+}
+
+// Accept the rc.52 tier predicates. Both sides of a tier are priced, so a
+// reserve never depends on predicting a cache hit, wall clock, or provider decision.
+func (b nativeBoundExpr) condition(n ast.Node) bool {
+	c, ok := n.(*ast.BinaryNode)
+	if !ok {
+		return false
+	}
+	switch c.Operator {
+	case "&&", "||":
+		return b.condition(c.Left) && b.condition(c.Right)
+	case "==", "!=", "<", "<=", ">", ">=":
+	default:
+		return false
+	}
+	name, key := nativeStringArg(c.Left)
+	if b.op != "chat" {
+		v, ok := c.Right.(*ast.StringNode)
+		return name == "u" && ok && (c.Operator == "==" || c.Operator == "!=") && slices.Contains(b.schema[key].Enum, v.Value)
+	}
+	if name == "param" {
+		_, nilValue := c.Right.(*ast.NilNode)
+		return nilValue && (c.Operator == "==" || c.Operator == "!=")
+	}
+	_, numeric := b.number(c.Right)
+	if id, ok := c.Left.(*ast.IdentifierNode); ok {
+		return numeric && (id.Value == "len" || id.Value == "cc")
+	}
+	return numeric && (name == "hour" || name == "weekday")
+}
+
+func (b nativeBoundExpr) dimension(n ast.Node) string {
+	if b.op == "chat" {
+		if id, ok := n.(*ast.IdentifierNode); ok {
+			switch id.Value {
+			case "p", "c", "cr", "cc", "cc1h", "cc12h":
+				return id.Value
+			}
+		}
+		return ""
+	}
+	name, key := nativeStringArg(n)
+	field := b.schema[key]
+	if name != "u" || field.Type != "number" {
+		return ""
+	}
+	if b.op == "image_generation" && (key == "image_count" || key == "input_image_count") && field.Unit == "count" {
+		return key
+	}
+	if b.op == "video_generation" && (key == "seconds" && field.Unit == "second" || key == "tokens" && field.Unit == "token") {
+		return key
+	}
+	return ""
+}
+
+func (b nativeBoundExpr) coefficient(n ast.Node) (decimal.Decimal, bool) {
+	if c, ok := n.(*ast.ConditionalNode); ok && c.Ternary && b.condition(c.Cond) {
+		x, xOK := b.coefficient(c.Exp1)
+		y, yOK := b.coefficient(c.Exp2)
+		return decimal.Max(x, y), xOK && yOK
+	}
+	d, ok := b.number(n)
+	return d, ok && d.IsPositive()
+}
+
+func combineNativeRates(x, y nativeRates, maximum bool) nativeRates {
+	if x == nil || y == nil {
+		return nil
+	}
+	for key, v := range y {
+		if maximum {
+			x[key] = decimal.Max(x[key], v)
+		} else {
+			x[key] = x[key].Add(v)
+		}
+	}
+	return x
+}
+
+// Translate the recognized positive linear price algebra to quota bounds.
+// Unrecognized nodes (including in predicates or unselected branches) reject the row.
+func (b nativeBoundExpr) rates(n ast.Node) nativeRates {
+	switch a := n.(type) {
+	case *ast.ConditionalNode:
+		if a.Ternary && b.condition(a.Cond) {
+			return combineNativeRates(b.rates(a.Exp1), b.rates(a.Exp2), true)
+		}
+	case *ast.BinaryNode:
+		switch a.Operator {
+		case "+":
+			return combineNativeRates(b.rates(a.Left), b.rates(a.Right), false)
+		case "*":
+			dimension, coefficient := a.Left, a.Right
+			if b.dimension(dimension) == "" {
+				dimension, coefficient = coefficient, dimension
+			}
+			key := b.dimension(dimension)
+			v, ok := b.coefficient(coefficient)
+			if key != "" && ok {
+				return nativeRates{key: v}
+			}
+		case "/":
+			divisor, ok := b.number(a.Right)
+			if ok && divisor.Equal(decimal.NewFromInt(1_000_000)) {
+				rates := b.rates(a.Left)
+				for key, value := range rates {
+					rates[key] = value.Shift(-6)
+				}
+				return rates
+			}
+		}
+	default:
+		if key := b.dimension(n); key != "" {
+			return nativeRates{key: decimal.NewFromInt(1)}
+		}
+		name, args := nativeCall(n)
+		if len(args) != 2 {
+			return nil
+		}
+		switch name {
+		case "tier":
+			if label, ok := args[0].(*ast.StringNode); ok && label.Value != "" {
+				return b.rates(args[1])
+			}
+		case "max":
+			return combineNativeRates(b.rates(args[0]), b.rates(args[1]), true)
+		}
+	}
+	return nil
+}

@@ -14,13 +14,19 @@ const messages = {
   app_forbidden: '没有此应用的运营权限。',
   invalid_credits_per_currency: '每单位本位币对应的积分数应为 1–1,000,000 的整数。',
   invalid_effective_at: '请选择有效的生效时刻。',
-  invalid_routes: '请启用 1–200 条具有完整计量信息的路由。',
+  invalid_routes: '草稿需包含 1–200 条具有完整计量信息的路由。',
   no_enabled_routes: '请至少启用一条路由。',
   invalid_entitlement_filter: '权益过滤键需使用 key=value 格式。',
   invalid_route_pricing: '请核对售价系数与计量精度，最多支持 12 位小数。',
   granularity_underflow: '最小计费粒度归零，请调整售价系数或换算比例。',
   effective_at_conflict: '同一适用范围已有此生效时刻的版本，请更改时间。',
 };
+const meteringSteps = {
+  receipt_store_unconfigured: <>请在计费桥配置持久回执目录 <code>UNIHUB_RECEIPT_STATE_DIR</code>，启动服务后重新拉取目录。</>,
+  receipt_unavailable: <>检查万流计费桥到网关用量回执接口的连接，确认中继 Key 能读取自己的消费记录，然后重新拉取目录。</>,
+  pricing_unavailable: '检查万流计费桥到网关定价接口的连接，核对模型费率与每单位网关消费额度的本位币金额，然后重新拉取目录。',
+};
+
 function issue(code, routeId) {
   return [routeId, messages[code] || `请求失败（${code}）。`].filter(Boolean).join(' · ');
 }
@@ -52,16 +58,19 @@ function VersionHistory({ appId, kind, revision }) {
   const snapshot = useRead(id ? `/api/pricing/versions/${id}` : null);
   const dialog = useRef(null);
   useEffect(() => { if (open) dialog.current?.showModal(); }, [open]);
+  const latest = list.data?.versions[0];
+  const scheduled = offset === 0 && latest && new Date(latest.effectiveAt) > new Date();
   const total = list.data?.total;
   const count = total ?? (list.data?.versions.length === 100 ? '最近 100' : list.data?.versions.length);
   function turnPage(next) { setId(''); setOffset(next); }
-  return <div className="admin-ap">
+  return <div className="admin-ap ap-history">
+    {scheduled && <span className="ap-tag" data-tone="warn">已排期 · {formatDateTime(latest.effectiveAt)} 生效</span>}
     <button className="admin-action" onClick={() => setOpen(true)}>历史版本{count !== undefined && ` (${count})`}</button>
     {open && <dialog className="ap-dialog" ref={dialog} onClose={() => { setOpen(false); turnPage(0); }} aria-label="定价历史版本">
       <div className="ap-stack"><header className="ap-row"><h2>定价历史版本</h2><button autoFocus className="admin-action" onClick={() => dialog.current.close()}>关闭</button></header>
         {!list.data ? <ReadState query={list} /> : !list.data.versions.length ? <p className="admin-empty">当前范围尚无已发布版本。</p> :
           <ul className="ap-operators">{list.data.versions.map(v => <li key={v.id} className="ap-row">
-            <div><strong className="ap-mono">{v.versionCode}</strong><p className="ap-muted">{formatDateTime(v.effectiveAt)} 生效 · {v.itemCount} 条路由</p></div>
+            <div><strong className="ap-mono">{v.versionCode}</strong><p className="ap-muted">{new Date(v.effectiveAt) > new Date() ? '待生效 · ' : ''}{formatDateTime(v.effectiveAt)} 生效 · {v.itemCount} 条路由</p></div>
             <button className="admin-action" aria-pressed={id === v.id} onClick={() => setId(v.id)}>查看快照</button>
           </li>)}</ul>}
         {(offset > 0 || total > 100) && <div className="ap-actions">
@@ -126,7 +135,7 @@ function FirstVersion({ appId, kind, currency, region, csrf, busy, onBusy, onImp
   </div>;
 }
 
-function RouteRow({ route, latest, synced, ratio, currency, update }) {
+function RouteRow({ route, latest, ratio, currency, published, update, remove, focusPrice }) {
   const input = { ...route, creditsPerCurrency: ratio };
   const perUnit = computeUnitLedgerUnits(input);
   const minimum = computeMinLedgerUnits(input);
@@ -134,64 +143,77 @@ function RouteRow({ route, latest, synced, ratio, currency, update }) {
   const newer = latest && (latest.meterVersion !== route.meterVersion || latest.routerRateVersion !== route.routerRateVersion);
   const metadataChanged = latest && (['modelId', 'operation', 'unit'].some(k => latest[k] !== route[k]) ||
     ['minBillableQty', 'baseAmountDecimal'].some(k => parseDecimalScaled12(latest[k]) !== parseDecimalScaled12(route[k])));
-  return <tr data-enabled={route.enabled}>
-    <td><label className="ap-check"><input type="checkbox" aria-label={`启用 ${route.routeId}`} checked={route.enabled} onChange={e => update({ enabled: e.target.checked })} />{route.enabled ? '启用' : '隐藏'}</label></td>
-    <td><strong>{route.modelId}</strong><small>{route.routeId}</small><small>{route.operation}</small></td>
+  const multiplier = parseDecimalScaled12(route.unihubMultiplier);
+  const invalidPrice = !(multiplier > 0n) || minimum === 0n;
+  let priceHint = Number(route.unihubMultiplier) > 1 ? '溢价' : Number(route.unihubMultiplier) < 1 ? '折扣' : '平价';
+  if (!(multiplier > 0n)) priceHint = '请输入正数，最多 12 位小数';
+  else if (minimum === 0n) priceHint = '最小粒度不足 1 账本单位';
+  return <tr>
+    <td><strong>{route.modelId}</strong><small>{route.routeId}</small><small>{route.operation}</small><small>{published ? '当前版本已包含' : '草稿新增'}</small></td>
     <td><code>{route.meterVersion}</code><small>{route.routerRateVersion}</small>
       {newer ? <div className="ap-stack-small"><span className="ap-tag" data-tone="warn">{latest.meterVersion} / {latest.routerRateVersion}</span>
         <button type="button" className="admin-action" onClick={() => update(latest)}>升级锁版</button></div> :
-        synced && <small className={!latest || metadataChanged ? 'ap-error' : 'ap-success'}>{!latest ? '本次网关目录未返回该路由' : metadataChanged ? '同一锁版的计量信息不一致，保留原价' : '已是网关最新锁版'}</small>}
+        latest && <small className={metadataChanged ? 'ap-error' : 'ap-success'}>{metadataChanged ? '同一锁版的计量信息不一致，保留原价' : '已是网关最新锁版'}</small>}
     </td>
     <td><strong>{currency} {route.baseAmountDecimal}</strong><small>每 {route.unit}</small></td>
-    <td><input className="ap-coeff" aria-label={`${route.routeId} 售价系数`} value={route.unihubMultiplier} inputMode="decimal" maxLength={40}
+    <td><input autoFocus={focusPrice} className="ap-coeff" aria-label={`${route.routeId} 售价系数`} value={route.unihubMultiplier} aria-invalid={invalidPrice} inputMode="decimal" maxLength={40}
       onChange={e => update({ unihubMultiplier: e.target.value })} />
-      <small>{Number(route.unihubMultiplier) > 1 ? '溢价' : Number(route.unihubMultiplier) === 1 ? '平价' : Number(route.unihubMultiplier) > 0 ? '折扣' : '请核对系数'}</small>
+      <small className={invalidPrice ? 'ap-error' : ''}>{priceHint}</small>
     </td>
     <td><strong className="ap-price">{credits(perUnit)} 积分 / {route.unit}</strong>
       <small className={minimum === 0n ? 'ap-error' : ''}>最小 {route.minBillableQty} {route.unit} · {minimum?.toString() ?? '—'} 账本单位</small>
       {components && <details><summary>分项售价</summary>{components.map(p => <small key={p.component}>{p.display}</small>)}</details>}
     </td>
     <td><input aria-label={`${route.routeId} 权益过滤键`} placeholder="不限（留空）" value={route.entitlementFilter || ''} onChange={e => update({ entitlementFilter: e.target.value })} /></td>
+    <td><button className="admin-action" onClick={remove}>移出草稿</button></td>
   </tr>;
 }
 
-function reconcileRoutes(current, previous) {
-  const byId = new Map(previous.map(route => [route.routeId, route]));
-  return current.map(route => {
-    const saved = byId.get(route.routeId);
-    if (saved && saved.modelId === route.modelId && saved.operation === route.operation && saved.unit === route.unit) {
-      return saved;
-    }
-    return { ...route, enabled: false, unihubMultiplier: '1', entitlementFilter: '' };
-  });
+function sameRoute(route, other) {
+  return other && ['modelId', 'operation', 'unit'].every(k => route[k] === other[k]);
 }
 
-function PricingEditor({ data, initialCatalog, appId, kind, csrf, onPublished, reload }) {
+function availableDraft(routes, catalog) {
+  if (!catalog) return routes;
+  const current = new Map(catalog.routes.map(r => [r.routeId, r]));
+  return routes.filter(r => sameRoute(r, current.get(r.routeId)));
+}
+
+function PricingEditor({ data, initialCatalog, initialError, appId, kind, csrf, onPublished, reload }) {
   const active = data.activeVersion;
+  const publishedRoutes = active?.routesSnapshot ?? [];
   const path = `/api/admin/apps/${appId}/route-pricing`;
   const [ratio, setRatio] = useState(String(active?.creditsPerCurrency ?? ''));
   const [fxVersion, setFxVersion] = useState(active?.fxVersion || 'fx_native_v1');
   const [draftSource, setDraftSource] = useState('');
   const [date, setDate] = useState('');
-  const [routes, setRoutes] = useState(() => reconcileRoutes(initialCatalog.routes,
-    (active?.routesSnapshot ?? []).map(r => ({ ...r, enabled: true }))));
+  const [routes, setRoutes] = useState(() => availableDraft(publishedRoutes, initialCatalog));
+  const [addedRoute, setAddedRoute] = useState('');
   const [catalog, setCatalog] = useState(initialCatalog);
+  const [catalogError, setCatalogError] = useState(initialError);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [syncMessage, setSyncMessage] = useState('');
   const gateway = new Map(catalog?.routes.map(r => [r.routeId, r]));
-  const enabled = routes.filter(r => r.enabled);
+  const selected = new Set(routes.map(r => r.routeId));
+  const pending = (catalog?.routes ?? []).filter(r => !selected.has(r.routeId));
+  const publishedById = new Map(publishedRoutes.map(r => [r.routeId, r]));
+  const omitted = publishedRoutes.filter(r => !selected.has(r.routeId));
+  const outdated = routes.find(r => {
+    const latest = gateway.get(r.routeId);
+    return latest && (r.meterVersion !== latest.meterVersion || r.routerRateVersion !== latest.routerRateVersion);
+  });
   const body = {
     accountKind: kind, creditsPerCurrency: Number(ratio), fxVersion,
     effectiveAt: date ? new Date(date).toJSON() || 'invalid' : undefined,
-    routes: enabled,
+    routes,
   };
   const validation = validateRoutePricingPublishInput(body);
   const normalized = validation.value;
   const dirty = Boolean(date || ratio !== String(active?.creditsPerCurrency ?? '') ||
-    enabled.length !== (active?.routesSnapshot.length ?? 0) ||
-    enabled.some(r => {
-      const before = active?.routesSnapshot.find(old => old.routeId === r.routeId);
+    routes.length !== publishedRoutes.length ||
+    routes.some(r => {
+      const before = publishedById.get(r.routeId);
       return !before || ['routeId', 'modelId', 'operation', 'unit', 'minBillableQty', 'meterVersion', 'routerRateVersion',
         'baseAmountDecimal', 'unihubMultiplier', 'entitlementFilter'].some(k => (r[k] || '') !== (before[k] || ''));
     }));
@@ -208,14 +230,18 @@ function PricingEditor({ data, initialCatalog, appId, kind, csrf, onPublished, r
     setBusy('sync'); setError(''); setSyncMessage('');
     try {
       const { data: fresh } = await apiRequest(`${path}/catalog?kind=${kind}`);
+      const kept = availableDraft(routes, fresh);
       setCatalog(fresh);
-      setRoutes(previous => reconcileRoutes(fresh.routes, previous));
+      setCatalogError('');
+      setRoutes(kept);
       const modelCount = new Set(fresh.routes.map(r => r.modelId)).size + fresh.unmeteredModelIds.length;
-      setSyncMessage(`网关返回 ${modelCount} 个模型，${fresh.routes.length} 条已计量路由，${fresh.unmeteredModelIds.length} 个模型待接入计量。`);
-    } catch (e) { setCatalog(null); setError(issue(e.code)); } finally { setBusy(''); }
+      setSyncMessage(`网关返回 ${modelCount} 个模型，${fresh.routes.length} 条已计量路由，${fresh.unmeteredModelIds.length} 个模型待接入计量。` +
+        (kept.length < routes.length ? ` 已移出 ${routes.length - kept.length} 条不再匹配目录的草稿路由。` : ''));
+    } catch (e) { setCatalogError(issue(e.code)); } finally { setBusy(''); }
   }
+  const canPublish = catalog && !catalogError && !outdated && normalized && dirty && !busy;
   async function publish() {
-    if (!catalog || !normalized || busy || !dirty) return;
+    if (!canPublish) return;
     setError(''); setBusy('publish');
     try {
       const { data: result } = await apiRequest(`${path}/publish`, {
@@ -223,51 +249,79 @@ function PricingEditor({ data, initialCatalog, appId, kind, csrf, onPublished, r
       });
       onPublished(result.version);
       reload();
-    } catch (e) { setError(issue(e.code, e.data?.routeId)); } finally { setBusy(''); }
+    } catch (e) {
+      const message = issue(e.code, e.data?.routeId);
+      if (e.code === 'route_catalog_changed') setCatalogError(message);
+      else setError(message);
+    } finally { setBusy(''); }
   }
   return <div className="admin-ap ap-stack">
     <section className="ap-panel ap-stack">
       <div className="ap-row"><div className="ap-actions">
-        <span className="ap-tag">{data.region} / {data.currency}</span>
+        <span className="ap-tag">{kind === 'enterprise' ? '企业版' : '个人版'} · {data.region} / {data.currency}</span>
         <span className="ap-tag" data-tone={dirty || !active ? 'warn' : 'good'}>{dirty ? '草稿 · 有未发布定价变更' : active ? '已发布生效中' : '暂无生效版本'}</span>
-        {active && <code title="当前线上生效版本">{active.versionCode}</code>}
       </div><div className="ap-actions">
         <button className="admin-action" onClick={sync} disabled={Boolean(busy)}>{busy === 'sync' ? '正在拉取…' : '从 LLMRouter 拉取可路由模型'}</button>
-        <button className="admin-action primary" onClick={publish} disabled={!catalog || !normalized || !dirty || Boolean(busy)}>{busy === 'publish' ? '正在发布…' : '发布不可变定价版本'}</button>
+        <button className="admin-action primary" onClick={publish} disabled={!canPublish}>{busy === 'publish' ? '正在发布…' : '发布不可变定价版本'}</button>
       </div></div>
+      {active && <details className="ap-active"><summary>当前生效版本 <code>{active.versionCode}</code> · {publishedRoutes.length} 条路由</summary>
+        <ul>{publishedRoutes.map(r => <li key={r.routeId}><code>{r.routeId}</code> · {r.unit} · 售价系数 {r.unihubMultiplier}</li>)}</ul>
+      </details>}
       <fieldset className="ap-pricing-fields ap-divider" disabled={Boolean(busy)}>
         <label className="admin-field"><span>金额换积分比例（每 1 {data.currency}）</span><input type="number" min="1" max="1000000" step="1" value={ratio} onChange={e => setRatio(e.target.value)} /></label>
         <label className="admin-field"><span>版本生效时刻（本地时间，留空立即生效）</span><input type="datetime-local" value={date} onChange={e => setDate(e.target.value)} /></label>
         {normalized ? <span className="ap-tag" data-tone="good">✓ 最低粒度通过 · 最小 {String(min)} 账本单位</span> :
           <span className="ap-note warning">{issue(validation.error, validation.routeId)}</span>}
       </fieldset>
+      {catalogError && <p role="alert" className="ap-note error">{catalogError} 请重新拉取目录后发布。</p>}
+      {outdated && <p className="ap-note warning">{outdated.routeId} 的锁版已变更，请升级锁版或移出草稿后发布。</p>}
       {error && <p role="alert" className="ap-note error">{error}</p>}
       {syncMessage && <p role="status" className="ap-muted">{syncMessage}</p>}
       {draftSource && <p role="status" className="ap-muted">草稿来源 · {draftSource}</p>}
     </section>
-    {catalog && <section className="ap-panel ap-table-panel ap-stack">
-      <header className="ap-row"><h2>可路由模型与二层定价表 <span className="admin-count">{enabled.length} / {routes.length} 已启用</span></h2>
+    {catalog && <section className="ap-panel ap-stack" aria-label="待加入对外服务的路由">
+      <h2>待加入对外服务的路由 <span className="admin-count">{pending.length}</span></h2>
+      {pending.length ? <ul className="ap-candidates">{pending.map(r => <li key={r.routeId}>
+        <div><strong>{r.modelId}</strong><small><code>{r.routeId}</code> · {r.operation}</small>
+          <small>{data.currency} {r.baseAmountDecimal} / {r.unit} · <code>{r.meterVersion}</code></small></div>
+        <button className="admin-action" disabled={Boolean(busy || catalogError)} onClick={() => {
+          setError('');
+          setAddedRoute(r.routeId);
+          const saved = publishedById.get(r.routeId);
+          const added = sameRoute(r, saved) ? saved : { ...r, unihubMultiplier: '1', entitlementFilter: '' };
+          setRoutes(previous => [added, ...previous]);
+        }}>加入对外服务草稿</button>
+      </li>)}</ul> : <p className="ap-muted">当前目录没有待加入的路由。</p>}
+    </section>}
+    {(catalog?.unmeteredModelIds?.length > 0 || meteringSteps[catalog?.nativeMeteringStatus]) && <section className="ap-panel ap-stack" aria-label="待接入计量的网关模型">
+      <h2>待接入计量的网关模型 <span className="admin-count">{catalog.unmeteredModelIds.length}</span></h2>
+      <p className="ap-muted">目录中仅有模型 ID 的条目缺少可执行的计量合同。</p>
+      <p className="ap-note warning">{meteringSteps[catalog.nativeMeteringStatus] || '请在网关配置模型费率，并在万流计费桥接入该模型的用量回执和计量单位，然后重新拉取目录。'}</p>
+      <ul className="ap-discovered-models">{catalog.unmeteredModelIds.map(id => <li key={id}><code>{id}</code></li>)}</ul>
+    </section>}
+    <section className="ap-panel ap-table-panel ap-stack" aria-label="对外服务草稿">
+      <header className="ap-row"><h2>对外服务草稿 <span className="admin-count">{routes.length} 条路由</span></h2>
         <span className="ap-muted">对客积分 = 一层基础价 × 售价系数 × 换算比例</span></header>
+      {omitted.length > 0 && <p className="ap-note warning">此草稿生效后将移除当前版本中的路由：{omitted.map(r => r.routeId).join('、')}。</p>}
       {routes.length ? <fieldset disabled={Boolean(busy)} className="ap-table-scroll"><table>
-        <thead><tr>{['可见 / 允许预扣', '模型 / 路由', '锁定计量 / 费率版本', '一层基础价', '二层售价系数', '对客积分与最小粒度', '权益过滤键'].map(name => <th key={name}>{name}</th>)}</tr></thead>
-        <tbody>{routes.map(r => <RouteRow key={r.routeId} route={r} latest={gateway.get(r.routeId)} synced={catalog !== null} currency={data.currency} ratio={Number(ratio)}
-          update={change => update(r.routeId, { ...change, edited: true })} />)}</tbody>
-      </table></fieldset> : <p className="admin-empty">当前没有定价路由。</p>}
+        <thead><tr>{['模型 / 路由', '锁定计量 / 费率版本', '一层基础价', '二层售价系数', '对客积分与最小粒度', '权益过滤键', '操作'].map(name => <th key={name}>{name}</th>)}</tr></thead>
+        <tbody>{routes.map(r => <RouteRow key={r.routeId} route={r} latest={gateway.get(r.routeId)} published={sameRoute(r, publishedById.get(r.routeId))} focusPrice={r.routeId === addedRoute} currency={data.currency} ratio={Number(ratio)}
+          update={change => update(r.routeId, change)} remove={() => {
+            setError(''); setRoutes(previous => previous.filter(item => item.routeId !== r.routeId));
+          }} />)}</tbody>
+      </table></fieldset> : <p className="admin-empty">草稿中尚无路由。请从网关目录选择要对外服务的路由。</p>}
       {!active && <fieldset disabled={Boolean(busy)}><FirstVersion appId={appId} kind={kind} currency={data.currency} region={data.region} csrf={csrf} busy={Boolean(busy)} onBusy={setBusy}
         onImport={({ routes: imported, ratio: sourceRatio, fxVersion: fx, source }) => {
           setError(''); setSyncMessage(''); setDraftSource(source);
           if (sourceRatio) setRatio(String(sourceRatio));
           if (fx) setFxVersion(fx);
-          setRoutes(reconcileRoutes(catalog.routes, imported.map(r => ({ ...r, enabled: true, unihubMultiplier: r.unihubMultiplier ?? '1' }))));
+          const kept = availableDraft(imported, catalog);
+          setRoutes(kept.map(r => ({ ...r, unihubMultiplier: r.unihubMultiplier ?? '1' })));
+          if (kept.length < imported.length) setSyncMessage(`跳过 ${imported.length - kept.length} 条与当前网关目录不匹配的路由。`);
         }} /></fieldset>}
-      <p className="ap-muted">升级锁版并发布后，新预扣使用新费率。在途调用继续按原授权快照结算。</p>
-    </section>}
-    {catalog?.unmeteredModelIds.length > 0 && <section className="ap-panel ap-stack">
-      <h2>待接入计量的网关模型 <span className="admin-count">{catalog.unmeteredModelIds.length}</span></h2>
-      <p className="ap-muted">这些模型已在 LLMRouter 中可见。万流计费桥提供计量单位和费率版本后，即可在此配置应用售价。</p>
-      <ul className="ap-discovered-models">{catalog.unmeteredModelIds.map(id => <li key={id}><code>{id}</code></li>)}</ul>
-    </section>}
-    {catalog && <section className="ap-panel ap-stack"><header className="ap-row"><h2>定价版本快照预览</h2><span className="ap-tag">{enabled.length} 条启用路由</span></header>
+      <p className="ap-muted">版本生效后，新预扣使用草稿中的路由和售价。在途调用继续按原授权快照结算。</p>
+    </section>
+    {catalog && <section className="ap-panel ap-stack"><header className="ap-row"><h2>定价版本快照预览</h2><span className="ap-tag">{routes.length} 条草稿路由</span></header>
       {snapshot ? <>{snapshot.effectiveAt === null && <p className="ap-muted">立即生效，服务器在发布时写入生效时刻。</p>}
         <pre>{JSON.stringify(snapshot, null, 2)}</pre></> : <p className="ap-inset">配置通过校验后可预览将要发布的快照。</p>}
     </section>}
@@ -279,8 +333,8 @@ function ScopePricing({ appId, kind, session, refreshHistory }) {
   const live = useRead(`/api/admin/apps/${appId}/route-pricing/catalog?kind=${kind}`);
   const [published, setPublished] = useState(null);
   return <div className="admin-ap ap-stack">
-    {published && <p className="ap-note good" role="status">已发布 {published.versionCode} · 生效时刻 {formatDateTime(published.effectiveAt)}</p>}
-    {!query.data ? <ReadState query={query} /> : !live.data ? <ReadState query={live} /> : <PricingEditor data={query.data} initialCatalog={live.data} appId={appId} kind={kind} csrf={session.csrf} reload={() => { query.retry(); live.retry(); }}
+    {published && <p className="ap-note good" role="status">{new Date(published.effectiveAt) > new Date() ? '已发布，待生效' : '已发布'} {published.versionCode} · 生效时刻 {formatDateTime(published.effectiveAt)}</p>}
+    {!query.data ? <ReadState query={query} /> : !live.data && !live.error ? <ReadState query={live} /> : <PricingEditor data={query.data} initialCatalog={live.data} initialError={live.error} appId={appId} kind={kind} csrf={session.csrf} reload={() => { query.retry(); live.retry(); }}
       onPublished={v => { setPublished(v); refreshHistory(); }} />}
   </div>;
 }

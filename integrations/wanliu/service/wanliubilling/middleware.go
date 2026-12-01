@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"os"
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
@@ -39,6 +41,25 @@ var pathMappings = map[string]routeMapping{
 	"/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding": {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
 	"/v1/ocr/parse": {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
 	"/v1/ocr":       {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+}
+
+// StartGateway owns the production workers in both embedded and standalone hosts.
+func StartGateway(ctx context.Context, engine *gin.Engine, cfg Config) (func(), error) {
+	client := NewClient(cfg)
+	closeWorkers := func() {}
+	if dir := os.Getenv("UNIHUB_RECEIPT_STATE_DIR"); dir != "" && cfg.Enabled && !cfg.UpstreamSimulator && cfg.UpstreamBaseURL != "" {
+		receipts, err := StartNativeReconciler(ctx, client, dir)
+		if err != nil {
+			return nil, err
+		}
+		closeWorkers = func() {
+			if err := receipts.Close(); err != nil {
+				log.Printf("UniHub receipt journal close: %v", err)
+			}
+		}
+	}
+	Register(engine, client)
+	return closeWorkers, nil
 }
 
 func Register(engine *gin.Engine, client *Client) {
@@ -373,9 +394,9 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 			return
 		}
 	}
-	_, supportedChat := chatTariffs[requestedModel]
+
 	if !client.cfg.UpstreamSimulator && (mapping.Operation == "chat" || mapping.Operation == "responses") &&
-		(c.Request.URL.Path != "/v1/chat/completions" || !supportedChat) {
+		c.Request.URL.Path != "/v1/chat/completions" {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "unsupported_billable_route"})
 		return
 	}
@@ -395,7 +416,9 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 		return
 	}
 	if !client.cfg.UpstreamSimulator {
-		if mapping.Operation == "chat" {
+		if rate, ok := catalog.nativeRates[modelEntry.ModelID]; ok && rate.Meter.RouteID == route.RouteID && route.MeterVersion == nativeQuotaMeter {
+			handleNativeMetered(c, client, apiKey, rate, rawBody)
+		} else if mapping.Operation == "chat" {
 			handleDeepSeekChat(c, client, apiKey, catalog, modelEntry.ModelID, route, rawBody)
 		} else {
 			handleProductionRoute(c, client, apiKey, catalog, modelEntry, route, rawBody)

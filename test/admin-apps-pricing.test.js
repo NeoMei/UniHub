@@ -89,6 +89,13 @@ test('registration grants, scoped catalog sync, and immutable pricing readback',
   assert.equal((await publish([{ ...route, unihubMultiplier: '1' }])).statusCode, 409);
   await request(operator, 'GET', pricing + '/catalog');
   assert.equal((await request(operator, 'GET', pricing + '?kind=enterprise')).json().activeVersion.routesSnapshot[0].routerRateVersion, 'rate-1');
+  const native = { ...route, modelId: 'MiniMax-M2.5', routeId: 'native:minimax-test', unit: '网关消费额度',
+    meterVersion: 'm_native_quota_v1', minBillableQty: '1', baseAmountDecimal: '0.0000146' };
+  payload = { ...payload, routes: [native], unmeteredModelIds: [] };
+  assert.equal((await publish([{ ...native, baseAmountDecimal: '0.2', unihubMultiplier: '1.2' }])).statusCode, 409);
+  const onboarded = await publish([{ ...native, unihubMultiplier: '1.2' }]);
+  assert.equal(onboarded.statusCode, 201);
+  assert.equal(onboarded.json().version.routesSnapshot[0].unihubMultiplier, '1.2');
   for (const invalid of [{ ...payload, unmeteredModelIds: [null] }, { ...payload, currency: 'USD' }, { ...payload, routes: [route, route] }, { ...payload, routes: [{ modelId: 'id-only' }] }]) {
     payload = invalid;
     assert.equal((await request(operator, 'GET', pricing + '/catalog')).json().error, 'invalid_route_catalog');
