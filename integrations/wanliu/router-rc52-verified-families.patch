@@ -1,0 +1,217 @@
+diff --git a/controller/model_management_test.go b/controller/model_management_test.go
+index d38b860c2..69c19acdf 100644
+--- a/controller/model_management_test.go
++++ b/controller/model_management_test.go
+@@ -709,7 +709,7 @@ export function parseTaskResult() { return {}; }
+ 				require.Len(t, search("keyword=deepseek&square_state=visible", 2), 2)
+ 				rows, err := model.ManagedCatalogModels([]string{canonical, economy, pro})
+ 				require.NoError(t, err)
+-				require.Equal(t, []model.CatalogModel{{ID: canonical, DisplayName: "DeepSeek V4.1 Flash", CompatibilityIDs: []string{economy}}, {ID: pro}}, rows)
++				require.Equal(t, []model.CatalogModel{{ID: canonical, DisplayName: "DeepSeek V4.1 Flash", CompatibilityIDs: []string{economy}}, {ID: pro, DisplayName: "DeepSeek V4 Pro"}}, rows)
+ 				rows, err = model.ManagedCatalogModels([]string{economy})
+ 				require.NoError(t, err)
+ 				require.Equal(t, economy, rows[0].ID)
+@@ -727,6 +727,36 @@ export function parseTaskResult() { return {}; }
+ 				require.Equal(t, aliases[2], search("keyword="+aliases[2], 1)[0].ModelName)
+ 				require.Equal(t, economy, search("keyword=DeepSeek%20V4.1%20Flash%20Economy", 1)[0].ModelName)
+ 			})
++			t.Run("verified_model_families", func(t *testing.T) {
++				names := []string{"kimi-k3.1-pro", "k3.1-pro-highspeed", "kimi/kimi-k3.1-pro", "kimi-k2.7-code", "kimi-for-coding-highspeed", "k3", "glm-5.3", "glm-5.3-flash", "ZHIPU/GLM-5.3-Flash", "qwen3.8-max", "qwen3.8-max-0902", "wan3.0-video", "wan3.0-video-prime"}
++				ch := model.Channel{Name: "Family listing", Key: "fixture", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: strings.Join(names, ",")}
++				require.NoError(t, ch.Insert())
++				t.Cleanup(func() {
++					require.NoError(t, db.Where("channel_id = ?", ch.Id).Delete(&model.Ability{}).Error)
++					require.NoError(t, db.Delete(&ch).Error)
++					model.RefreshPricing()
++				})
++				rows, err := model.ManagedCatalogModels(names)
++				require.NoError(t, err)
++				require.Len(t, rows, 8)
++				for _, tc := range []struct{ term, want string }{
++					{"KIMI/KIMI-K3.1-PRO", "kimi-k3.1-pro"}, {"kimi-for-coding-highspeed", "kimi-k2.7-code"},
++					{"zhipu/", "glm-5.3-flash"}, {"qwen3.8-max-0902", "qwen3.8-max"},
++				} {
++					items, total, err := model.SearchModelsWithChannels(tc.term, "", "", "", 0, 1)
++					require.NoError(t, err)
++					require.EqualValues(t, 1, total)
++					require.Equal(t, tc.want, items[0].ModelName)
++				}
++				// One keyword can match aliases of two different canonical records.
++				items, total, err := model.SearchModelsWithChannels("highspeed", "", "", "", 1, 1)
++				require.NoError(t, err)
++				require.EqualValues(t, 2, total)
++				require.Equal(t, "kimi-k3.1-pro", items[0].ModelName)
++				scoped, err := model.ManagedCatalogModels([]string{"kimi-for-coding-highspeed", "k3"})
++				require.NoError(t, err)
++				require.Equal(t, []model.CatalogModel{{ID: "k3"}, {ID: "kimi-for-coding-highspeed"}}, scoped)
++			})
+ 			t.Run("channel_model_listing", func(t *testing.T) {
+ 				exact := model.Model{ModelName: "listing-exact", Status: 1, SyncOfficial: 1}
+ 				catalog := model.Model{ModelName: "listing-catalog", Status: 1}
+diff --git a/model/model_meta.go b/model/model_meta.go
+index 1323ea29e..eff6f3b4c 100644
+--- a/model/model_meta.go
++++ b/model/model_meta.go
+@@ -191,20 +191,21 @@ func GetConfiguredModelChannels() (map[string][]int, error) {
+ 	return configured, nil
+ }
+ 
+-const flashCatalogID = "deepseek-flash"
+-
+-const flashEconomyID = "deepseek-v4-1-flash-economy-261017"
+-
+-var flashCompatibilityIDs = []string{
+-	"deepseek-v4-1-flash-261017",
+-	"deepseek-v4.1-flash-1017",
+-	"vanchin/deepseek-v4.1-flash-1017",
+-	flashEconomyID,
+-}
+-
+-var flashCatalogLabels = map[string]string{
+-	flashCatalogID: "DeepSeek V4.1 Flash",
+-	flashEconomyID: "DeepSeek V4.1 Flash Economy",
++// Only explicitly verified IDs share a catalog entry. Relay dispatch and billing
++// continue to use the requested ID (including pinned snapshots and speed tiers).
++var catalogFamilies = map[string]struct {
++	Label   string
++	Aliases []string
++}{
++	"deepseek-flash": {"DeepSeek V4.1 Flash", []string{
++		"deepseek-v4-1-flash-261017", "deepseek-v4.1-flash-1017", "vanchin/deepseek-v4.1-flash-1017", "deepseek-v4-1-flash-economy-261017",
++	}},
++	"deepseek-v4-1-flash-economy-261017": {"DeepSeek V4.1 Flash Economy", nil},
++	"deepseek-v4-pro":                    {"DeepSeek V4 Pro", []string{"vanchin/deepseek-v4-pro"}},
++	"kimi-k3.1-pro":                      {"Kimi K3.1 Pro", []string{"k3.1-pro", "kimi-k3-1-pro-261024", "kimi/kimi-k3.1-pro", "k3.1-pro-highspeed"}},
++	"kimi-k2.7-code":                     {"Kimi K2.7 Code", []string{"kimi/kimi-k2.7-code", "kimi-for-coding-highspeed"}},
++	"glm-5.3-flash":                      {"GLM-5.3 Flash", []string{"ZHIPU/GLM-5.3-Flash", "glm-5-3-flash-260828"}},
++	"qwen3.8-max":                        {"Qwen3.8-Max", []string{"qwen3.8-max-0902"}},
+ }
+ 
+ // CatalogModel identifies one selectable model and the legacy IDs accepted by this key.
+@@ -214,17 +215,23 @@ type CatalogModel struct {
+ 	CompatibilityIDs []string `json:"compatibilityIds,omitempty"`
+ }
+ 
+-// catalogAliases is shared by management discovery and the credential-scoped list.
+-func catalogAliases(hasCanonical bool, eligible func(string) bool) []string {
+-	var aliases []string
+-	if hasCanonical {
+-		for _, id := range flashCompatibilityIDs {
+-			if eligible(id) {
+-				aliases = append(aliases, id)
++// Both catalogs use the same projection. A key restricted to an alias sees
++// that ID standalone, as does an operator editing an alias-specific policy.
++func catalogAliases(available func(string) bool, exactNames []string) (map[string][]string, map[string]string) {
++	grouped := make(map[string][]string)
++	owners := make(map[string]string)
++	for canonical, family := range catalogFamilies {
++		if !available(canonical) {
++			continue
++		}
++		for _, alias := range family.Aliases {
++			if available(alias) && !slices.Contains(exactNames, alias) {
++				grouped[canonical] = append(grouped[canonical], alias)
++				owners[alias] = canonical
+ 			}
+ 		}
+ 	}
+-	return aliases
++	return grouped, owners
+ }
+ 
+ func ManagedCatalogModels(names []string) ([]CatalogModel, error) {
+@@ -232,26 +239,25 @@ func ManagedCatalogModels(names []string) ([]CatalogModel, error) {
+ 	for _, name := range names {
+ 		available[name] = true
+ 	}
++	var candidates []string
++	for canonical, family := range catalogFamilies {
++		if available[canonical] {
++			candidates = append(candidates, family.Aliases...)
++		}
++	}
+ 	var overrides []string
+-	if available[flashCatalogID] {
+-		err := DB.Model(&Model{}).Where("name_rule = ? AND model_name IN ?", NameRuleExact, flashCompatibilityIDs).Pluck("model_name", &overrides).Error
++	if len(candidates) > 0 {
++		err := DB.Model(&Model{}).Where("name_rule = ? AND model_name IN ?", NameRuleExact, candidates).Pluck("model_name", &overrides).Error
+ 		if err != nil {
+ 			return nil, err
+ 		}
+ 	}
+-	aliases := catalogAliases(available[flashCatalogID], func(id string) bool {
+-		return available[id] && !slices.Contains(overrides, id)
+-	})
+-	for _, alias := range aliases {
+-		delete(available, alias)
+-	}
+-	rows := make([]CatalogModel, 0, len(available))
++	grouped, owners := catalogAliases(func(id string) bool { return available[id] }, overrides)
++	rows := make([]CatalogModel, 0, len(available)-len(owners))
+ 	for id := range available {
+-		row := CatalogModel{ID: id, DisplayName: flashCatalogLabels[id]}
+-		if id == flashCatalogID {
+-			row.CompatibilityIDs = aliases
++		if owners[id] == "" {
++			rows = append(rows, CatalogModel{ID: id, DisplayName: catalogFamilies[id].Label, CompatibilityIDs: grouped[id]})
+ 		}
+-		rows = append(rows, row)
+ 	}
+ 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+ 	return rows, nil
+@@ -271,29 +277,29 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
+ 
+ 	// A compatibility ID with its own metadata must remain editable. Fold
+ 	// channel-only names only while the canonical route is configured.
+-	_, hasFlashRoute := configured[flashCatalogID]
++	grouped, owners := catalogAliases(func(id string) bool { return len(configured[id]) > 0 }, exactNames)
+ 	for _, name := range exactNames {
+ 		delete(configured, name)
+ 	}
+-	aliases := catalogAliases(hasFlashRoute, func(id string) bool { return len(configured[id]) > 0 })
+-	for _, alias := range aliases {
++	for alias := range owners {
+ 		delete(configured, alias)
+ 	}
+ 	term := strings.ToLower(keyword)
+ 	var extraNames []string
+-	for name, label := range flashCatalogLabels {
+-		if strings.Contains(strings.ToLower(label), term) {
+-			if slices.Contains(aliases, name) {
+-				extraNames = append(extraNames, flashCatalogID)
+-			} else {
++	if term != "" {
++		for id, family := range catalogFamilies {
++			if strings.Contains(strings.ToLower(family.Label), term) {
++				name := id
++				if canonical := owners[id]; canonical != "" {
++					name = canonical
++				}
+ 				extraNames = append(extraNames, name)
+ 			}
+ 		}
+-	}
+-	for _, alias := range aliases {
+-		if strings.Contains(alias, term) {
+-			extraNames = append(extraNames, flashCatalogID)
+-			break
++		for alias, canonical := range owners {
++			if strings.Contains(strings.ToLower(alias), term) {
++				extraNames = append(extraNames, canonical)
++			}
+ 		}
+ 	}
+ 	records, _, err := searchModels(keyword, vendor, status, syncOfficial, 0, -1, extraNames)
+@@ -316,10 +322,8 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
+ 	}
+ 	for _, row := range records {
+ 		if row.NameRule == NameRuleExact {
+-			row.DisplayName = flashCatalogLabels[row.ModelName]
+-			if row.ModelName == flashCatalogID {
+-				row.CompatibilityIDs = aliases
+-			}
++			row.DisplayName = catalogFamilies[row.ModelName].Label
++			row.CompatibilityIDs = grouped[row.ModelName]
+ 		}
+ 	}
+ 	total := len(records)

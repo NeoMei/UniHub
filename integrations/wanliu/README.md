@@ -24,7 +24,19 @@ go build -o new-api .
 
 在此基础上应用 `router-rc52-managed-catalog.patch`。计费桥使用中继 Key 请求 `/v1/models?view=model_catalog`，UniHub「模型路由与售价」按该 Key 可用的统一模型、展示名称和兼容 ID 展示。独立 OCR 服务在 UniHub 单列，可继续沿用已发布的计量合同。
 
-中国区使用 `deepseek-flash`、`deepseek-v4-pro`、`glm-5.3-flash`、`kimi-k2.7-code` 和 `kimi-k3.1-pro` 作为已核对型号的统一调用名。供应商的旧 ID 保留原渠道映射。部署新网关时，在万流原生 PostgreSQL 执行 `router-rc52-unify-kimi-channel.sql`，为 Kimi Coding Plan 增加 `kimi-k3.1-pro → k3.1-pro`，随后刷新渠道缓存或重启原生网关。火山和百炼已有该统一 ID。其他四个统一 ID 已覆盖对应供应商。
+随后在原生网关应用 `router-rc52-verified-families.patch`。模型管理和 UniHub 共用以下展示归并。调用旧 ID 时保留其原始渠道、速度、快照和计费合同。
+
+| 统一调用 ID | 新归入的兼容 ID |
+| --- | --- |
+| `kimi-k3.1-pro` | `k3.1-pro`、`kimi-k3-1-pro-261024`、`kimi/kimi-k3.1-pro`、`k3.1-pro-highspeed` |
+| `kimi-k2.7-code` | `kimi/kimi-k2.7-code`、`kimi-for-coding-highspeed` |
+| `glm-5.3-flash` | `ZHIPU/GLM-5.3-Flash`、`glm-5-3-flash-260828` |
+| `deepseek-v4-pro` | `vanchin/deepseek-v4-pro` |
+| `qwen3.8-max` | `qwen3.8-max-0902`（固定快照） |
+
+Kimi 高速 ID 的归属见 [Kimi Code 模型配置](https://www.kimi.com/code/docs/kimi-code/models.html)。Qwen 0902 的快照定义见[百炼模型说明](https://help.aliyun.com/zh/model-studio/qwen3-8-max)。
+
+中国区使用 `deepseek-flash`、`deepseek-v4-pro`、`glm-5.3-flash`、`kimi-k2.7-code` 和 `kimi-k3.1-pro` 作为已核对型号的统一调用名。供应商的旧 ID 保留原渠道映射。部署新网关时，在万流原生 PostgreSQL 执行 `router-rc52-unify-kimi-channel.sql`，为 Kimi Coding Plan 增加 `kimi-k3.1-pro → k3.1-pro`，随后刷新渠道缓存或重启原生网关。火山和百炼已有该统一 ID。部署本次模型归并时，同库执行 `router-rc52-unify-kimi-code-channel.sql`，让 `kimi-k2.7-code` 同时可调度百炼和 Kimi Coding Plan（上游 `kimi-for-coding-highspeed`），再重启网关以载入配置。
 
 rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启动时用该版本支持的 `SERVER_BIND_ADDRESS=127.0.0.1` 指定监听接口。rc.51 使用 `HOST=127.0.0.1`。原生实例、数据库和前端构建步骤沿用各自的发布流程。
 
