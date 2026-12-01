@@ -1,0 +1,346 @@
+diff --git a/web/src/features/dashboard/components/overview/__tests__/setup-guide.test.tsx b/web/src/features/dashboard/components/overview/__tests__/setup-guide.test.tsx
+index ce0ce58a8..e29278085 100644
+--- a/web/src/features/dashboard/components/overview/__tests__/setup-guide.test.tsx
++++ b/web/src/features/dashboard/components/overview/__tests__/setup-guide.test.tsx
+@@ -126,8 +126,22 @@ describe('overview setup guide', () => {
+     expect(panel).toBeInTheDocument()
+     expect(panel).not.toBeVisible()
+   })
+ 
++  it('omits a disabled playground from the steps and progress total', async () => {
++    client.setQueryData(['status'], {
++      SidebarModulesAdmin: JSON.stringify({ chat: { playground: false } }),
++    })
++    useAuthStore
++      .getState()
++      .auth.setUser({ id: 1, username: 'new-user', role: 1 })
++    await renderOverview()
++    const hide = await screen.findByRole('button', { name: 'Hide setup guide' })
++    expect(screen.queryByText('Send a request')).not.toBeInTheDocument()
++    await userEvent.click(hide)
++    expect(await screen.findByText('Setup progress: 1/2')).toBeVisible()
++  })
++
+   it('toggles the completed guide with the keyboard and restores focus after hiding it', async () => {
+     const user = userEvent.setup()
+     await renderOverview()
+     const toggle = await screen.findByRole('button', { name: 'Setup guide' })
+diff --git a/web/src/features/dashboard/components/overview/overview-dashboard.tsx b/web/src/features/dashboard/components/overview/overview-dashboard.tsx
+index fe1a0cf53..7670c83d2 100644
+--- a/web/src/features/dashboard/components/overview/overview-dashboard.tsx
++++ b/web/src/features/dashboard/components/overview/overview-dashboard.tsx
+@@ -50,8 +50,9 @@ import { Button } from '@/components/ui/button'
+ import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
+ import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
+ import type { ApiKey } from '@/features/keys/types'
+ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
++import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
+ import { getUserModels } from '@/lib/api'
+ import { handleServerError } from '@/lib/handle-server-error'
+ import { MOTION_TRANSITION } from '@/lib/motion'
+ import { ROLE } from '@/lib/roles'
+@@ -503,10 +504,11 @@ export function OverviewDashboard() {
+     () => getPreferredKey(apiKeysQuery.data ?? []),
+     [apiKeysQuery.data]
+   )
+ 
+-  const startSteps = useMemo<StartStep[]>(
+-    () => [
++  const playgroundVisible = useIsSidebarModuleVisible('/playground')
++  const startSteps = useMemo<StartStep[]>(() => {
++    const steps: StartStep[] = [
+       {
+         title: t('Create API Key'),
+         description: t('Create a key for your app or service'),
+         to: '/keys',
+@@ -519,18 +521,20 @@ export function OverviewDashboard() {
+         to: '/wallet',
+         icon: CreditCard,
+         completed: remainQuota > 0 || usedQuota > 0,
+       },
+-      {
++    ]
++    if (playgroundVisible) {
++      steps.push({
+         title: t('Send a request'),
+         description: t('Verify routing with Playground or your client'),
+         to: '/playground',
+         icon: TerminalSquare,
+         completed: requestCount > 0,
+-      },
+-    ],
+-    [preferredKey, remainQuota, requestCount, t, usedQuota]
+-  )
++      })
++    }
++    return steps
++  }, [playgroundVisible, preferredKey, remainQuota, requestCount, t, usedQuota])
+ 
+   const quickActions = useMemo<QuickAction[]>(
+     () => [
+       {
+diff --git a/web/src/features/keys/components/data-table-row-actions.tsx b/web/src/features/keys/components/data-table-row-actions.tsx
+index 910ad6d40..2df0d35fd 100644
+--- a/web/src/features/keys/components/data-table-row-actions.tsx
++++ b/web/src/features/keys/components/data-table-row-actions.tsx
+@@ -49,8 +49,9 @@ import {
+ } from '@/components/ui/tooltip'
+ import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
+ import { resolveChatUrl, type ChatPreset } from '@/features/chat/lib/chat-links'
+ import { sendToFluent } from '@/features/chat/lib/send-to-fluent'
++import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
+ import { encodeChannelConnectionInfo } from '@/lib/channel-connection-info'
+ import { copyToClipboard } from '@/lib/copy-to-clipboard'
+ import { handleServerError } from '@/lib/handle-server-error'
+ 
+@@ -93,9 +94,10 @@ export function DataTableRowActions<TData>({
+   const { chatPresets, serverAddress } = useChatPresets()
+   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
+   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
+ 
+-  const hasChatPresets = chatPresets.length > 0
++  const chatVisible = useIsSidebarModuleVisible('/chat/$chatId')
++  const hasChatPresets = chatVisible && chatPresets.length > 0
+   const toggleLabel = isEnabled ? t('Disable') : t('Enable')
+ 
+   const handleOpenChatPreset = useCallback(
+     async (preset: ChatPreset) => {
+diff --git a/web/src/hooks/use-sidebar-config.ts b/web/src/hooks/use-sidebar-config.ts
+index 29399447e..deada9d23 100644
+--- a/web/src/hooks/use-sidebar-config.ts
++++ b/web/src/hooks/use-sidebar-config.ts
+@@ -96,8 +96,9 @@ const mergeWithDefaultSidebarModules = (
+ /**
+  * Mapping from URL to configuration keys
+  */
+ const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
++  '/chat/$chatId': { section: 'chat', module: 'chat' },
+   '/playground': { section: 'chat', module: 'playground' },
+   '/dashboard': { section: 'console', module: 'detail' },
+   '/dashboard/overview': { section: 'console', module: 'detail' },
+   '/dashboard/models': { section: 'console', module: 'detail' },
+@@ -204,16 +205,9 @@ function isNavItemVisible(
+   userConfig: SidebarModulesUserConfig
+ ): boolean {
+   // Handle dynamic chat presets type — also runs the admin × user AND gate
+   if ('type' in item && item.type === 'chat-presets') {
+-    const adminChat = adminConfig.chat
+-    const adminAllowed = Boolean(adminChat?.enabled && adminChat.chat === true)
+-    if (!adminAllowed) return false
+-    if (!userConfig) return true
+-    const userChat = userConfig.chat
+-    if (!userChat) return true
+-    if (userChat.enabled === false) return false
+-    return userChat.chat !== false
++    return isModuleEnabled('/chat/$chatId', adminConfig, userConfig)
+   }
+ 
+   // Handle direct link type
+   if ('url' in item && item.url) {
+diff --git a/web/src/lib/__tests__/status-query.test.tsx b/web/src/lib/__tests__/status-query.test.tsx
+index 461b79ce0..d58db8a66 100644
+--- a/web/src/lib/__tests__/status-query.test.tsx
++++ b/web/src/lib/__tests__/status-query.test.tsx
+@@ -24,8 +24,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+ import { useStatus } from '@/hooks/use-status'
+ import { api } from '@/lib/api'
+ import {
+   getModuleAccessForGuard,
++  requireChatModule,
+   type HeaderNavModule,
+ } from '@/lib/nav-modules'
+ import {
+   STATUS_QUERY_KEY,
+@@ -262,4 +263,44 @@ describe('module guard status freshness', () => {
+       })
+     }
+   )
+ })
++
++describe('chat module route access', () => {
++  test.each([
++    [{ enabled: false }, 'chat', false],
++    [{ enabled: false }, 'playground', false],
++    [{ chat: false }, 'chat', false],
++    [{ chat: false }, 'playground', true],
++    [{ playground: false }, 'playground', false],
++    [{}, 'chat', true],
++  ] as const)(
++    'applies the live config %j to %s',
++    async (chat, module, allowed) => {
++      const queryClient = createQueryClient()
++      window.localStorage.setItem('status', '{}')
++      apiClient.get = async () => ({
++        data: {
++          success: true,
++          data: { SidebarModulesAdmin: JSON.stringify({ chat }) },
++        },
++      })
++      const result = requireChatModule(queryClient, module)
++      if (allowed) await expect(result).resolves.toBeUndefined()
++      else
++        await expect(result).rejects.toMatchObject({
++          options: { to: '/dashboard' },
++        })
++    }
++  )
++
++  test('skips the chat page when site status is unavailable', async () => {
++    apiClient.get = async () => {
++      throw new Error('Status unavailable')
++    }
++    await expect(
++      requireChatModule(createQueryClient(), 'chat')
++    ).rejects.toMatchObject({
++      options: { to: '/dashboard' },
++    })
++  })
++})
+diff --git a/web/src/lib/nav-modules.ts b/web/src/lib/nav-modules.ts
+index bf64919bf..dd17716ae 100644
+--- a/web/src/lib/nav-modules.ts
++++ b/web/src/lib/nav-modules.ts
+@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
+ 
+ For commercial licensing, please contact support@quantumnous.com
+ */
+ import type { QueryClient } from '@tanstack/react-query'
++import { redirect } from '@tanstack/react-router'
+ 
+ import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
+ 
+ export type ModuleAccess = { enabled: boolean; requireAuth: boolean }
+@@ -94,9 +95,9 @@ function parseAccess(raw: unknown, fallback: ModuleAccess): ModuleAccess {
+   }
+   return { ...fallback }
+ }
+ 
+-function parseHeaderNavRecord(raw: unknown): Record<string, unknown> | null {
++function parseNavRecord(raw: unknown): Record<string, unknown> | null {
+   if (!raw || String(raw).trim() === '') return null
+   if (raw && typeof raw === 'object') return raw as Record<string, unknown>
+ 
+   try {
+@@ -107,9 +108,9 @@ function parseHeaderNavRecord(raw: unknown): Record<string, unknown> | null {
+ }
+ 
+ export function parseHeaderNavModules(raw: unknown): HeaderNavModules {
+   const result = cloneHeaderNavDefaults()
+-  const parsed = parseHeaderNavRecord(raw)
++  const parsed = parseNavRecord(raw)
+   if (!parsed) return result
+ 
+   Object.entries(parsed).forEach(([key, value]) => {
+     if (key === 'pricing') {
+@@ -192,34 +193,20 @@ export async function getModuleAccessForGuard(
+     return { enabled: false, requireAuth: true }
+   }
+ }
+ 
+-/**
+- * Whether an admin sidebar entry is enabled by `SidebarModulesAdmin`.
+- *
+- * Fails open: an absent, blank, or unparsable configuration keeps every module
+- * visible, so a status read that has not landed yet cannot blank the sidebar.
+- */
+-export function isSidebarModuleEnabled(
+-  section: string,
+-  module: string
+-): boolean {
+-  const status = readCachedStatus()
+-  if (!status) return true
+-
+-  const raw = status.SidebarModulesAdmin
+-  if (!raw || String(raw).trim() === '') return true
+-
+-  try {
+-    const parsed = JSON.parse(String(raw)) as Record<
+-      string,
+-      Record<string, boolean>
+-    >
+-    const sectionConfig = parsed[section]
+-    if (!sectionConfig) return true
+-    if (sectionConfig.enabled === false) return false
+-    if (sectionConfig[module] === false) return false
+-    return true
+-  } catch {
+-    return true
++/** Await the shared site status before mounting a chat page or loading a key. */
++export async function requireChatModule(
++  queryClient: QueryClient,
++  module: 'chat' | 'playground'
++): Promise<void> {
++  const status = await queryClient
++    .fetchQuery(statusQueryOptions)
++    .catch(() => null)
++  const config = parseNavRecord(
++    parseNavRecord(status?.SidebarModulesAdmin)?.chat
++  )
++
++  if (!status || config?.enabled === false || config?.[module] === false) {
++    throw redirect({ to: '/dashboard', replace: true })
+   }
+ }
+diff --git a/web/src/routes/_authenticated/chat/$chatId.tsx b/web/src/routes/_authenticated/chat/$chatId.tsx
+index 4c8f1a056..2beb47f5b 100644
+--- a/web/src/routes/_authenticated/chat/$chatId.tsx
++++ b/web/src/routes/_authenticated/chat/$chatId.tsx
+@@ -28,10 +28,12 @@ import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
+ import {
+   chatLinkRequiresApiKey,
+   resolveChatUrl,
+ } from '@/features/chat/lib/chat-links'
++import { requireChatModule } from '@/lib/nav-modules'
+ 
+ export const Route = createFileRoute('/_authenticated/chat/$chatId')({
++  beforeLoad: ({ context }) => requireChatModule(context.queryClient, 'chat'),
+   loader: async ({ params }) => {
+     if (!Number.isInteger(Number(params.chatId))) {
+       throw redirect({ to: '/dashboard' })
+     }
+diff --git a/web/src/routes/_authenticated/chat2link.tsx b/web/src/routes/_authenticated/chat2link.tsx
+index afbc646c2..cc9c9cab6 100644
+--- a/web/src/routes/_authenticated/chat2link.tsx
++++ b/web/src/routes/_authenticated/chat2link.tsx
+@@ -25,10 +25,12 @@ import { toast } from 'sonner'
+ import { useActiveChatKey } from '@/features/chat/hooks/use-active-chat-key'
+ import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
+ import { resolveChatUrl } from '@/features/chat/lib/chat-links'
+ import { handleServerError } from '@/lib/handle-server-error'
++import { requireChatModule } from '@/lib/nav-modules'
+ 
+ export const Route = createFileRoute('/_authenticated/chat2link')({
++  beforeLoad: ({ context }) => requireChatModule(context.queryClient, 'chat'),
+   component: Chat2LinkPage,
+ })
+ 
+ function Chat2LinkPage() {
+diff --git a/web/src/routes/_authenticated/playground/index.tsx b/web/src/routes/_authenticated/playground/index.tsx
+index f69ca1620..ac8172943 100644
+--- a/web/src/routes/_authenticated/playground/index.tsx
++++ b/web/src/routes/_authenticated/playground/index.tsx
+@@ -15,20 +15,17 @@ You should have received a copy of the GNU Affero General Public License
+ along with this program. If not, see <https://www.gnu.org/licenses/>.
+ 
+ For commercial licensing, please contact support@quantumnous.com
+ */
+-import { createFileRoute, redirect } from '@tanstack/react-router'
++import { createFileRoute } from '@tanstack/react-router'
+ 
+ import { Main } from '@/components/layout'
+ import { Playground } from '@/features/playground'
+-import { isSidebarModuleEnabled } from '@/lib/nav-modules'
++import { requireChatModule } from '@/lib/nav-modules'
+ 
+ export const Route = createFileRoute('/_authenticated/playground/')({
+-  beforeLoad: () => {
+-    if (!isSidebarModuleEnabled('chat', 'playground')) {
+-      throw redirect({ to: '/dashboard' })
+-    }
+-  },
++  beforeLoad: ({ context }) =>
++    requireChatModule(context.queryClient, 'playground'),
+   component: PlaygroundPage,
+ })
+ 
+ function PlaygroundPage() {
