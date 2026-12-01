@@ -133,7 +133,7 @@ def check_navigation(native, edge):
             # The empty fragment prevents the browser from inheriting a source fragment.
             assert (status, headers['Location']) == (302, 'https://unihub.quukk.com' + destination + '#'), path
             assert headers['Cache-Control'] == 'no-store' and headers['Referrer-Policy'] == 'no-referrer'
-            assert {'Accept', 'Sec-Fetch-Mode', 'Sec-Fetch-Dest', 'Upgrade'} <= set(headers['Vary'].split(', '))
+            assert {'Accept', 'Sec-Fetch-Mode', 'Sec-Fetch-Dest', 'Upgrade', 'Cookie'} <= set(headers['Vary'].split(', '))
 
     for headers in [{**legacy, **FRAME}, {}, {'Accept': '*/*'}, {'Accept': 'application/json'},
                     {'Accept': 'application/json, text/html;q=0.0'}, {**legacy, 'Sec-Fetch-Dest': 'document'},
@@ -144,7 +144,7 @@ def check_navigation(native, edge):
     assert request(edge, '/', method='HEAD', headers=NAV)[0] == request(native, '/', method='HEAD')[0]
 
     # Native protocols win even when a browser opens the URL as an HTML document.
-    for path in ['/oauth/github?code=fixture&state=fixture', '/oauth/plugin/fixture/callback',
+    for path in ['/oauth/oidc?code=fixture&state=fixture', '/oauth/github?code=fixture&state=fixture', '/oauth/plugin/fixture/callback',
                  '/user/reset?token=fixture', '/reset', '/dashboard/billing/usage', '/v1/models?x=1',
                  '/api/status', '/%61pi/status', '/x/../api/status', '/api/subscription/epay/return',
                  '/brand/wanliu-tab.svg', '/logo.png']:
@@ -156,6 +156,26 @@ def check_navigation(native, edge):
         if path == '/logo.png':
             assert h['Content-Security-Policy'] is None and h['Cache-Control'] == dh['Cache-Control']
     print('PASS top-level redirects, native iframe, missing metadata, callbacks, assets and loopback')
+
+
+def check_operator_entry(native, edge):
+    status, headers, _ = request(edge, '/operator-console?next=https://example.invalid', headers=NAV)
+    assert (status, headers['Location']) == (302, ORIGIN + '/dashboard#')
+    assert headers['Cache-Control'] == 'no-store' and headers['Referrer-Policy'] == 'no-referrer'
+    cookie = SimpleCookie(headers['Set-Cookie'])['wanliu_native_ui']
+    assert cookie.value == '1' and cookie['path'] == '/' and cookie['samesite'] == 'Lax'
+    assert cookie['secure'] and cookie['httponly'] and not any(cookie[k] for k in ('domain', 'expires', 'max-age'))
+    marker = {'Cookie': 'wanliu_native_ui=1'}
+    for path in ('/dashboard', '/sign-in', '/channel', '/oauth/oidc'):
+        status, h, page = request(edge, path, headers={**NAV, **marker})
+        assert status == 200 and page == request(native, path)[2], path
+        if path != '/oauth/oidc':
+            assert 'Cookie' in h['Vary']
+    assert request(edge, '/dashboard', headers={**NAV, 'Cookie': 'wanliu_native_ui=0'})[0] == 302
+    status, h, _ = request(edge, '/operator-console', method='POST')
+    assert status == 405 and h['Set-Cookie'] is None
+    api(edge, '/api/channel/', headers=marker, expected=401)
+    print('PASS operator entry, fixed destination, native login and anonymous channel authorization')
 
 
 def check_upgrade(edge):
@@ -206,9 +226,15 @@ def main():
         edge = free_port()
         conf = directory / 'nginx.conf'
         conf.write_text(f'''daemon off;
+pid logs/nginx.pid;
 events {{}}
 http {{
     access_log off;
+    client_body_temp_path body;
+    proxy_temp_path proxy;
+    fastcgi_temp_path fastcgi;
+    uwsgi_temp_path uwsgi;
+    scgi_temp_path scgi;
     include "{ROOT}/navigation.http.conf";
     map $http_upgrade $fixture_connection {{ default upgrade; "" close; }}
     map $http_upgrade $fixture_backend {{ default 127.0.0.1:{native}; websocket 127.0.0.1:{provider.server_port}; }}
@@ -229,12 +255,14 @@ http {{
         args = [nginx, '-p', str(directory) + '/', '-c', str(conf)]
         subprocess.run([*args, '-t'], check=True)
         stack.enter_context(running(args, directory, edge))
+        check_operator_entry(native, edge)
         check_navigation(native, edge)
         check_upgrade(edge)
 
         api(edge, '/api/user/self', headers={**prior, **NAV})
         fresh = login(edge, member)
         api(edge, '/api/channel/', headers={**fresh, **FRAME}, expected=403)
+        api(edge, '/api/channel/', headers={**fresh, 'Cookie': fresh['Cookie'] + '; wanliu_native_ui=1'}, expected=403)
         api(edge, '/api/channel/', headers=root)
         api(edge, '/api/user/auth/refresh', method='POST', headers={**fresh, 'Origin': 'https://wrong.invalid'},
             expected=403)

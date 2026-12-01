@@ -8,7 +8,7 @@
 
 | UniHub 路径 | 浏览器打开的后台 |
 | --- | --- |
-| `/llmrouter` | 平台管理员在顶层页面跳转到 `https://llmrouter.quukk.com/dashboard`。已登录万流的浏览器直接进入控制台。配置 OIDC 后，首次进入可在万流登录页选择统一身份提供方，完成认证后返回万流。 |
+| `/llmrouter` | 平台管理员经万流的 `/operator-console` 入口打开原生控制台。已登录万流的浏览器直接进入控制台。首次进入时，可在万流登录页选择已配置的统一身份提供方，完成认证后返回万流。 |
 | `/auth` | Logto 管理租户的控制台。UniHub 自身的 OIDC 客户端保留精确回调路径 `/auth/callback`。 |
 | `/paylab` | Lago 中文账单后台，浏览器通过同域子路径访问账单 API。 |
 

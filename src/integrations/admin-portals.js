@@ -30,7 +30,7 @@ export function registerAdminPortals(app, auth, readUserSession, isPlatformOpera
     if (!isPlatformOperator(session)) return reply.code(403).send({ error: 'forbidden' });
     return reply.header('cache-control', 'no-store')
       .header('referrer-policy', 'no-referrer')
-      .redirect('https://llmrouter.quukk.com/dashboard', 303);
+      .redirect('https://llmrouter.quukk.com/operator-console', 303);
   }
   app.get('/llmrouter', wanliu);
   app.get('/llmrouter/', wanliu);
