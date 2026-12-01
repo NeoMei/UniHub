@@ -13,6 +13,8 @@ const { parse } = require('graphql')
 
 const origin = 'https://unihub.quukk.com'
 const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'paylab-smoke-'))
+// A root-started test Nginx serves files as its unprivileged worker.
+if (process.getuid?.() === 0) fs.chmodSync(dest, 0o711)
 const stage = path.resolve(process.argv[2] || path.join(__dirname, 'stage'))
 const nginx = process.env.NGINX_BIN || 'nginx'
 const orgId = 'b1100000-0000-4000-a000-000000000001'
@@ -100,7 +102,7 @@ const currentUser = {
         {
           get: (obj, key) =>
             obj[key] ??
-            ['customersView', 'invoicesView', 'plansView'].includes(key),
+            ['customersView', 'invoicesView', 'addonsView'].includes(key),
         },
       ),
     },
@@ -515,6 +517,13 @@ async function run() {
   ])
   await page.getByText(invoice.number, { exact: true }).first().waitFor()
   await page.screenshot({ path: dest + '/invoices.png' })
+  for (const module of ['plans', 'billable-metrics', 'subscriptions', 'coupons', 'payments']) {
+    assert.equal(await page.locator(`a[href="/paylab/demo/${module}"]`).count(), 0, module)
+  }
+  await page.goto(origin + '/paylab/demo')
+  await page.waitForURL(origin + '/paylab/demo/invoices')
+  console.log('PASS invoice landing and inactive navigation')
+
   await page.goto(origin + '/paylab/404')
   await page.getByText('返回应用程序', { exact: true }).click()
   await page.waitForURL(origin + '/paylab/demo/**')
