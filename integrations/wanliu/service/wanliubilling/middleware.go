@@ -373,9 +373,9 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 			return
 		}
 	}
-	_, supportedChat := chatTariffs[requestedModel]
+
 	if !client.cfg.UpstreamSimulator && (mapping.Operation == "chat" || mapping.Operation == "responses") &&
-		(c.Request.URL.Path != "/v1/chat/completions" || !supportedChat) {
+		c.Request.URL.Path != "/v1/chat/completions" {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "unsupported_billable_route"})
 		return
 	}
@@ -395,7 +395,9 @@ func handleBillableModelCall(c *gin.Context, client *Client, apiKey string, mapp
 		return
 	}
 	if !client.cfg.UpstreamSimulator {
-		if mapping.Operation == "chat" {
+		if rate, ok := catalog.nativeRates[modelEntry.ModelID]; ok && rate.Meter.RouteID == route.RouteID && route.MeterVersion == nativeQuotaMeter {
+			handleNativeMetered(c, client, apiKey, rate, rawBody)
+		} else if mapping.Operation == "chat" {
 			handleDeepSeekChat(c, client, apiKey, catalog, modelEntry.ModelID, route, rawBody)
 		} else {
 			handleProductionRoute(c, client, apiKey, catalog, modelEntry, route, rawBody)

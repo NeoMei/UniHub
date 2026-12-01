@@ -1,0 +1,134 @@
+package unihub
+
+import (
+	"context"
+	"database/sql"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func journalTestMeter() routeMeter {
+	return routeMeter{
+		RouteID: "native:test-image", ModelID: "test-image", Operation: "image_generation",
+		Unit: "网关消费额度", MeterVersion: nativeQuotaMeter, RouterRateVersion: "original-version",
+		BaseAmountDecimal: "0.000000123456", MinBillableQty: "1",
+	}
+}
+
+func TestNativeReconcileJournalPrivacy(t *testing.T) {
+	client := NewClient(Config{})
+	for _, dir := range []string{"", "relative"} {
+		_, err := StartNativeReconciler(t.Context(), client, dir)
+		require.Error(t, err)
+		require.Nil(t, client.reconciler)
+	}
+	dir := filepath.Join(t.TempDir(), "journal")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.NoError(t, os.Chmod(dir, 0755))
+	_, err := StartNativeReconciler(t.Context(), client, dir)
+	require.Error(t, err)
+	require.NoError(t, os.Chmod(dir, 0700))
+	require.NoError(t, os.Symlink(filepath.Join(dir, "elsewhere"), filepath.Join(dir, "native-receipts.sqlite")))
+	_, err = StartNativeReconciler(t.Context(), client, dir)
+	require.Error(t, err)
+	require.Nil(t, client.reconciler)
+}
+
+func TestNativeReconcileTrackAndDone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	client := NewClient(Config{})
+	r, err := StartNativeReconciler(t.Context(), client, dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	require.Same(t, r, client.reconciler)
+
+	// The transaction still commits if the caller disconnected after headers.
+	disconnected, cancel := context.WithCancel(t.Context())
+	cancel()
+	meter := journalTestMeter()
+	var writers sync.WaitGroup
+	failures := make(chan error, 16)
+	for range cap(failures) {
+		writers.Go(func() { failures <- r.Track(disconnected, "hold", "ref", "native-id", meter, "CNY") })
+	}
+	writers.Wait()
+	close(failures)
+	for err := range failures {
+		require.NoError(t, err)
+	}
+	var firstDue, nextDue int64
+	require.NoError(t, r.db.QueryRow("SELECT due_ms FROM native_receipts WHERE hold_id = 'hold'").Scan(&firstDue))
+	require.Greater(t, firstDue, time.Now().UnixMilli())
+	require.NoError(t, r.Track(disconnected, "hold", "ref", "native-id", meter, "CNY"))
+	require.Error(t, r.Track(disconnected, "hold", "ref", "other", meter, "CNY"))
+	require.Error(t, r.Track(disconnected, "hold", "other", "native-id", meter, "CNY"))
+	require.Error(t, r.Track(disconnected, "hold", "ref", "native-id", meter, "USD"))
+	meter.BaseAmountDecimal = "0.01"
+	require.Error(t, r.Track(disconnected, "hold", "ref", "native-id", meter, "CNY"))
+	require.NoError(t, r.db.QueryRow("SELECT due_ms FROM native_receipts WHERE hold_id = 'hold'").Scan(&nextDue))
+	require.Equal(t, firstDue, nextDue)
+	require.NoError(t, r.Done(disconnected, "hold"))
+	require.NoError(t, r.Done(disconnected, "hold"))
+	require.ErrorIs(t, r.db.QueryRow("SELECT due_ms FROM native_receipts").Scan(&nextDue), sql.ErrNoRows)
+}
+
+func TestNativeReconcileLeaseAndConcurrentDone(t *testing.T) {
+	reading, release := make(chan struct{}), make(chan struct{})
+	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(reading)
+		<-release
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer native.Close()
+	// Close the gate even if an assertion fails while the request is blocked.
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	cfg := Config{UpstreamBaseURL: native.URL, UpstreamAPIKey: "fake-relay"}
+	dir := filepath.Join(t.TempDir(), "receipts")
+	open := func() *NativeReconciler {
+		db, err := openNativeJournal(t.Context(), dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		return &NativeReconciler{db: db, client: NewClient(cfg)}
+	}
+	first, second := open(), open()
+	handling, finish := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer finish()
+	require.NoError(t, first.Track(handling, "hold", "dispatch", "native", journalTestMeter(), "CNY"))
+	now := time.Now().Add(nativeReceiptGrace + time.Second)
+	worked, err := first.reconcileOne(t.Context(), now)
+	require.NoError(t, err)
+	require.True(t, worked)
+	select {
+	case <-reading:
+		t.Fatal("receipt lookup raced the live response body")
+	default:
+	}
+	finish()
+	lookup := make(chan error, 1)
+	go func() {
+		_, err := first.reconcileOne(t.Context(), now)
+		lookup <- err
+	}()
+	select {
+	case <-reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("receipt lookup did not start")
+	}
+	worked, err = second.reconcileOne(t.Context(), now)
+	require.NoError(t, err)
+	require.False(t, worked, "the live worker already owns this lease")
+	require.NoError(t, second.Done(t.Context(), "hold"))
+	unblock()
+	require.NoError(t, <-lookup)
+	worked, err = second.reconcileOne(t.Context(), now.Add(time.Hour))
+	require.NoError(t, err)
+	require.False(t, worked, "a failed stale attempt must not recreate an acknowledged row")
+}

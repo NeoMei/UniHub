@@ -49,6 +49,8 @@ export async function readRouterCatalog({ appId, kind, region, currency,
     }
     const metered = new Set(routes.map(route => route.modelId));
     return { appId, accountKind: kind, region, currency, routes,
+      ...(['receipt_store_unconfigured', 'receipt_unavailable', 'pricing_unavailable'].includes(payload.nativeMeteringStatus)
+        ? { nativeMeteringStatus: payload.nativeMeteringStatus } : {}),
       unmeteredModelIds: [...new Set(unmeteredModelIds)].filter(id => !metered.has(id)).sort() };
   } catch {
     return { status: 502, error: 'route_catalog_unavailable' };

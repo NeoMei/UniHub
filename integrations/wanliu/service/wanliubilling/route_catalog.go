@@ -87,6 +87,14 @@ func (c *Client) routeCatalog(ctx *gin.Context) {
 	for _, route := range routes {
 		metered[route.ModelID] = true
 	}
+	var receiptStatus string
+	nativeRates, receiptStatus := c.availableNativeRates(ctx.Request.Context())
+	for model, rate := range nativeRates {
+		if enabled[model] && !metered[model] {
+			routes = append(routes, rate.Meter)
+			metered[model] = true
+		}
+	}
 	unmetered := make([]string, 0)
 	for id, available := range enabled {
 		if available && !metered[id] {
@@ -95,5 +103,5 @@ func (c *Client) routeCatalog(ctx *gin.Context) {
 	}
 	sort.Strings(unmetered)
 	sort.Slice(routes, func(i, j int) bool { return routes[i].RouteID < routes[j].RouteID })
-	ctx.JSON(http.StatusOK, gin.H{"region": c.cfg.Region, "currency": c.cfg.Currency, "routes": routes, "unmeteredModelIds": unmetered})
+	ctx.JSON(http.StatusOK, gin.H{"region": c.cfg.Region, "currency": c.cfg.Currency, "routes": routes, "unmeteredModelIds": unmetered, "nativeMeteringStatus": receiptStatus})
 }

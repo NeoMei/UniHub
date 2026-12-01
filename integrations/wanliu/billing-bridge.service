@@ -9,6 +9,10 @@ ExecStart=/opt/unihub/deployments/model-bridge/billing-bridge
 EnvironmentFile=/etc/unihub-models/service.env
 EnvironmentFile=-/etc/unihub-models/paddle.env
 EnvironmentFile=-/etc/unihub-models/native.env
+StateDirectory=unihub-billing-bridge
+StateDirectoryMode=0700
+Environment=UNIHUB_RECEIPT_STATE_DIR=/var/lib/unihub-billing-bridge/receipts
+TimeoutStopSec=260
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

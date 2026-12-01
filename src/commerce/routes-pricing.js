@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isUuid } from '../database.js';
-import { isValidAccountKind, parseEffectiveAt, validateRoutePricingPublishInput } from './validation.js';
+import { isValidAccountKind, parseDecimalScaled12, parseEffectiveAt, validateRoutePricingPublishInput } from './validation.js';
 import { catalogRoutes, matchesRouterContract, readRouterCatalog } from './router-catalog.js';
 import { canManageApp, resolveRoutePricingVersion } from './versions.js';
 
@@ -76,7 +76,13 @@ export function registerRoutePricingRoutes(app, pool, auth, write, isPlatformOpe
     const catalog = await readRouterCatalog({ appId, kind: accountKind, region, currency, routeCatalogUrl, routeCatalogToken });
     if (catalog.error) return reply.code(catalog.status).send({ error: catalog.error });
     const current = new Map(catalog.routes.map(route => [route.routeId, route]));
-    const unavailable = routes.find(route => !matchesRouterContract(route, current.get(route.routeId)));
+    const unavailable = routes.find(route => {
+      const meter = current.get(route.routeId);
+      if (!matchesRouterContract(route, meter)) return true;
+      return route.meterVersion === 'm_native_quota_v1' &&
+        (parseDecimalScaled12(route.baseAmountDecimal) !== parseDecimalScaled12(meter.baseAmountDecimal) ||
+          parseDecimalScaled12(route.minBillableQty) !== parseDecimalScaled12(meter.minBillableQty));
+    });
     if (unavailable) return reply.code(409).send({ error: 'route_catalog_changed', routeId: unavailable.routeId });
 
     const id = randomUUID();

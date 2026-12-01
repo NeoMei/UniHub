@@ -28,6 +28,7 @@ type Config struct {
 	UpstreamSimulator  bool
 	UpstreamBaseURL    string
 	UpstreamAPIKey     string
+	NativeUsageToken   string
 	OCRUpstreamBaseURL string
 	OCRUpstreamAPIKey  string
 	OCRUpstreamPath    string
@@ -81,6 +82,7 @@ func ConfigFromEnv() Config {
 		UpstreamSimulator:  strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_SIMULATOR")) == "true",
 		UpstreamBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_BASE_URL")), "/"),
 		UpstreamAPIKey:     strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_API_KEY")),
+		NativeUsageToken:   strings.TrimSpace(os.Getenv("UNIHUB_NATIVE_USAGE_TOKEN")),
 		OCRUpstreamBaseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_BASE_URL")), "/"),
 		OCRUpstreamAPIKey:  strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_API_KEY")),
 		OCRUpstreamPath:    ocrPath,
@@ -160,7 +162,8 @@ type CatalogModel struct {
 }
 
 type CatalogResponse struct {
-	App struct {
+	nativeRates map[string]nativeTariff
+	App         struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"app"`
@@ -188,6 +191,13 @@ type HoldRequest struct {
 }
 
 type HoldRecord struct {
+	UpstreamRef string `json:"upstreamRef"`
+	ActualUsage struct {
+		NativeRequestID string `json:"nativeRequestId"`
+		DispatchRef     string `json:"dispatchRef"`
+		Qty             *int64 `json:"qty"`
+	} `json:"actualUsage"`
+
 	ID              string `json:"id"`
 	Status          string `json:"status"`
 	AuthorizedUnits string `json:"authorizedUnits"`
@@ -229,13 +239,17 @@ type catalogCacheEntry struct {
 }
 
 type Client struct {
-	cfg            Config
-	httpClient     *http.Client
-	upstreamClient *http.Client
-	routes         map[string]RouteRateSpec
-	mu             sync.RWMutex
-	cache          map[string]catalogCacheEntry
-	syncCount      int64
+	tokenLog          tokenLogCache
+	reconciler        *NativeReconciler
+	lastNativeRates   map[string]nativeTariff
+	nativeRatesReadAt time.Time
+	cfg               Config
+	httpClient        *http.Client
+	upstreamClient    *http.Client
+	routes            map[string]RouteRateSpec
+	mu                sync.RWMutex
+	cache             map[string]catalogCacheEntry
+	syncCount         int64
 }
 
 func NewClient(cfg Config) *Client {
@@ -382,6 +396,16 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 		if err != nil {
 			return nil, err
 		}
+		if !c.cfg.UpstreamSimulator {
+			// The UniHub response already intersects the app version with the live
+			// wholesale catalog. Recheck native capabilities at dispatch as well.
+			for _, m := range res.Models {
+				if slices.ContainsFunc(m.Routes, func(r CatalogRoute) bool { return r.MeterVersion == nativeQuotaMeter }) {
+					res.nativeRates = c.ratesForPublishedCatalog(ctx, res.Models)
+					break
+				}
+			}
+		}
 		visible := make([]CatalogModel, 0, len(res.Models))
 		for _, m := range res.Models {
 			if !enabled[m.ModelID] {
@@ -416,6 +440,10 @@ func (c *Client) supportedProductionRoutes(model CatalogModel, catalog CatalogRe
 	supported := make([]CatalogRoute, 0, len(model.Routes))
 	for _, route := range model.Routes {
 		meter, ok := c.productionMeter(route.RouteID, catalog.Region, catalog.Currency)
+		if !ok && route.MeterVersion == nativeQuotaMeter {
+			rate, found := catalog.nativeRates[model.ModelID]
+			meter, ok = rate.Meter, found && rate.Meter.RouteID == route.RouteID && c.cfg.Currency == catalog.Currency && c.cfg.Region == catalog.Region
+		}
 		if ok && meter.ModelID == model.ModelID && meter.Operation == route.Operation && meter.Unit == route.Unit &&
 			meter.MeterVersion == route.MeterVersion && meter.RouterRateVersion == route.RouterRateVersion {
 			supported = append(supported, route)
