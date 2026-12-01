@@ -1,8 +1,8 @@
 diff --git a/controller/model_management_test.go b/controller/model_management_test.go
-index a66668162..a9e452fd7 100644
+index a66668162..e717e6931 100644
 --- a/controller/model_management_test.go
 +++ b/controller/model_management_test.go
-@@ -668,6 +668,56 @@ export function parseTaskResult() { return {}; }
+@@ -668,6 +668,58 @@ export function parseTaskResult() { return {}; }
  				require.True(t, detail.Success)
  				assert.Equal(t, model.ModelSquarePartial, detail.Data.SquareState)
  			})
@@ -10,8 +10,8 @@ index a66668162..a9e452fd7 100644
 +				const canonical = "deepseek-flash"
 +				const economy = "deepseek-v4-1-flash-economy-261017"
 +				const pro = "deepseek-v4-pro"
-+				aliases := []string{"deepseek-v4-1-flash-261017", "deepseek-v4.1-flash-1017", "vanchin/deepseek-v4.1-flash-1017"}
-+				channel := model.Channel{Name: "Flash listing", Key: "fixture", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: strings.Join(append([]string{canonical, economy, pro}, aliases...), ",")}
++				aliases := []string{"deepseek-v4-1-flash-261017", "deepseek-v4.1-flash-1017", "vanchin/deepseek-v4.1-flash-1017", economy}
++				channel := model.Channel{Name: "Flash listing", Key: "fixture", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: strings.Join(append([]string{canonical, pro}, aliases...), ",")}
 +				require.NoError(t, channel.Insert())
 +				t.Cleanup(func() {
 +					require.NoError(t, db.Where("channel_id = ?", channel.Id).Delete(&model.Ability{}).Error)
@@ -40,10 +40,11 @@ index a66668162..a9e452fd7 100644
 +					require.Equal(t, aliases, row.CompatibilityIDs)
 +				}
 +				require.Empty(t, search("keyword="+aliases[2]+"&p=2&page_size=1", 1))
-+				require.Len(t, search("keyword=DeepSeek%20V4.1%20Flash", 2), 2)
-+				require.Equal(t, economy, search("keyword=economy", 1)[0].ModelName)
++				require.Equal(t, canonical, search("keyword=DeepSeek%20V4.1%20Flash", 1)[0].ModelName)
++				require.Equal(t, canonical, search("keyword=DeepSeek%20V4.1%20Flash%20Economy", 1)[0].ModelName)
++				require.Equal(t, canonical, search("keyword=economy", 1)[0].ModelName)
 +				require.Equal(t, pro, search("keyword="+pro, 1)[0].ModelName)
-+				require.Len(t, search("keyword=deepseek&square_state=visible", 3), 3)
++				require.Len(t, search("keyword=deepseek&square_state=visible", 2), 2)
 +				meta := model.Model{ModelName: canonical, Status: 1}
 +				require.NoError(t, meta.Insert())
 +				require.Equal(t, meta.Id, search("keyword="+aliases[0]+"&status=enabled", 1)[0].Id)
@@ -53,14 +54,15 @@ index a66668162..a9e452fd7 100644
 +				require.NoError(t, override.Insert())
 +				require.Equal(t, override.Id, search("keyword="+aliases[0], 1)[0].Id)
 +				require.Equal(t, aliases[1:], search("keyword="+canonical, 1)[0].CompatibilityIDs)
-+				require.NoError(t, db.Model(&channel).Update("models", aliases[2]).Error)
++				require.NoError(t, db.Model(&channel).Update("models", aliases[2]+","+economy).Error)
 +				require.Equal(t, aliases[2], search("keyword="+aliases[2], 1)[0].ModelName)
++				require.Equal(t, economy, search("keyword=DeepSeek%20V4.1%20Flash%20Economy", 1)[0].ModelName)
 +			})
  			t.Run("channel_model_listing", func(t *testing.T) {
  				exact := model.Model{ModelName: "listing-exact", Status: 1, SyncOfficial: 1}
  				catalog := model.Model{ModelName: "listing-catalog", Status: 1}
 diff --git a/model/model_meta.go b/model/model_meta.go
-index aad115ed3..a5084ca6b 100644
+index aad115ed3..e9ca962c7 100644
 --- a/model/model_meta.go
 +++ b/model/model_meta.go
 @@ -2,6 +2,7 @@ package model
@@ -81,21 +83,24 @@ index aad115ed3..a5084ca6b 100644
  	MatchedModels []string `json:"matched_models,omitempty" gorm:"-"`
  	MatchedCount  int      `json:"matched_count,omitempty" gorm:"-"`
  
-@@ -187,30 +191,69 @@ func GetConfiguredModelChannels() (map[string][]int, error) {
+@@ -187,30 +191,76 @@ func GetConfiguredModelChannels() (map[string][]int, error) {
  	return configured, nil
  }
  
 +const flashCatalogID = "deepseek-flash"
 +
++const flashEconomyID = "deepseek-v4-1-flash-economy-261017"
++
 +var flashCompatibilityIDs = []string{
 +	"deepseek-v4-1-flash-261017",
 +	"deepseek-v4.1-flash-1017",
 +	"vanchin/deepseek-v4.1-flash-1017",
++	flashEconomyID,
 +}
 +
 +var flashCatalogLabels = map[string]string{
-+	flashCatalogID:                       "DeepSeek V4.1 Flash",
-+	"deepseek-v4-1-flash-economy-261017": "DeepSeek V4.1 Flash Economy",
++	flashCatalogID: "DeepSeek V4.1 Flash",
++	flashEconomyID: "DeepSeek V4.1 Flash Economy",
 +}
 +
  // SearchModelsWithChannels augments metadata with concrete configured names.
@@ -139,7 +144,11 @@ index aad115ed3..a5084ca6b 100644
 +	var extraNames []string
 +	for name, label := range flashCatalogLabels {
 +		if strings.Contains(strings.ToLower(label), term) {
-+			extraNames = append(extraNames, name)
++			if slices.Contains(aliases, name) {
++				extraNames = append(extraNames, flashCatalogID)
++			} else {
++				extraNames = append(extraNames, name)
++			}
  		}
 -		for _, name := range exactNames {
 -			delete(configured, name)
@@ -164,7 +173,7 @@ index aad115ed3..a5084ca6b 100644
  				names = append(names, name)
  			}
  		}
-@@ -219,6 +262,14 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
+@@ -219,6 +269,14 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
  			records = append(records, &Model{ModelName: name, NameRule: NameRuleExact})
  		}
  	}
@@ -179,7 +188,7 @@ index aad115ed3..a5084ca6b 100644
  	total := len(records)
  	if offset < 0 {
  		offset = 0
-@@ -484,11 +535,19 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
+@@ -484,11 +542,19 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
  }
  
  func SearchModels(keyword string, vendor string, status string, syncOfficial string, offset int, limit int) ([]*Model, int64, error) {
