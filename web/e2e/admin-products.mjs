@@ -96,20 +96,24 @@ export async function verifyProductWorkflow({ app, pool, operator }) {
     await page.getByRole('link', { name: '统一用户目录' }).click();
     await page.getByRole('cell', { name: 'operator@example.test' }).waitFor();
     await page.getByRole('link', { name: '返回子系统对接' }).click();
+    let routes = [{ routeId: 'ali:text-embedding-v4', modelId: 'text-embedding-v4', operation: 'embedding', unit: '1K tokens',
+      meterVersion: 'm_ali_emb_v4', routerRateVersion: 'r_ali_v1', minBillableQty: '0.04', baseAmountDecimal: '0.0005' }];
+    let unmeteredModelIds = ['glm-5.3', 'k3.1-pro'];
+    await page.route('**/route-pricing/catalog?*', route => route.fulfill({ json: { routes, unmeteredModelIds } }));
     await page.getByRole('link', { name: '管理模型路由与售价' }).click();
     await page.getByRole('heading', { name: '模型路由与售价' }).waitFor();
-    let unmeteredModelIds = ['glm-5.3', 'k3.1-pro'];
-    await page.route('**/route-pricing/catalog?*', route => route.fulfill({
-      json: { routes: [], unmeteredModelIds },
-    }));
-    const syncModels = button('从 LLMRouter 拉取可路由模型');
-    await syncModels.click();
     await page.getByText('glm-5.3', { exact: true }).waitFor();
     await page.getByText('k3.1-pro', { exact: true }).waitFor();
-    assert.equal(await button('发布不可变定价版本').isDisabled(), true);
+    const embedding = page.getByRole('checkbox', { name: '启用 ali:text-embedding-v4' });
+    await embedding.waitFor();
+    assert.equal(await page.getByRole('checkbox', { name: '启用 ali:gte-rerank-v2' }).count(), 0);
+    await embedding.check();
+    routes = [];
     unmeteredModelIds = [];
-    await syncModels.click();
+    await button('从 LLMRouter 拉取可路由模型').click();
+    await embedding.waitFor({ state: 'detached' });
     await page.getByText('k3.1-pro', { exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await button('发布不可变定价版本').isDisabled(), true);
     await page.setViewportSize({ width: 390, height: 844 });
     for (const path of ['/', '/console', '/console/store', '/console/wallet', '/console/keys']) {
       await page.goto(origin + path);

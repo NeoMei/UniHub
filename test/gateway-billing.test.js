@@ -31,6 +31,7 @@ async function fixture(t, {
   const clientId = 'unihub-3-test';
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
   let attempt;
+  const gatewayRoutes = [];
   let issuer;
   let subject = 'operator';
   const experience = mockExperience((url) => { attempt = url; }, 'valid-code');
@@ -40,6 +41,7 @@ async function fixture(t, {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
     };
+    if (request.url.startsWith('/route-catalog?')) return send(200, { region, currency, routes: gatewayRoutes });
     if (request.url === '/oidc/.well-known/openid-configuration') {
       return send(200, {
         issuer, authorization_endpoint: `${issuer}/auth`, token_endpoint: `${issuer}/token`,
@@ -91,6 +93,7 @@ async function fixture(t, {
   }
 
   const app = await buildApp({
+    routeCatalogUrl: new URL('/route-catalog', issuer).href,
     origin: new URL('http://127.0.0.1:14000'), issuer: new URL(issuer), clientId,
     clientSecret: 'fixture-client-secret', sessionKey: randomBytes(32),
     pool, region, currency, operatorSubjects: new Set(['operator']),
@@ -143,7 +146,7 @@ async function fixture(t, {
     });
   }
 
-  return { app, pool, signIn, req, gw, topUp };
+  return { app, pool, gatewayRoutes, signIn, req, gw, topUp };
 }
 
 test('Stage 3: 统一网关 Key、两层精算 (135→90/45 & 5类云API)、锁版隔夜调价、超额平台差与 402 拒截断', async (t) => {
@@ -171,16 +174,17 @@ test('Stage 3: 统一网关 Key、两层精算 (135→90/45 & 5类云API)、锁�
   });
 
   // Update personal route pricing on seedream-4.0 to 0.90 multiplier matching example
+  ctx.gatewayRoutes.push(
+    { modelId: 'text-embedding-v4', routeId: 'ali:text-embedding-v4', operation: 'embedding', unit: '1K tokens', minBillableQty: '0.04', meterVersion: 'm_ali_emb_v4', routerRateVersion: 'r_ali_v1', baseAmountDecimal: '0.0005', unihubMultiplier: '1.00' },
+    { modelId: 'gte-rerank-v2', routeId: 'ali:gte-rerank-v2', operation: 'rerank', unit: '1K tokens', minBillableQty: '0.1', meterVersion: 'm_ali_rerank_v2', routerRateVersion: 'r_ali_v1', baseAmountDecimal: '0.001', unihubMultiplier: '1.10' },
+    { modelId: 'seedream-4.0', routeId: 'volc:seedream-4.0', operation: 'image_generation', unit: '张', minBillableQty: '1', meterVersion: 'm_volc_seedream_v1', routerRateVersion: 'r_volc_v1', baseAmountDecimal: '0.25', unihubMultiplier: '0.90' },
+    { modelId: 'qwen3-vl-embedding', routeId: 'ali:qwen3-vl-embedding', operation: 'multimodal_embedding', unit: '1K tokens', minBillableQty: '0.1', meterVersion: 'm_ali_vl_emb_v1', routerRateVersion: 'r_ali_v1', baseAmountDecimal: '0.002', unihubMultiplier: '1.10' },
+    { modelId: 'paddleocr-vl', routeId: 'baidu:paddleocr-vl', operation: 'ocr_parse', unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_vl_v1', routerRateVersion: 'r_baidu_v1', baseAmountDecimal: '0.03', unihubMultiplier: '1.20' },
+  );
   await ctx.req(operator, 'POST', `/api/admin/apps/${swApp.id}/route-pricing/publish`, {
     accountKind: 'personal',
     creditsPerCurrency: 200,
-    routes: [
-      { modelId: 'text-embedding-v4', routeId: 'ali:text-embedding-v4', operation: 'embedding', unit: '1K tokens', minBillableQty: '0.04', meterVersion: 'm_ali_emb_v4', routerRateVersion: 'r_ali_v1', baseAmountDecimal: '0.0005', unihubMultiplier: '1.00' },
-      { modelId: 'gte-rerank-v2', routeId: 'ali:gte-rerank-v2', operation: 'rerank', unit: '1K tokens', minBillableQty: '0.1', meterVersion: 'm_ali_rerank_v2', routerRateVersion: 'r_ali_v1', baseAmountDecimal: '0.001', unihubMultiplier: '1.10' },
-      { modelId: 'seedream-4.0', routeId: 'volc:seedream-4.0', operation: 'image_generation', unit: '张', minBillableQty: '1', meterVersion: 'm_volc_seedream_v1', routerRateVersion: 'r_volc_v1', baseAmountDecimal: '0.25', unihubMultiplier: '0.90' },
-      { modelId: 'qwen3-vl-embedding', routeId: 'ali:qwen3-vl-embedding', operation: 'multimodal_embedding', unit: '1K tokens', minBillableQty: '0.1', meterVersion: 'm_ali_vl_emb_v1', routerRateVersion: 'r_ali_v1', baseAmountDecimal: '0.002', unihubMultiplier: '1.10' },
-      { modelId: 'paddleocr-vl', routeId: 'baidu:paddleocr-vl', operation: 'ocr_parse', unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_vl_v1', routerRateVersion: 'r_baidu_v1', baseAmountDecimal: '0.03', unihubMultiplier: '1.20' },
-    ],
+    routes: ctx.gatewayRoutes,
   });
 
   await ctx.topUp(user, 9900, 'topup-gw-1');

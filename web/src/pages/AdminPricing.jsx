@@ -8,6 +8,7 @@ import './admin-apps-pricing.css';
 const messages = {
   route_catalog_not_configured: '尚未配置 LLMRouter 计量目录地址，请联系平台管理员。',
   route_catalog_unavailable: '无法读取 LLMRouter 计量目录，请检查网关连接后重试。',
+  route_catalog_changed: '网关路由或计量版本已变化，请刷新目录并核对定价。',
   invalid_route_catalog: '网关目录缺少有效的路由计量字段，或账区、币种不匹配。',
   invalid_metering_manifest: '请核对清单的账区、币种和逐路由计量字段，支持 1–200 条路由。',
   app_forbidden: '没有此应用的运营权限。',
@@ -154,15 +155,27 @@ function RouteRow({ route, latest, synced, ratio, currency, update }) {
   </tr>;
 }
 
-function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
+function reconcileRoutes(current, previous) {
+  const byId = new Map(previous.map(route => [route.routeId, route]));
+  return current.map(route => {
+    const saved = byId.get(route.routeId);
+    if (saved && saved.modelId === route.modelId && saved.operation === route.operation && saved.unit === route.unit) {
+      return saved;
+    }
+    return { ...route, enabled: false, unihubMultiplier: '1', entitlementFilter: '' };
+  });
+}
+
+function PricingEditor({ data, initialCatalog, appId, kind, csrf, onPublished, reload }) {
   const active = data.activeVersion;
   const path = `/api/admin/apps/${appId}/route-pricing`;
   const [ratio, setRatio] = useState(String(active?.creditsPerCurrency ?? ''));
   const [fxVersion, setFxVersion] = useState(active?.fxVersion || 'fx_native_v1');
   const [draftSource, setDraftSource] = useState('');
   const [date, setDate] = useState('');
-  const [routes, setRoutes] = useState(() => (active?.routesSnapshot ?? []).map(r => ({ ...r, enabled: true })));
-  const [catalog, setCatalog] = useState(null);
+  const [routes, setRoutes] = useState(() => reconcileRoutes(initialCatalog.routes,
+    (active?.routesSnapshot ?? []).map(r => ({ ...r, enabled: true }))));
+  const [catalog, setCatalog] = useState(initialCatalog);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [syncMessage, setSyncMessage] = useState('');
@@ -177,8 +190,8 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
   const normalized = validation.value;
   const dirty = Boolean(date || ratio !== String(active?.creditsPerCurrency ?? '') ||
     enabled.length !== (active?.routesSnapshot.length ?? 0) ||
-    enabled.some((r, i) => {
-      const before = active?.routesSnapshot[i];
+    enabled.some(r => {
+      const before = active?.routesSnapshot.find(old => old.routeId === r.routeId);
       return !before || ['routeId', 'modelId', 'operation', 'unit', 'minBillableQty', 'meterVersion', 'routerRateVersion',
         'baseAmountDecimal', 'unihubMultiplier', 'entitlementFilter'].some(k => (r[k] || '') !== (before[k] || ''));
     }));
@@ -196,21 +209,13 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
     try {
       const { data: fresh } = await apiRequest(`${path}/catalog?kind=${kind}`);
       setCatalog(fresh);
-      setRoutes(previous => {
-        // Drop only unselected candidates from a previous catalog. Published routes
-        // and rows the operator already enabled or edited keep their pinned data.
-        const ids = new Set(fresh.routes.map(r => r.routeId));
-        const retained = previous.filter(r => !r.fromCatalog || r.enabled || r.edited || ids.has(r.routeId));
-        const existing = new Set(retained.map(r => r.routeId));
-        return [...retained, ...fresh.routes.filter(r => !existing.has(r.routeId))
-          .map(r => ({ ...r, fromCatalog: true, enabled: false, unihubMultiplier: '1', entitlementFilter: '' }))];
-      });
+      setRoutes(previous => reconcileRoutes(fresh.routes, previous));
       const modelCount = new Set(fresh.routes.map(r => r.modelId)).size + fresh.unmeteredModelIds.length;
       setSyncMessage(`网关返回 ${modelCount} 个模型，${fresh.routes.length} 条已计量路由，${fresh.unmeteredModelIds.length} 个模型待接入计量。`);
     } catch (e) { setCatalog(null); setError(issue(e.code)); } finally { setBusy(''); }
   }
   async function publish() {
-    if (!normalized || busy || !dirty) return;
+    if (!catalog || !normalized || busy || !dirty) return;
     setError(''); setBusy('publish');
     try {
       const { data: result } = await apiRequest(`${path}/publish`, {
@@ -228,7 +233,7 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
         {active && <code title="当前线上生效版本">{active.versionCode}</code>}
       </div><div className="ap-actions">
         <button className="admin-action" onClick={sync} disabled={Boolean(busy)}>{busy === 'sync' ? '正在拉取…' : '从 LLMRouter 拉取可路由模型'}</button>
-        <button className="admin-action primary" onClick={publish} disabled={!normalized || !dirty || Boolean(busy)}>{busy === 'publish' ? '正在发布…' : '发布不可变定价版本'}</button>
+        <button className="admin-action primary" onClick={publish} disabled={!catalog || !normalized || !dirty || Boolean(busy)}>{busy === 'publish' ? '正在发布…' : '发布不可变定价版本'}</button>
       </div></div>
       <fieldset className="ap-pricing-fields ap-divider" disabled={Boolean(busy)}>
         <label className="admin-field"><span>金额换积分比例（每 1 {data.currency}）</span><input type="number" min="1" max="1000000" step="1" value={ratio} onChange={e => setRatio(e.target.value)} /></label>
@@ -240,7 +245,7 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
       {syncMessage && <p role="status" className="ap-muted">{syncMessage}</p>}
       {draftSource && <p role="status" className="ap-muted">草稿来源 · {draftSource}</p>}
     </section>
-    <section className="ap-panel ap-table-panel ap-stack">
+    {catalog && <section className="ap-panel ap-table-panel ap-stack">
       <header className="ap-row"><h2>可路由模型与二层定价表 <span className="admin-count">{enabled.length} / {routes.length} 已启用</span></h2>
         <span className="ap-muted">对客积分 = 一层基础价 × 售价系数 × 换算比例</span></header>
       {routes.length ? <fieldset disabled={Boolean(busy)} className="ap-table-scroll"><table>
@@ -248,34 +253,35 @@ function PricingEditor({ data, appId, kind, csrf, onPublished, reload }) {
         <tbody>{routes.map(r => <RouteRow key={r.routeId} route={r} latest={gateway.get(r.routeId)} synced={catalog !== null} currency={data.currency} ratio={Number(ratio)}
           update={change => update(r.routeId, { ...change, edited: true })} />)}</tbody>
       </table></fieldset> : <p className="admin-empty">当前没有定价路由。</p>}
-      {!active && !routes.length && <fieldset disabled={Boolean(busy)}><FirstVersion appId={appId} kind={kind} currency={data.currency} region={data.region} csrf={csrf} busy={Boolean(busy)} onBusy={setBusy}
+      {!active && <fieldset disabled={Boolean(busy)}><FirstVersion appId={appId} kind={kind} currency={data.currency} region={data.region} csrf={csrf} busy={Boolean(busy)} onBusy={setBusy}
         onImport={({ routes: imported, ratio: sourceRatio, fxVersion: fx, source }) => {
-          setError(''); setSyncMessage(''); setCatalog(null); setDraftSource(source);
+          setError(''); setSyncMessage(''); setDraftSource(source);
           if (sourceRatio) setRatio(String(sourceRatio));
           if (fx) setFxVersion(fx);
-          setRoutes(imported.map(r => ({ ...r, enabled: true, unihubMultiplier: r.unihubMultiplier ?? '1' })));
+          setRoutes(reconcileRoutes(catalog.routes, imported.map(r => ({ ...r, enabled: true, unihubMultiplier: r.unihubMultiplier ?? '1' }))));
         }} /></fieldset>}
       <p className="ap-muted">升级锁版并发布后，新预扣使用新费率。在途调用继续按原授权快照结算。</p>
-    </section>
+    </section>}
     {catalog?.unmeteredModelIds.length > 0 && <section className="ap-panel ap-stack">
       <h2>待接入计量的网关模型 <span className="admin-count">{catalog.unmeteredModelIds.length}</span></h2>
       <p className="ap-muted">这些模型已在 LLMRouter 中可见。万流计费桥提供计量单位和费率版本后，即可在此配置应用售价。</p>
       <ul className="ap-discovered-models">{catalog.unmeteredModelIds.map(id => <li key={id}><code>{id}</code></li>)}</ul>
     </section>}
-    <section className="ap-panel ap-stack"><header className="ap-row"><h2>定价版本快照预览</h2><span className="ap-tag">{enabled.length} 条启用路由</span></header>
+    {catalog && <section className="ap-panel ap-stack"><header className="ap-row"><h2>定价版本快照预览</h2><span className="ap-tag">{enabled.length} 条启用路由</span></header>
       {snapshot ? <>{snapshot.effectiveAt === null && <p className="ap-muted">立即生效，服务器在发布时写入生效时刻。</p>}
         <pre>{JSON.stringify(snapshot, null, 2)}</pre></> : <p className="ap-inset">配置通过校验后可预览将要发布的快照。</p>}
-    </section>
+    </section>}
   </div>;
 }
 
 function ScopePricing({ appId, kind, session, refreshHistory }) {
   const query = useRead(`/api/admin/apps/${appId}/route-pricing?kind=${kind}`);
+  const live = useRead(`/api/admin/apps/${appId}/route-pricing/catalog?kind=${kind}`);
   const [published, setPublished] = useState(null);
   return <div className="admin-ap ap-stack">
     {published && <p className="ap-note good" role="status">已发布 {published.versionCode} · 生效时刻 {formatDateTime(published.effectiveAt)}</p>}
-    {query.data ? <PricingEditor data={query.data} appId={appId} kind={kind} csrf={session.csrf} reload={query.retry}
-      onPublished={v => { setPublished(v); refreshHistory(); }} /> : <ReadState query={query} />}
+    {!query.data ? <ReadState query={query} /> : !live.data ? <ReadState query={live} /> : <PricingEditor data={query.data} initialCatalog={live.data} appId={appId} kind={kind} csrf={session.csrf} reload={() => { query.retry(); live.retry(); }}
+      onPublished={v => { setPublished(v); refreshHistory(); }} />}
   </div>;
 }
 

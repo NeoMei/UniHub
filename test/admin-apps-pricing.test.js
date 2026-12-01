@@ -84,6 +84,9 @@ test('registration grants, scoped catalog sync, and immutable pricing readback',
   assert.equal(saved.json().version.routesSnapshot[0].minLedgerUnits, '1');
   assert.equal((await request(operator, 'GET', pricing + '?kind=personal')).json().activeVersion, null);
   payload = { ...payload, routes: [{ ...route, routerRateVersion: 'rate-2' }] };
+  assert.equal((await publish([{ ...route, unihubMultiplier: '1' }])).json().error, 'route_catalog_changed');
+  payload = { ...payload, routes: [], unmeteredModelIds: [route.modelId] };
+  assert.equal((await publish([{ ...route, unihubMultiplier: '1' }])).statusCode, 409);
   await request(operator, 'GET', pricing + '/catalog');
   assert.equal((await request(operator, 'GET', pricing + '?kind=enterprise')).json().activeVersion.routesSnapshot[0].routerRateVersion, 'rate-1');
   for (const invalid of [{ ...payload, unmeteredModelIds: [null] }, { ...payload, currency: 'USD' }, { ...payload, routes: [route, route] }, { ...payload, routes: [{ modelId: 'id-only' }] }]) {

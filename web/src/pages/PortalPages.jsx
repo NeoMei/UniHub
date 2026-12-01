@@ -660,7 +660,11 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
 
 export function ModelsPage({ session, publicApps }) {
   const [appId, setAppId] = useState(publicApps[0]?.id ?? '');
-  const [catalog, setCatalog] = useState(null);
+  const [request, setRequest] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const accountId = session.activeAccountId;
+  const current = request?.appId === appId && request.accountId === accountId ? request : null;
+  const catalog = current?.catalog;
 
   useEffect(() => {
     if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
@@ -668,10 +672,13 @@ export function ModelsPage({ session, publicApps }) {
 
   useEffect(() => {
     if (!appId) return;
+    let active = true;
+    setRequest(null);
     apiRequest(`/api/catalog/models?appId=${encodeURIComponent(appId)}`)
-      .then((res) => setCatalog(res.data))
-      .catch(() => setCatalog(null));
-  }, [appId, session.activeAccountId]);
+      .then(({ data }) => { if (active) setRequest({ appId, accountId, catalog: data }); })
+      .catch(() => { if (active) setRequest({ appId, accountId, error: true }); });
+    return () => { active = false; };
+  }, [appId, accountId, attempt]);
 
   return (
     <div className="space-y-6">
@@ -685,6 +692,9 @@ export function ModelsPage({ session, publicApps }) {
         </select>
       </div>
 
+      {appId && !current && <p role="status">正在读取模型目录…</p>}
+      {current?.error && <p role="alert">读取模型目录失败。 <button onClick={() => setAttempt(n => n + 1)}>重试</button></p>}
+      {catalog?.hasAppSeat && !catalog.models.length && <p>当前应用没有可用的已定价模型。</p>}
       {catalog && !catalog.hasAppSeat && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
           当前企业在所选应用下尚未为您分配有效席位，请联系企业管理员授权后再调用模型目录。
