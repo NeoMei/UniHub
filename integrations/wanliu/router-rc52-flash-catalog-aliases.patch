@@ -1,0 +1,365 @@
+diff --git a/controller/model_management_test.go b/controller/model_management_test.go
+index a66668162..a9e452fd7 100644
+--- a/controller/model_management_test.go
++++ b/controller/model_management_test.go
+@@ -668,6 +668,56 @@ export function parseTaskResult() { return {}; }
+ 				require.True(t, detail.Success)
+ 				assert.Equal(t, model.ModelSquarePartial, detail.Data.SquareState)
+ 			})
++			t.Run("flash_catalog_aliases", func(t *testing.T) {
++				const canonical = "deepseek-flash"
++				const economy = "deepseek-v4-1-flash-economy-261017"
++				const pro = "deepseek-v4-pro"
++				aliases := []string{"deepseek-v4-1-flash-261017", "deepseek-v4.1-flash-1017", "vanchin/deepseek-v4.1-flash-1017"}
++				channel := model.Channel{Name: "Flash listing", Key: "fixture", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: strings.Join(append([]string{canonical, economy, pro}, aliases...), ",")}
++				require.NoError(t, channel.Insert())
++				t.Cleanup(func() {
++					require.NoError(t, db.Where("channel_id = ?", channel.Id).Delete(&model.Ability{}).Error)
++					require.NoError(t, db.Delete(&channel).Error)
++					require.NoError(t, db.Unscoped().Where("model_name IN ?", []string{canonical, aliases[0]}).Delete(&model.Model{}).Error)
++					model.RefreshPricing()
++				})
++				search := func(query string, count int) []model.Model {
++					t.Helper()
++					var response struct {
++						Success bool
++						Data    struct {
++							Items []model.Model
++							Total int
++						}
++					}
++					modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?include_channel_models=true&"+query, nil, &response)
++					require.True(t, response.Success)
++					require.Equal(t, count, response.Data.Total)
++					return response.Data.Items
++				}
++				for _, alias := range aliases {
++					row := search("keyword="+alias, 1)[0]
++					require.Equal(t, canonical, row.ModelName)
++					require.Equal(t, "DeepSeek V4.1 Flash", row.DisplayName)
++					require.Equal(t, aliases, row.CompatibilityIDs)
++				}
++				require.Empty(t, search("keyword="+aliases[2]+"&p=2&page_size=1", 1))
++				require.Len(t, search("keyword=DeepSeek%20V4.1%20Flash", 2), 2)
++				require.Equal(t, economy, search("keyword=economy", 1)[0].ModelName)
++				require.Equal(t, pro, search("keyword="+pro, 1)[0].ModelName)
++				require.Len(t, search("keyword=deepseek&square_state=visible", 3), 3)
++				meta := model.Model{ModelName: canonical, Status: 1}
++				require.NoError(t, meta.Insert())
++				require.Equal(t, meta.Id, search("keyword="+aliases[0]+"&status=enabled", 1)[0].Id)
++				require.Empty(t, search("keyword="+aliases[0]+"&status=disabled", 0))
++				// Explicit operator policy remains directly editable.
++				override := model.Model{ModelName: aliases[0], Status: 0}
++				require.NoError(t, override.Insert())
++				require.Equal(t, override.Id, search("keyword="+aliases[0], 1)[0].Id)
++				require.Equal(t, aliases[1:], search("keyword="+canonical, 1)[0].CompatibilityIDs)
++				require.NoError(t, db.Model(&channel).Update("models", aliases[2]).Error)
++				require.Equal(t, aliases[2], search("keyword="+aliases[2], 1)[0].ModelName)
++			})
+ 			t.Run("channel_model_listing", func(t *testing.T) {
+ 				exact := model.Model{ModelName: "listing-exact", Status: 1, SyncOfficial: 1}
+ 				catalog := model.Model{ModelName: "listing-catalog", Status: 1}
+diff --git a/model/model_meta.go b/model/model_meta.go
+index aad115ed3..a5084ca6b 100644
+--- a/model/model_meta.go
++++ b/model/model_meta.go
+@@ -2,6 +2,7 @@ package model
+ 
+ import (
+ 	"errors"
++	"slices"
+ 	"sort"
+ 	"strconv"
+ 	"strings"
+@@ -52,6 +53,9 @@ type Model struct {
+ 	QuotaTypes    []int          `json:"quota_types,omitempty" gorm:"-"`
+ 	NameRule      int            `json:"name_rule" gorm:"default:0"`
+ 
++	DisplayName      string   `json:"display_name,omitempty" gorm:"-"`
++	CompatibilityIDs []string `json:"compatibility_ids,omitempty" gorm:"-"`
++
+ 	MatchedModels []string `json:"matched_models,omitempty" gorm:"-"`
+ 	MatchedCount  int      `json:"matched_count,omitempty" gorm:"-"`
+ 
+@@ -187,30 +191,69 @@ func GetConfiguredModelChannels() (map[string][]int, error) {
+ 	return configured, nil
+ }
+ 
++const flashCatalogID = "deepseek-flash"
++
++var flashCompatibilityIDs = []string{
++	"deepseek-v4-1-flash-261017",
++	"deepseek-v4.1-flash-1017",
++	"vanchin/deepseek-v4.1-flash-1017",
++}
++
++var flashCatalogLabels = map[string]string{
++	flashCatalogID:                       "DeepSeek V4.1 Flash",
++	"deepseek-v4-1-flash-economy-261017": "DeepSeek V4.1 Flash Economy",
++}
++
+ // SearchModelsWithChannels augments metadata with concrete configured names.
+ // Synthetic rows never persist and never affect the public pricing catalog.
+ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offset, limit int) ([]*Model, int64, error) {
+-	records, _, err := SearchModels(keyword, vendor, status, syncOfficial, 0, -1)
++	configured, err := GetConfiguredModelChannels()
+ 	if err != nil {
+ 		return nil, 0, err
+ 	}
+-	_, filterStatus := parseModelStatusFilter(status)
+-	_, filterSync := parseModelSyncFilter(syncOfficial)
+-	if !filterStatus && !filterSync && (vendor == "" || vendor == "0") {
+-		configured, err := GetConfiguredModelChannels()
+-		if err != nil {
+-			return nil, 0, err
++	var exactNames []string
++	if err := DB.Model(&Model{}).Where("name_rule = ?", NameRuleExact).Pluck("model_name", &exactNames).Error; err != nil {
++		return nil, 0, err
++	}
++
++	// A compatibility ID with its own metadata must remain editable. Fold
++	// channel-only names only while the canonical route is configured.
++	_, hasFlashRoute := configured[flashCatalogID]
++	for _, name := range exactNames {
++		delete(configured, name)
++	}
++	var aliases []string
++	if hasFlashRoute {
++		for _, alias := range flashCompatibilityIDs {
++			if _, ok := configured[alias]; ok {
++				aliases = append(aliases, alias)
++				delete(configured, alias)
++			}
+ 		}
+-		var exactNames []string
+-		if err := DB.Model(&Model{}).Where("name_rule = ?", NameRuleExact).Pluck("model_name", &exactNames).Error; err != nil {
+-			return nil, 0, err
++	}
++	term := strings.ToLower(keyword)
++	var extraNames []string
++	for name, label := range flashCatalogLabels {
++		if strings.Contains(strings.ToLower(label), term) {
++			extraNames = append(extraNames, name)
+ 		}
+-		for _, name := range exactNames {
+-			delete(configured, name)
++	}
++	for _, alias := range aliases {
++		if strings.Contains(alias, term) {
++			extraNames = append(extraNames, flashCatalogID)
++			break
+ 		}
++	}
++	records, _, err := searchModels(keyword, vendor, status, syncOfficial, 0, -1, extraNames)
++	if err != nil {
++		return nil, 0, err
++	}
++	_, filterStatus := parseModelStatusFilter(status)
++	_, filterSync := parseModelSyncFilter(syncOfficial)
++	if !filterStatus && !filterSync && (vendor == "" || vendor == "0") {
+ 		names := make([]string, 0, len(configured))
+ 		for name := range configured {
+-			if keyword == "" || strings.Contains(strings.ToLower(name), strings.ToLower(keyword)) {
++			if strings.Contains(strings.ToLower(name), term) || slices.Contains(extraNames, name) {
+ 				names = append(names, name)
+ 			}
+ 		}
+@@ -219,6 +262,14 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
+ 			records = append(records, &Model{ModelName: name, NameRule: NameRuleExact})
+ 		}
+ 	}
++	for _, row := range records {
++		if row.NameRule == NameRuleExact {
++			row.DisplayName = flashCatalogLabels[row.ModelName]
++			if row.ModelName == flashCatalogID {
++				row.CompatibilityIDs = aliases
++			}
++		}
++	}
+ 	total := len(records)
+ 	if offset < 0 {
+ 		offset = 0
+@@ -484,11 +535,19 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
+ }
+ 
+ func SearchModels(keyword string, vendor string, status string, syncOfficial string, offset int, limit int) ([]*Model, int64, error) {
++	return searchModels(keyword, vendor, status, syncOfficial, offset, limit, nil)
++}
++
++func searchModels(keyword, vendor, status, syncOfficial string, offset, limit int, extraNames []string) ([]*Model, int64, error) {
+ 	var models []*Model
+ 	db := DB.Model(&Model{})
+ 	if keyword != "" {
+ 		like := "%" + keyword + "%"
+-		db = db.Where("model_name LIKE ? OR description LIKE ? OR tags LIKE ?", like, like, like)
++		match := DB.Where("model_name LIKE ? OR description LIKE ? OR tags LIKE ?", like, like, like)
++		if len(extraNames) > 0 {
++			match = match.Or("name_rule = ? AND model_name IN ?", NameRuleExact, extraNames)
++		}
++		db = db.Where(match)
+ 	}
+ 	if vendor != "" {
+ 		if vid, err := strconv.Atoi(vendor); err == nil {
+diff --git a/web/src/features/models/__tests__/model-listing.test.tsx b/web/src/features/models/__tests__/model-listing.test.tsx
+index 6d38ea4a8..0e1762f77 100644
+--- a/web/src/features/models/__tests__/model-listing.test.tsx
++++ b/web/src/features/models/__tests__/model-listing.test.tsx
+@@ -209,6 +209,25 @@ afterEach(async () => {
+   await i18n.changeLanguage('en')
+ })
+ 
++it('shows the model edition and exposes its configured compatibility IDs', async () => {
++  const user = userEvent.setup()
++  const alias = 'deepseek-v4-1-flash-261017'
++  await renderList([
++    metadata,
++    {
++      ...channel,
++      model_name: 'deepseek-flash',
++      display_name: 'DeepSeek V4.1 Flash',
++      compatibility_ids: [alias],
++    },
++  ])
++  const title = screen.getByRole('button', { name: 'DeepSeek V4.1 Flash' })
++  const row = within(title.closest('tr')!)
++  expect(row.getByText('deepseek-flash')).toBeVisible()
++  await user.click(row.getByText('Compatibility IDs (1)'))
++  expect(row.getByText(alias)).toBeVisible()
++})
++
+ it('requests channel models and distinguishes catalog policy from availability using compact labels', async () => {
+   const { get } = await renderList()
+   expect(get).toHaveBeenCalledWith('/api/models/', {
+diff --git a/web/src/features/models/components/models-columns.tsx b/web/src/features/models/components/models-columns.tsx
+index 06c7b777b..08a9b5d33 100644
+--- a/web/src/features/models/components/models-columns.tsx
++++ b/web/src/features/models/components/models-columns.tsx
+@@ -120,13 +120,37 @@ export function useModelsColumns(
+                       setOpen('update-model')
+                     }}
+                   >
+-                    <span className='truncate'>{model.model_name}</span>
++                    <span className='truncate'>
++                      {model.display_name || model.model_name}
++                    </span>
+                   </Button>
+                   <CopyButton
+                     value={model.model_name}
+                     className='size-6 shrink-0'
+                   />
+                 </div>
++                {model.display_name && (
++                  <div
++                    className='text-muted-foreground truncate font-mono text-xs'
++                    title={model.model_name}
++                  >
++                    {model.model_name}
++                  </div>
++                )}
++                {!!model.compatibility_ids?.length && (
++                  <details className='text-muted-foreground mt-1 text-xs'>
++                    <summary className='cursor-pointer'>
++                      {t('Compatibility IDs')} ({model.compatibility_ids.length}
++                      )
++                    </summary>
++                    {model.compatibility_ids.map((id) => (
++                      <div key={id} className='flex items-center gap-1'>
++                        <code className='break-all'>{id}</code>
++                        <CopyButton value={id} className='size-6' />
++                      </div>
++                    ))}
++                  </details>
++                )}
+                 <div className='text-muted-foreground mt-1 flex min-w-0 items-center gap-2 text-xs'>
+                   <span className='truncate' title={vendor?.name}>
+                     {model.id > 0
+diff --git a/web/src/features/models/types.ts b/web/src/features/models/types.ts
+index 494594248..ea15e3470 100644
+--- a/web/src/features/models/types.ts
++++ b/web/src/features/models/types.ts
+@@ -37,6 +37,8 @@ export type ModelSquareState = 'visible' | 'unavailable' | 'hidden' | 'partial'
+ 
+ export interface Model {
+   square_state?: ModelSquareState
++  display_name?: string
++  compatibility_ids?: string[]
+   has_metadata?: boolean
+   configured_channel_count?: number
+   id: number
+diff --git a/web/src/i18n/locales/en.json b/web/src/i18n/locales/en.json
+index 1bed59962..35b3aed95 100644
+--- a/web/src/i18n/locales/en.json
++++ b/web/src/i18n/locales/en.json
+@@ -1,5 +1,6 @@
+ {
+   "translation": {
++    "Compatibility IDs": "Compatibility IDs",
+     "Agent Applications": "Agent Applications",
+     "Wanliu LLMRouter": "LLMRouter",
+     "Many models.": "Many models.",
+diff --git a/web/src/i18n/locales/fr.json b/web/src/i18n/locales/fr.json
+index 5cb061b6d..2ce3ef798 100644
+--- a/web/src/i18n/locales/fr.json
++++ b/web/src/i18n/locales/fr.json
+@@ -1,5 +1,6 @@
+ {
+   "translation": {
++    "Compatibility IDs": "Identifiants compatibles",
+     "Agent Applications": "Applications d’agents",
+     "Wanliu LLMRouter": "LLMRouter",
+     "Many models.": "Plusieurs modèles.",
+diff --git a/web/src/i18n/locales/ja.json b/web/src/i18n/locales/ja.json
+index 672bbe9c9..14462480e 100644
+--- a/web/src/i18n/locales/ja.json
++++ b/web/src/i18n/locales/ja.json
+@@ -1,5 +1,6 @@
+ {
+   "translation": {
++    "Compatibility IDs": "互換 ID",
+     "Agent Applications": "エージェントアプリ",
+     "Wanliu LLMRouter": "LLMRouter",
+     "Many models.": "複数のモデルを、",
+diff --git a/web/src/i18n/locales/ru.json b/web/src/i18n/locales/ru.json
+index 793824482..9252d49de 100644
+--- a/web/src/i18n/locales/ru.json
++++ b/web/src/i18n/locales/ru.json
+@@ -1,5 +1,6 @@
+ {
+   "translation": {
++    "Compatibility IDs": "Совместимые идентификаторы",
+     "Agent Applications": "Приложения с ИИ-агентами",
+     "Wanliu LLMRouter": "LLMRouter",
+     "Many models.": "Много моделей.",
+diff --git a/web/src/i18n/locales/vi.json b/web/src/i18n/locales/vi.json
+index 6ff0f8e00..10447ee78 100644
+--- a/web/src/i18n/locales/vi.json
++++ b/web/src/i18n/locales/vi.json
+@@ -1,5 +1,6 @@
+ {
+   "translation": {
++    "Compatibility IDs": "ID tương thích",
+     "Agent Applications": "Ứng dụng tác nhân AI",
+     "Wanliu LLMRouter": "LLMRouter",
+     "Many models.": "Nhiều mô hình.",
+diff --git a/web/src/i18n/locales/zh-TW.json b/web/src/i18n/locales/zh-TW.json
+index 996d27d0e..20820dcf9 100644
+--- a/web/src/i18n/locales/zh-TW.json
++++ b/web/src/i18n/locales/zh-TW.json
+@@ -1,5 +1,6 @@
+ {
+   "translation": {
++    "Compatibility IDs": "相容呼叫 ID",
+     "Agent Applications": "Agent 應用",
+     "Wanliu LLMRouter": "萬流 LLMRouter",
+     "Many models.": "多種模型，",
+diff --git a/web/src/i18n/locales/zh.json b/web/src/i18n/locales/zh.json
+index 3e5b93e22..f5e24b16c 100644
+--- a/web/src/i18n/locales/zh.json
++++ b/web/src/i18n/locales/zh.json
+@@ -1,5 +1,6 @@
+ {
+   "translation": {
++    "Compatibility IDs": "兼容调用 ID",
+     "Agent Applications": "Agent 应用",
+     "Wanliu LLMRouter": "万流 LLMRouter",
+     "Many models.": "多种模型，",
