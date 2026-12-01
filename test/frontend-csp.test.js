@@ -147,10 +147,13 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.equal(op.returnTo, billPath);
   assert.equal((await app.inject('/internal/portals/operator')).statusCode, 401);
   assert.equal((await app.inject({ url: '/internal/portals/operator', cookies: op.cookies })).statusCode, 204);
-  const frame = await app.inject({ url: '/llmrouter', cookies: op.cookies });
-  assert.equal(frame.statusCode, 200);
-  assert.match(frame.body, /src="https:\/\/llmrouter\.quukk\.com\/dashboard"/);
-  assert.match(frame.headers['content-security-policy'], /frame-src https:\/\/llmrouter\.quukk\.com;/);
+  for (const url of ['/llmrouter', '/llmrouter/', '/llmrouter?redirect=https://example.invalid']) {
+    const gateway = await app.inject({ url, cookies: op.cookies });
+    assert.equal(gateway.statusCode, 303);
+    assert.equal(gateway.headers.location, 'https://llmrouter.quukk.com/dashboard');
+    assert.equal(gateway.headers['cache-control'], 'no-store');
+    assert.equal(gateway.headers['referrer-policy'], 'no-referrer');
+  }
   assert.equal((await app.inject({ url: '/login?portal=auth', cookies: op.cookies })).headers.location, '/auth');
   for (const portal of ['llmrouter', 'paylab', 'auth']) {
     const headers = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };

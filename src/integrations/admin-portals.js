@@ -28,13 +28,9 @@ export function registerAdminPortals(app, auth, readUserSession, isPlatformOpera
     const session = await readUserSession(request);
     if (!session) return loginRequired(request, reply, 'llmrouter');
     if (!isPlatformOperator(session)) return reply.code(403).send({ error: 'forbidden' });
-    return reply.header('content-security-policy',
-      "default-src 'none'; style-src 'self'; frame-src https://llmrouter.quukk.com; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
-      .type('text/html; charset=utf-8').send(`<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>万流 LLMRouter · UniHub</title><link rel="stylesheet" href="/assets/llmrouter-frame.css">
-<iframe title="万流 LLMRouter 管理控制台" src="https://llmrouter.quukk.com/dashboard" referrerpolicy="no-referrer"
-sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals"></iframe></html>`);
+    return reply.header('cache-control', 'no-store')
+      .header('referrer-policy', 'no-referrer')
+      .redirect('https://llmrouter.quukk.com/dashboard', 303);
   }
   app.get('/llmrouter', wanliu);
   app.get('/llmrouter/', wanliu);

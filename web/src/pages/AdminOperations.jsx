@@ -436,7 +436,7 @@ function Subsystems({ session, onNavigate }) {
         <code>{data?.lago.apiEndpoint ?? unavailable}</code>
       </details>
     </Panel>
-    <details className="ops-inset"><summary>原生后台（独立账号）</summary>
+    <details className="ops-inset"><summary>原生后台</summary>
       <div className="ops-actions ops-pad"><PortalLink href="/auth">打开 Logto 原后台</PortalLink>
         <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink><PortalLink href="/paylab/">打开 Lago 原后台</PortalLink></div>
     </details>
