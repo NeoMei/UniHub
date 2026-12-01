@@ -302,13 +302,25 @@ func (v *NativeVideo) query(c *gin.Context, key, id string, content bool) {
 		videoError(c, 409, "video_not_ready")
 		return
 	}
-	req, err := v.nativeRequest(ctx, c.Request.Method, "/v1/videos/"+j.NativeID+"/content", nil)
+	v.serveContent(c, j.NativeID)
+}
+
+func (v *NativeVideo) serveContent(c *gin.Context, nativeID string) {
+	// The native relay can resolve content to an object signed specifically for GET.
+	// Probe one byte for a plain HEAD, then describe the complete representation.
+	head := c.Request.Method == http.MethodHead
+	byteRange := c.GetHeader("Range")
+	probe := head && byteRange == ""
+	if probe {
+		byteRange = "bytes=0-0"
+	}
+	req, err := v.nativeRequest(c.Request.Context(), http.MethodGet, "/v1/videos/"+nativeID+"/content", nil)
 	if err != nil {
 		videoError(c, 502, "video_content_unavailable")
 		return
 	}
-	if value := c.GetHeader("Range"); value != "" {
-		req.Header.Set("Range", value)
+	if byteRange != "" {
+		req.Header.Set("Range", byteRange)
 	}
 	resp, err := v.client.upstreamClient.Do(req)
 	if err != nil {
@@ -325,6 +337,25 @@ func (v *NativeVideo) query(c *gin.Context, key, id string, content bool) {
 		videoError(c, 502, "invalid_native_video_content")
 		return
 	}
+	status := resp.StatusCode
+	if probe && status == http.StatusPartialContent {
+		total, ok := strings.CutPrefix(resp.Header.Get("Content-Range"), "bytes 0-0/")
+		if !ok {
+			videoError(c, 502, "invalid_native_video_content")
+			return
+		}
+		resp.Header.Del("Content-Range")
+		resp.Header.Del("Content-Length")
+		if total != "*" {
+			size, err := strconv.ParseUint(total, 10, 63)
+			if err != nil || size == 0 {
+				videoError(c, 502, "invalid_native_video_content")
+				return
+			}
+			resp.Header.Set("Content-Length", strconv.FormatUint(size, 10))
+		}
+		status = http.StatusOK
+	}
 	for _, name := range []string{"Content-Range", "Content-Length", "Accept-Ranges"} {
 		if value := resp.Header.Get(name); value != "" {
 			c.Header(name, value)
@@ -332,8 +363,8 @@ func (v *NativeVideo) query(c *gin.Context, key, id string, content bool) {
 	}
 	c.Header("Content-Type", mediaType)
 	c.Header("X-Content-Type-Options", "nosniff")
-	c.Status(resp.StatusCode)
-	if c.Request.Method != "HEAD" {
+	c.Status(status)
+	if !head {
 		_, _ = io.Copy(c.Writer, resp.Body)
 	}
 	c.Abort()
