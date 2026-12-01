@@ -2,6 +2,12 @@
 
 运营人员从 UniHub 的 `/auth` 进入 Logto，以已有管理租户账号登录。Console 使用原生授权码流程和 S256 PKCE，回调为 `https://unihub.quukk.com/auth/console/callback`。管理 API 按登录管理员的用户令牌和权限执行读写。精确路径 `/auth/callback` 由 UniHub 接收。
 
+### 使用 UniHub 身份登录
+
+`unihub-connector.sql` 将管理租户的标准 OIDC 连接器与业务租户的专用客户端配对。配置使用 `openid` 范围和固定的社交登录回调，按业务 issuer 和客户端 audience 验证身份。连接器只在已关闭注册的管理租户中启用。管理员首次关联身份时，先用自己的管理账号登录，在账号中心的社交账号中关联 UniHub，并完成业务身份认证。以后可以在管理登录页选择 UniHub，原有管理账号决定权限。
+
+在 Logto 数据库运行 `psql -X -v ON_ERROR_STOP=1 -f unihub-connector.sql` 可演练配置。加入 `-v apply=1` 后提交事务。客户端密钥在数据库内生成。运维验收应分别检查原有登录方式、新连接器回调和已关联账号的控制台用户列表。撤下入口时，从管理租户的社交登录方式中移除 `unihub-operator`，并停用该专用客户端。
+
 ## 构建和交付
 
 源版本为 `v1.46.0`，提交为 `d179bf9d2d51104236a342b90c2841df66e4ba5b`。113 上 `logto-oss-app-1` 对应的基础镜像摘要为 `sha256:d5e208ce705cbcf7c79ddba421216eb65413d0b0531aa658fb22a4ba659be983`。
