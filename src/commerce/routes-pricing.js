@@ -36,7 +36,7 @@ export function registerRoutePricingRoutes(app, pool, auth, write, isPlatformOpe
     if (!(await canManageApp(pool, request.auth, appId, isPlatformOperator))) {
       return reply.code(403).send({ error: 'app_forbidden' });
     }
-    const catalog = await readRouterCatalog({ appId, kind, region, currency, routeCatalogUrl, routeCatalogToken });
+    const catalog = await readRouterCatalog({ appId, kind, region, currency, routeCatalogUrl, routeCatalogToken, managed: true });
     if (catalog.error) return reply.code(catalog.status).send({ error: catalog.error });
     return catalog;
   });

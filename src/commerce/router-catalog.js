@@ -28,13 +28,14 @@ export function catalogRoutes(payload, region, currency) {
 }
 
 export async function readRouterCatalog({ appId, kind, region, currency,
-  routeCatalogUrl = process.env.LLMROUTER_ROUTE_CATALOG_URL,
+  managed = false, routeCatalogUrl = process.env.LLMROUTER_ROUTE_CATALOG_URL,
   routeCatalogToken = process.env.LLMROUTER_ROUTE_CATALOG_TOKEN,
 }) {
   if (!routeCatalogUrl) return { status: 503, error: 'route_catalog_not_configured' };
   try {
     const url = new URL(routeCatalogUrl);
     for (const [key, value] of Object.entries({ appId, kind, region, currency })) url.searchParams.set(key, value);
+    if (managed) url.searchParams.set('view', 'model_catalog');
     const response = await fetch(url, {
       headers: { accept: 'application/json', ...(routeCatalogToken ? { 'x-unihub-service-token': routeCatalogToken } : {}) },
       redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -48,13 +49,43 @@ export async function readRouterCatalog({ appId, kind, region, currency,
       return { status: 502, error: 'invalid_route_catalog' };
     }
     const metered = new Set(routes.map(route => route.modelId));
-    return { appId, accountKind: kind, region, currency, routes,
+    const catalog = { appId, accountKind: kind, region, currency, routes,
       ...(['receipt_store_unconfigured', 'receipt_unavailable', 'pricing_unavailable'].includes(payload.nativeMeteringStatus)
         ? { nativeMeteringStatus: payload.nativeMeteringStatus } : {}),
       unmeteredModelIds: [...new Set(unmeteredModelIds)].filter(id => !metered.has(id)).sort() };
+    if (managed) return managedCatalog(catalog, payload.gatewayModels);
+    return catalog;
   } catch {
     return { status: 502, error: 'route_catalog_unavailable' };
   }
+}
+
+// Preserve the raw contracts separately for existing subscriptions and independent services.
+function managedCatalog(catalog, models) {
+  const invalid = { status: 502, error: 'invalid_route_catalog' };
+  const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && id === id.trim() && !id.includes('\0');
+  if (!Array.isArray(models) || models.length > 2000) return invalid;
+  const canonical = new Set();
+  const aliases = new Set();
+  for (const model of models) {
+    if (!validId(model?.id) || canonical.has(model.id) || (model.displayName !== undefined && !validId(model.displayName))) return invalid;
+    canonical.add(model.id);
+    const ids = model.compatibilityIds ?? [];
+    if (!Array.isArray(ids) || ids.length > 2000) return invalid;
+    for (const id of ids) {
+      if (!validId(id) || aliases.has(id)) return invalid;
+      aliases.add(id);
+    }
+  }
+  if ([...aliases].some(id => canonical.has(id))) return invalid;
+  const independent = id => !canonical.has(id) && !aliases.has(id);
+  const routes = catalog.routes.filter(r => canonical.has(r.modelId));
+  const metered = new Set(routes.map(r => r.modelId));
+  return { ...catalog, gatewayModels: models, routes,
+    unmeteredModelIds: [...canonical].filter(id => !metered.has(id)).sort(),
+    compatibilityRoutes: catalog.routes.filter(r => aliases.has(r.modelId)),
+    independentRoutes: catalog.routes.filter(r => independent(r.modelId)),
+    independentUnmeteredModelIds: catalog.unmeteredModelIds.filter(independent) };
 }
 
 export function matchesRouterContract(route, current) {

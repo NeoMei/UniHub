@@ -1,0 +1,117 @@
+diff --git a/controller/model.go b/controller/model.go
+index 05a68f7ac..b2fd7ddbc 100644
+--- a/controller/model.go
++++ b/controller/model.go
+@@ -276,6 +276,15 @@ func ListModels(c *gin.Context, modelType int) {
+ 		userModelNames = append(userModelNames, modelName)
+ 	}
+ 
++	if c.Query("view") == "model_catalog" {
++		rows, err := model.ManagedCatalogModels(userModelNames)
++		if err != nil {
++			common.ApiError(c, err)
++			return
++		}
++		c.JSON(http.StatusOK, gin.H{"object": "model_catalog", "data": rows})
++		return
++	}
+ 	ownerByModel := map[string]string{}
+ 	if len(ownerGroups) > 0 {
+ 		ownerByModel = getPreferredModelOwners(userModelNames, ownerGroups)
+diff --git a/controller/model_management_test.go b/controller/model_management_test.go
+index e717e6931..d38b860c2 100644
+--- a/controller/model_management_test.go
++++ b/controller/model_management_test.go
+@@ -707,6 +707,13 @@ export function parseTaskResult() { return {}; }
+ 				require.Equal(t, canonical, search("keyword=economy", 1)[0].ModelName)
+ 				require.Equal(t, pro, search("keyword="+pro, 1)[0].ModelName)
+ 				require.Len(t, search("keyword=deepseek&square_state=visible", 2), 2)
++				rows, err := model.ManagedCatalogModels([]string{canonical, economy, pro})
++				require.NoError(t, err)
++				require.Equal(t, []model.CatalogModel{{ID: canonical, DisplayName: "DeepSeek V4.1 Flash", CompatibilityIDs: []string{economy}}, {ID: pro}}, rows)
++				rows, err = model.ManagedCatalogModels([]string{economy})
++				require.NoError(t, err)
++				require.Equal(t, economy, rows[0].ID)
++				require.Empty(t, rows[0].CompatibilityIDs)
+ 				meta := model.Model{ModelName: canonical, Status: 1}
+ 				require.NoError(t, meta.Insert())
+ 				require.Equal(t, meta.Id, search("keyword="+aliases[0]+"&status=enabled", 1)[0].Id)
+diff --git a/model/model_meta.go b/model/model_meta.go
+index e9ca962c7..1323ea29e 100644
+--- a/model/model_meta.go
++++ b/model/model_meta.go
+@@ -207,6 +207,56 @@ var flashCatalogLabels = map[string]string{
+ 	flashEconomyID: "DeepSeek V4.1 Flash Economy",
+ }
+ 
++// CatalogModel identifies one selectable model and the legacy IDs accepted by this key.
++type CatalogModel struct {
++	ID               string   `json:"id"`
++	DisplayName      string   `json:"displayName,omitempty"`
++	CompatibilityIDs []string `json:"compatibilityIds,omitempty"`
++}
++
++// catalogAliases is shared by management discovery and the credential-scoped list.
++func catalogAliases(hasCanonical bool, eligible func(string) bool) []string {
++	var aliases []string
++	if hasCanonical {
++		for _, id := range flashCompatibilityIDs {
++			if eligible(id) {
++				aliases = append(aliases, id)
++			}
++		}
++	}
++	return aliases
++}
++
++func ManagedCatalogModels(names []string) ([]CatalogModel, error) {
++	available := make(map[string]bool, len(names))
++	for _, name := range names {
++		available[name] = true
++	}
++	var overrides []string
++	if available[flashCatalogID] {
++		err := DB.Model(&Model{}).Where("name_rule = ? AND model_name IN ?", NameRuleExact, flashCompatibilityIDs).Pluck("model_name", &overrides).Error
++		if err != nil {
++			return nil, err
++		}
++	}
++	aliases := catalogAliases(available[flashCatalogID], func(id string) bool {
++		return available[id] && !slices.Contains(overrides, id)
++	})
++	for _, alias := range aliases {
++		delete(available, alias)
++	}
++	rows := make([]CatalogModel, 0, len(available))
++	for id := range available {
++		row := CatalogModel{ID: id, DisplayName: flashCatalogLabels[id]}
++		if id == flashCatalogID {
++			row.CompatibilityIDs = aliases
++		}
++		rows = append(rows, row)
++	}
++	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
++	return rows, nil
++}
++
+ // SearchModelsWithChannels augments metadata with concrete configured names.
+ // Synthetic rows never persist and never affect the public pricing catalog.
+ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offset, limit int) ([]*Model, int64, error) {
+@@ -225,14 +275,9 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
+ 	for _, name := range exactNames {
+ 		delete(configured, name)
+ 	}
+-	var aliases []string
+-	if hasFlashRoute {
+-		for _, alias := range flashCompatibilityIDs {
+-			if _, ok := configured[alias]; ok {
+-				aliases = append(aliases, alias)
+-				delete(configured, alias)
+-			}
+-		}
++	aliases := catalogAliases(hasFlashRoute, func(id string) bool { return len(configured[id]) > 0 })
++	for _, alias := range aliases {
++		delete(configured, alias)
+ 	}
+ 	term := strings.ToLower(keyword)
+ 	var extraNames []string

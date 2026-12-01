@@ -28,7 +28,7 @@ test('registration grants, scoped catalog sync, and immutable pricing readback',
     routeId: 'qa/route', modelId: 'qa-model', unit: '页', operation: 'qa',
     meterVersion: 'meter-1', routerRateVersion: 'rate-1', baseAmountDecimal: '0.0000005', minBillableQty: '1',
   };
-  let payload = { region: 'cn', currency: 'CNY', routes: [{ ...route, ignored: 'internal' }] };
+  let payload = { region: 'cn', currency: 'CNY', routes: [{ ...route, ignored: 'internal' }], gatewayModels: [{ id: route.modelId }] };
   const calls = [];
   const upstream = createServer((req, res) => {
     calls.push([new URL(req.url, 'http://localhost'), req.headers['x-unihub-service-token']]);
@@ -66,16 +66,23 @@ test('registration grants, scoped catalog sync, and immutable pricing readback',
   const scoped = (await request(operator, 'GET', pricing + '/catalog?kind=enterprise')).json();
   assert.equal(calls[0][0].searchParams.get('appId'), id);
   assert.equal(calls[0][0].searchParams.get('kind'), 'enterprise');
+  assert.equal(calls[0][0].searchParams.get('view'), 'model_catalog');
   assert.equal(calls[0][1], 'qa-token');
   assert.deepEqual(scoped.routes, [route]);
   assert.deepEqual((await request(operator, 'POST', pricing + '/validate-catalog', payload)).json().routes, [route]);
   assert.equal((await request(operator, 'POST', pricing + '/validate-catalog', { ...payload, currency: 'USD' })).statusCode, 400);
   assert.equal((await request(other, 'POST', pricing + '/validate-catalog', payload)).statusCode, 403);
   assert.equal(calls.length, 1);
-  payload = { ...payload, unmeteredModelIds: ['glm-5.3', 'qa-model', 'glm-5.3'] };
+  const alias = { ...route, modelId: 'qa-old', routeId: 'qa/old' };
+  const ocr = { ...route, modelId: 'independent-ocr', routeId: 'qa/ocr' };
+  payload = { ...payload, routes: [route, alias, ocr], unmeteredModelIds: ['glm-5.3', 'qa-model', 'glm-5.3'],
+    gatewayModels: [{ id: route.modelId, displayName: 'QA', compatibilityIds: [alias.modelId] }, { id: 'glm-5.3' }] };
   const discovered = (await request(operator, 'GET', pricing + '/catalog?kind=enterprise')).json();
   assert.deepEqual(discovered.unmeteredModelIds, ['glm-5.3']);
   assert.deepEqual(discovered.routes, [route]);
+  assert.deepEqual(discovered.compatibilityRoutes, [alias]);
+  assert.deepEqual(discovered.independentRoutes, [ocr]);
+  assert.deepEqual(discovered.gatewayModels, payload.gatewayModels);
   assert.equal((await request(operator, 'GET', pricing)).json().activeVersion, null);
   const publish = routes => request(operator, 'POST', pricing + '/publish', { accountKind: 'enterprise', creditsPerCurrency: 1, routes });
   assert.equal((await publish([{ ...route, unihubMultiplier: '0.99' }])).json().error, 'granularity_underflow');
@@ -96,7 +103,7 @@ test('registration grants, scoped catalog sync, and immutable pricing readback',
   const onboarded = await publish([{ ...native, unihubMultiplier: '1.2' }]);
   assert.equal(onboarded.statusCode, 201);
   assert.equal(onboarded.json().version.routesSnapshot[0].unihubMultiplier, '1.2');
-  for (const invalid of [{ ...payload, unmeteredModelIds: [null] }, { ...payload, currency: 'USD' }, { ...payload, routes: [route, route] }, { ...payload, routes: [{ modelId: 'id-only' }] }]) {
+  for (const invalid of [{ ...payload, gatewayModels: undefined }, { ...payload, gatewayModels: [{ id: route.modelId, compatibilityIds: [route.modelId] }] }, { ...payload, unmeteredModelIds: [null] }, { ...payload, currency: 'USD' }, { ...payload, routes: [route, route] }, { ...payload, routes: [{ modelId: 'id-only' }] }]) {
     payload = invalid;
     assert.equal((await request(operator, 'GET', pricing + '/catalog')).json().error, 'invalid_route_catalog');
   }
