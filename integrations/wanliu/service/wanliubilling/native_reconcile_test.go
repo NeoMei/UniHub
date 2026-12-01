@@ -131,4 +131,14 @@ func TestNativeReconcileLeaseAndConcurrentDone(t *testing.T) {
 	worked, err = second.reconcileOne(t.Context(), now.Add(time.Hour))
 	require.NoError(t, err)
 	require.False(t, worked, "a failed stale attempt must not recreate an acknowledged row")
+
+	handling, finish = context.WithTimeout(t.Context(), time.Minute)
+	defer finish()
+	require.NoError(t, first.Track(handling, "peer-settled", "dispatch", "native", journalTestMeter(), "CNY"))
+	require.NoError(t, second.Done(t.Context(), "peer-settled"))
+	finish()
+	require.Eventually(t, func() bool {
+		_, active := first.foreground.Load("peer-settled")
+		return !active
+	}, time.Second, time.Millisecond)
 }

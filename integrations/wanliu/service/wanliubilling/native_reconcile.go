@@ -70,27 +70,26 @@ func (r *NativeReconciler) Track(ctx context.Context, id, ref, nativeID string, 
 	if err != nil {
 		return err
 	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := r.insertDispatch(writeCtx, id, record); err != nil {
+		return err
+	}
 	// A long stream may still be reading its body when the initial grace
 	// expires. Keep only its cancellation signal and bounded deadline in RAM.
 	// A restarted bridge can process the row without waiting for the old stream.
-	var guard foregroundReceipt
-	var installed bool
-	if deadline, ok := ctx.Deadline(); ok {
+	if deadline, ok := ctx.Deadline(); ok && ctx.Err() == nil {
 		// The synchronous native handler itself has a four-minute deadline.
 		if limit := time.Now().Add(4 * time.Minute); deadline.After(limit) {
 			deadline = limit
 		}
-		guard = foregroundReceipt{ctx.Done(), deadline}
-		_, loaded := r.foreground.LoadOrStore(id, guard)
-		installed = !loaded
+		guard := foregroundReceipt{ctx.Done(), deadline}
+		if _, loaded := r.foreground.LoadOrStore(id, guard); !loaded {
+			// Another bridge can acknowledge this row during a rolling restart.
+			context.AfterFunc(ctx, func() { r.foreground.CompareAndDelete(id, guard) })
+		}
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	err = r.insertDispatch(writeCtx, id, record)
-	if err != nil && installed {
-		r.foreground.CompareAndDelete(id, guard)
-	}
-	return err
+	return nil
 }
 
 // Done acknowledges an exact, verified settlement. Calling it again is safe.
