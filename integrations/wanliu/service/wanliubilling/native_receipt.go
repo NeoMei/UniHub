@@ -222,21 +222,8 @@ func (client *Client) finalNativeQuota(ctx context.Context, meter routeMeter, na
 	if err != nil {
 		return 0, err
 	}
-	quota := *receipt.Quota
 	if meter.Operation == "image_generation" {
-		var meta struct {
-			IsTask bool   `json:"is_task"`
-			TaskID string `json:"task_id"`
-		}
-		if receipt.Other == "" || json.Unmarshal([]byte(receipt.Other), &meta) != nil {
-			return 0, errNativeReceiptUnverifiable
-		}
-		if meta.IsTask {
-			quota, err = client.inlineTaskQuota(ctx, meta.TaskID, meter.ModelID)
-			if err != nil {
-				return 0, err
-			}
-		}
+		return client.imageReceiptQuota(ctx, receipt)
 	}
-	return quota, nil
+	return *receipt.Quota, nil
 }
