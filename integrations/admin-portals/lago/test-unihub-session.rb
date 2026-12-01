@@ -7,7 +7,7 @@ subject = "fixture-operator"
 membership = nil
 password = SecureRandom.base64(36)
 ActiveRecord::Base.transaction do
-  org = Organization.create!(name: "Fixture billing", slug: "fixture-billing")
+  org = Organizations::CreateService.call!(name: "Fixture billing", document_numbering: "per_organization").organization
   user = User.create!(email: "operator@example.invalid", password: password)
   membership = Membership.create!(organization: org, user: user)
   role = Role.find_or_create_by!(code: "admin", organization_id: nil) { |r| r.name = "Admin"; r.admin = true }
@@ -54,6 +54,62 @@ ActiveRecord::Base.transaction do
   raise "Native invoice query failed: #{data.fetch("errors", []).map { |e| e["message"] }}" unless
     session.response.status == 200 && !data["errors"] && data.dig("data", "currentUser", "id") == user.id &&
     data.dig("data", "invoices", "collection") == []
+  second = Organizations::CreateService.call!(name: "Fixture second", document_numbering: "per_organization").organization
+  gql = lambda do |token, organization, query, variables = {}|
+    session.post "/graphql", params: {query:, variables:},
+      headers: {"Authorization" => "Bearer #{token}", "X-Lago-Organization" => organization.id}, as: :json
+    JSON.parse(session.response.body)
+  end
+  rename = "mutation Change($input: UpdateOrganizationInput!) { updateOrganization(input: $input) { id legalName } }"
+  change_name = lambda do |token, target|
+    gql.call(token, target, rename, {input: {legalName: "Verified #{target.slug}"}})
+  end
+  raise "Organization admin crossed tenant boundary" unless change_name.call(result, second)["errors"].present? &&
+    second.reload.legal_name.nil?
+
+  Rails.application.load_tasks
+  ENV["UNIHUB_SUBJECT"] = "fixture-instance-owner"
+  administer = lambda do |action|
+    task = Rake::Task["unihub:instance_admin:#{action}"]
+    task.reenable
+    task.invoke
+  end
+  administer.call("grant")
+  actor = User.find_by!(unihub_instance_subject: ENV.fetch("UNIHUB_SUBJECT"))
+  first_grant = actor.unihub_instance_grant_id
+  administer.call("grant")
+  raise "Repeated grant changed identity" unless first_grant && actor.reload.unihub_instance_grant_id == first_grant
+
+  owner_claims = claims.merge(sub: ENV.fetch("UNIHUB_SUBJECT"))
+  owner_access = jwt.call(owner_claims)
+  owner_headers = {"X-UniHub-Operator-Subject" => Base64.urlsafe_encode64(owner_claims[:sub], padding: false)}
+  request.call("login", {}, 403, owner_access)
+  request.call("login", owner_headers, 200, owner_access)
+  owner_token = JSON.parse(session.response.body).fetch("token")
+  third = Organizations::CreateService.call!(name: "Fixture future", document_numbering: "per_organization").organization
+  [org, second, third].each do |target|
+    changed = change_name.call(owner_token, target)
+    raise "Owner could not update #{target.slug}: #{changed["errors"]}" unless
+      changed.dig("data", "updateOrganization", "id") == target.id && target.reload.legal_name == "Verified #{target.slug}"
+  end
+  visible = gql.call(owner_token, org, "{ currentUser { id organizations { id accessibleByCurrentSession } } }")
+  opened = visible.dig("data", "currentUser", "organizations").select { it["accessibleByCurrentSession"] }
+  raise "Wrong organization picker or actor" unless [org, second, third].all? { |o| opened.pluck("id").include?(o.id) } &&
+    visible.dig("data", "currentUser", "id") == actor.id && !actor.cs_admin?
+  raise "Role materialized into tenant RBAC" if MembershipRole.where(membership_id: actor.memberships.select(:id)).exists?
+
+  native_actor = Utils::AuthToken.encode(user: actor, login_method: Organizations::AuthenticationMethods::EMAIL_PASSWORD)
+  raise "Native login accepted for an instance actor" unless change_name.call(native_actor, third)["errors"].present?
+  renewed = Utils::AuthToken.renew(token: owner_token)
+  administer.call("revoke")
+  [owner_token, renewed].each do |previous|
+    raise "Revoked session accepted" unless change_name.call(previous, third)["errors"].present?
+  end
+  request.call("login", owner_headers, 403, owner_access)
+  administer.call("grant")
+  raise "Regrant resurrected old session" unless change_name.call(owner_token, third)["errors"].present?
+  puts "PASS instance grant, two existing organizations, future organization, native picker, tenant isolation, revoke and regrant"
+
   link.destroy!
   raise "Unlinked session remained active" unless Utils::AuthToken.sso_session_without_claims?(decoded)
   request.call("login", {}, 403)

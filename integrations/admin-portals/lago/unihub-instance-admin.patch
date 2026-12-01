@@ -1,0 +1,370 @@
+diff --git a/app/channels/application_cable/connection.rb b/app/channels/application_cable/connection.rb
+index 9aab0624a..30ab474f3 100644
+--- a/app/channels/application_cable/connection.rb
++++ b/app/channels/application_cable/connection.rb
+@@ -28,7 +28,10 @@ module ApplicationCable
+     # Authenticated once, when the socket opens: past expiry, a new subscription makes the client reconnect
+     # and stream updates end their subscription.
+     def token_expired?
+-      @token_expires_at.present? && Time.current.to_i >= @token_expires_at
++      return true if @token_expires_at.present? && Time.current.to_i >= @token_expires_at
++      return false unless @session_claims&.key?(:unihub_instance_grant_id)
++
++      !User.exists?(id: current_user.id, unihub_instance_grant_id: @session_claims[:unihub_instance_grant_id])
+     end
+ 
+     private
+diff --git a/app/controllers/concerns/authenticable_user.rb b/app/controllers/concerns/authenticable_user.rb
+index a428d467e..17dac59b3 100644
+--- a/app/controllers/concerns/authenticable_user.rb
++++ b/app/controllers/concerns/authenticable_user.rb
+@@ -10,7 +10,10 @@ module AuthenticableUser
+   private
+ 
+   def current_user
+-    @current_user ||= User.find_by(id: decoded_token["sub"]) if token && decoded_token && !sso_session_without_claims?
++    return @current_user if defined?(@current_user)
++
++    user = User.find_by(id: decoded_token["sub"]) if token && decoded_token
++    @current_user = user if user && !Utils::AuthToken.sso_session_without_claims?(decoded_token, user:)
+   end
+ 
+   def current_organization
+@@ -29,7 +32,14 @@ module AuthenticableUser
+   end
+ 
+   def organization_membership
+-    @organization_membership ||= current_user.memberships.active.find_by(organization_id: organization_header)
++    return @organization_membership if defined?(@organization_membership)
++
++    @organization_membership = current_user.memberships.active.find_by(organization_id: organization_header)
++    if !@organization_membership && current_user.unihub_instance_admin? && Organization.exists?(id: organization_header)
++      current_user.sync_unihub_memberships!
++      @organization_membership = current_user.memberships.active.find_by(organization_id: organization_header)
++    end
++    @organization_membership
+   end
+ 
+   def organization_refused_for_session?
+@@ -48,10 +58,6 @@ module AuthenticableUser
+     (token && decoded_token) ? Utils::AuthToken.session_claims(decoded_token) : {}
+   end
+ 
+-  def sso_session_without_claims?
+-    Utils::AuthToken.sso_session_without_claims?(decoded_token)
+-  end
+-
+   def token
+     @token ||= request.headers["Authorization"].to_s.split(" ").last
+   end
+diff --git a/app/controllers/graphql_controller.rb b/app/controllers/graphql_controller.rb
+index 2a3e00c27..780831934 100644
+--- a/app/controllers/graphql_controller.rb
++++ b/app/controllers/graphql_controller.rb
+@@ -53,6 +53,12 @@ class GraphqlController < ApplicationController
+       LagoApiSchema.execute(query, variables:, context:, operation_name:)
+     end
+ 
++    if current_user&.unihub_instance_admin?
++      Rails.logger.info({event: "lago.instance_admin.graphql", actor: current_user.id,
++        grant: current_user.unihub_instance_grant_id, organization: current_organization&.id,
++        request_id: request.request_id, fields: result.query.selected_operation ? result.query.lookahead.selections.map(&:name) : [],
++        success: !result.to_h.key?("errors")}.to_json)
++    end
+     render(json: result)
+   rescue JWT::ExpiredSignature
+     render_graphql_error(code: "expired_jwt_token", status: 401)
+diff --git a/app/controllers/unihub_sessions_controller.rb b/app/controllers/unihub_sessions_controller.rb
+index 230e4a6ac..730bd469e 100644
+--- a/app/controllers/unihub_sessions_controller.rb
++++ b/app/controllers/unihub_sessions_controller.rb
+@@ -11,6 +11,16 @@ class UnihubSessionsController < ApplicationController
+   def create
+     subject = Auth::UnihubAccessToken.subject(params[:access_token])
+     return head :forbidden unless Base64.urlsafe_encode64(subject, padding: false) == request.headers["X-UniHub-Operator-Subject"]
++    if params[:operation] == "login"
++      actor = User.find_by(unihub_instance_subject: subject)
++      if actor&.unihub_instance_admin?
++        actor.sync_unihub_memberships!
++        return head :forbidden unless actor.unihub_instance_admin?
++        return render json: {token: Utils::AuthToken.encode(user: actor,
++          login_method: Organizations::AuthenticationMethods::UNIHUB_OIDC,
++          sso_issuer: Auth::UnihubAccessToken::ISSUER, unihub_instance_grant_id: actor.unihub_instance_grant_id)}
++      end
++    end
+     link = UnihubIdentityLink.find_by(issuer: Auth::UnihubAccessToken::ISSUER, subject: subject)
+     return head :forbidden unless link
+ 
+diff --git a/app/graphql/types/membership_type.rb b/app/graphql/types/membership_type.rb
+index 0747a5960..bd7fe57a9 100644
+--- a/app/graphql/types/membership_type.rb
++++ b/app/graphql/types/membership_type.rb
+@@ -20,7 +20,7 @@ module Types
+     end
+ 
+     def roles
+-      object.roles.pluck(:name)
++      object.user.unihub_instance_admin? ? ["Instance Admin"] : object.roles.pluck(:name)
+     end
+   end
+ end
+diff --git a/app/graphql/types/user_type.rb b/app/graphql/types/user_type.rb
+index 45ee73d01..50d344788 100644
+--- a/app/graphql/types/user_type.rb
++++ b/app/graphql/types/user_type.rb
+@@ -16,7 +16,12 @@ module Types
+     field :updated_at, GraphQL::Types::ISO8601DateTime, null: false
+ 
+     def memberships
+-      object.memberships.active.includes(organization: :integrations)
++      scope = object.memberships.active.includes(organization: :integrations)
++      return scope unless object.unihub_instance_actor?
++      return scope.where(organization: context[:current_organization]) unless object == context[:current_user]
++
++      object.sync_unihub_memberships!
++      scope
+     end
+ 
+     def organizations
+diff --git a/app/models/concerns/organizations/authentication_methods.rb b/app/models/concerns/organizations/authentication_methods.rb
+index 0d805e17c..e905fdadf 100644
+--- a/app/models/concerns/organizations/authentication_methods.rb
++++ b/app/models/concerns/organizations/authentication_methods.rb
+@@ -65,8 +65,12 @@ module Organizations
+     # NOTE: An Okta or Entra ID login only proves the user's identity to the identity provider
+     #       that answered it. Other organizations accept the session only when their own
+     #       integration points to that same provider tenant, or when both organizations are flagged.
+-    def accessible_by_session?(login_method: nil, sso_organization_id: nil, sso_issuer: nil)
++    def accessible_by_session?(login_method: nil, sso_organization_id: nil, sso_issuer: nil, unihub_instance_grant_id: nil)
+       if login_method == UNIHUB_OIDC
++        if unihub_instance_grant_id.present?
++          return sso_issuer == Auth::UnihubAccessToken::ISSUER && active_memberships.joins(:user)
++            .exists?(users: {unihub_instance_grant_id: unihub_instance_grant_id})
++        end
+         return id == sso_organization_id && sso_issuer == Auth::UnihubAccessToken::ISSUER
+       end
+       return false unless authentication_methods.include?(login_method)
+diff --git a/app/models/concerns/users/unihub_instance_access.rb b/app/models/concerns/users/unihub_instance_access.rb
+new file mode 100644
+index 000000000..8ebac8e95
+--- /dev/null
++++ b/app/models/concerns/users/unihub_instance_access.rb
+@@ -0,0 +1,38 @@
++# frozen_string_literal: true
++
++module Users
++  module UnihubInstanceAccess
++    extend ActiveSupport::Concern
++
++    def unihub_instance_actor?
++      unihub_instance_subject.present?
++    end
++
++    def unihub_instance_admin?
++      unihub_instance_actor? && unihub_instance_grant_id.present?
++    end
++
++    def valid_unihub_instance_session?(claims)
++      unihub_instance_admin? && id == claims["sub"] &&
++        claims["login_method"] == Organizations::AuthenticationMethods::UNIHUB_OIDC &&
++        claims["sso_issuer"] == Auth::UnihubAccessToken::ISSUER &&
++        unihub_instance_grant_id == claims["unihub_instance_grant_id"]
++    end
++
++    # Native Lago operations attribute changes to an organization membership. These
++    # rows carry no tenant roles. New organizations are discovered from the database.
++    def sync_unihub_memberships!
++      missing = Organization.where.not(id: memberships.active.select(:organization_id))
++      return unless missing.exists?
++
++      with_lock do
++        return unless unihub_instance_admin?
++
++        missing.find_in_batches do |batch|
++          Membership.insert_all(batch.map { |org| {organization_id: org.id, user_id: id} },
++            unique_by: :index_memberships_on_user_id_and_organization_id)
++        end
++      end
++    end
++  end
++end
+diff --git a/app/models/membership.rb b/app/models/membership.rb
+index c6986d558..d5f8f553b 100644
+--- a/app/models/membership.rb
++++ b/app/models/membership.rb
+@@ -23,7 +23,7 @@ class Membership < ApplicationRecord
+   scope :admins, -> { joins(:roles).where(roles: {admin: true}).distinct }
+ 
+   def admin?
+-    roles.admins.exists?
++    user.unihub_instance_admin? || roles.admins.exists?
+   end
+ 
+   def mark_as_revoked!(timestamp = Time.current)
+@@ -36,6 +36,8 @@ class Membership < ApplicationRecord
+   end
+ 
+   def permissions_hash
++    return Permission.permissions_hash("admin") if user.unihub_instance_admin?
++
+     Permission.permissions_hash.dup.tap do |h|
+       roles.each { |role| role.permissions_hash.each { |key, val| h[key] ||= val } }
+     end
+diff --git a/app/models/user.rb b/app/models/user.rb
+index 3216eca58..606d4014f 100644
+--- a/app/models/user.rb
++++ b/app/models/user.rb
+@@ -2,6 +2,7 @@
+ 
+ class User < ApplicationRecord
+   include PaperTrailTraceable
++  include Users::UnihubInstanceAccess
+ 
+   has_secure_password
+ 
+diff --git a/app/services/memberships/revoke_service.rb b/app/services/memberships/revoke_service.rb
+index ac017656b..273de4632 100644
+--- a/app/services/memberships/revoke_service.rb
++++ b/app/services/memberships/revoke_service.rb
+@@ -13,6 +13,7 @@ module Memberships
+ 
+     def call
+       return result.not_found_failure!(resource: "membership") unless membership
++      return result.forbidden_failure!(code: "instance_managed") if membership.user.unihub_instance_actor?
+       return result.forbidden_failure!(code: "cannot_revoke_own_membership") if user.id == membership.user.id
+       return result.not_allowed_failure!(code: "last_admin") if membership.admin? && membership.organization.admin_membership_roles.count == 1
+ 
+diff --git a/app/services/memberships/update_service.rb b/app/services/memberships/update_service.rb
+index 6e99cd9a1..80ecc9ff1 100644
+--- a/app/services/memberships/update_service.rb
++++ b/app/services/memberships/update_service.rb
+@@ -15,6 +15,7 @@ module Memberships
+     def call
+       ActiveRecord::Base.transaction do
+         return result.not_found_failure!(resource: "membership") unless membership
++        return result.forbidden_failure!(code: "instance_managed") if membership.user.unihub_instance_actor?
+         return result.not_found_failure!(resource: "role") if new_roles.blank?
+         return result.forbidden_failure!(code: "cannot_grant_admin") if granting_admin_without_being_admin?
+         return result.not_allowed_failure!(code: "last_admin") if last_admin_demotion?
+diff --git a/app/services/utils/auth_token.rb b/app/services/utils/auth_token.rb
+index de0debfce..8cee288c8 100644
+--- a/app/services/utils/auth_token.rb
++++ b/app/services/utils/auth_token.rb
+@@ -5,7 +5,7 @@ module Utils
+     THREE_HOURS = 10800
+     ALGORITHM = "HS256"
+     LAGO_TOKEN_HEADER = "x-lago-token"
+-    SESSION_CLAIMS = %w[login_method sso_organization_id sso_issuer].freeze
++    SESSION_CLAIMS = %w[login_method sso_organization_id sso_issuer unihub_instance_grant_id].freeze
+ 
+     def self.encode(user: nil, user_id: nil, **extra)
+       return nil if (user_id || user&.id).blank?
+@@ -25,7 +25,10 @@ module Utils
+ 
+     # NOTE: Okta and Entra ID sessions issued before the SSO claims existed cannot be tied to an
+     #       identity provider, so they are treated as expired and the user logs in again.
+-    def self.sso_session_without_claims?(decoded_token)
++    def self.sso_session_without_claims?(decoded_token, user: User.find_by(id: decoded_token["sub"]))
++      if user&.unihub_instance_actor? || decoded_token.key?("unihub_instance_grant_id")
++        return !user&.valid_unihub_instance_session?(decoded_token)
++      end
+       if decoded_token["login_method"] == Organizations::AuthenticationMethods::UNIHUB_OIDC
+         return true unless decoded_token["sso_issuer"] == Auth::UnihubAccessToken::ISSUER
+         return !unihub_link_active?(decoded_token)
+diff --git a/db/migrate/20261201010000_add_unihub_instance_access.rb b/db/migrate/20261201010000_add_unihub_instance_access.rb
+new file mode 100644
+index 000000000..8b293e5bc
+--- /dev/null
++++ b/db/migrate/20261201010000_add_unihub_instance_access.rb
+@@ -0,0 +1,10 @@
++# frozen_string_literal: true
++
++class AddUnihubInstanceAccess < ActiveRecord::Migration[8.1]
++  def change
++    add_column :users, :unihub_instance_subject, :string
++    add_column :users, :unihub_instance_grant_id, :uuid
++    add_check_constraint :users, "unihub_instance_grant_id IS NULL OR unihub_instance_subject IS NOT NULL",
++      name: "unihub_grant_requires_instance_subject", validate: false
++  end
++end
+diff --git a/db/migrate/20261201010001_index_unihub_instance_subject.rb b/db/migrate/20261201010001_index_unihub_instance_subject.rb
+new file mode 100644
+index 000000000..778c4642c
+--- /dev/null
++++ b/db/migrate/20261201010001_index_unihub_instance_subject.rb
+@@ -0,0 +1,9 @@
++# frozen_string_literal: true
++
++class IndexUnihubInstanceSubject < ActiveRecord::Migration[8.1]
++  disable_ddl_transaction!
++
++  def change
++    add_index :users, :unihub_instance_subject, unique: true, algorithm: :concurrently, where: "unihub_instance_subject IS NOT NULL"
++  end
++end
+diff --git a/db/migrate/20261201010002_index_unihub_instance_grant_id.rb b/db/migrate/20261201010002_index_unihub_instance_grant_id.rb
+new file mode 100644
+index 000000000..81553f243
+--- /dev/null
++++ b/db/migrate/20261201010002_index_unihub_instance_grant_id.rb
+@@ -0,0 +1,9 @@
++# frozen_string_literal: true
++
++class IndexUnihubInstanceGrantId < ActiveRecord::Migration[8.1]
++  disable_ddl_transaction!
++
++  def change
++    add_index :users, :unihub_instance_grant_id, unique: true, algorithm: :concurrently, where: "unihub_instance_grant_id IS NOT NULL"
++  end
++end
+diff --git a/db/migrate/20261201010003_validate_unihub_instance_access.rb b/db/migrate/20261201010003_validate_unihub_instance_access.rb
+new file mode 100644
+index 000000000..a326b6e76
+--- /dev/null
++++ b/db/migrate/20261201010003_validate_unihub_instance_access.rb
+@@ -0,0 +1,7 @@
++# frozen_string_literal: true
++
++class ValidateUnihubInstanceAccess < ActiveRecord::Migration[8.1]
++  def change
++    validate_check_constraint :users, name: "unihub_grant_requires_instance_subject"
++  end
++end
+diff --git a/lib/tasks/unihub_instance_admin.rake b/lib/tasks/unihub_instance_admin.rake
+new file mode 100644
+index 000000000..92c3f807f
+--- /dev/null
++++ b/lib/tasks/unihub_instance_admin.rake
+@@ -0,0 +1,32 @@
++# frozen_string_literal: true
++
++namespace :unihub do
++  namespace :instance_admin do
++    desc "Grant the self-hosted instance role to an exact UniHub OIDC subject"
++    task grant: :environment do
++      subject = ENV.fetch("UNIHUB_SUBJECT")
++      abort "Expected a nonempty OIDC subject" if subject.blank? || subject != subject.strip
++      User.transaction do
++        user = User.find_or_create_by!(unihub_instance_subject: subject) do |actor|
++          actor.email = "instance-#{SecureRandom.uuid}@unihub.invalid"
++          actor.password = SecureRandom.base64(48)
++          actor.unihub_instance_grant_id = SecureRandom.uuid
++        end
++        user.with_lock do
++          user.update_column(:unihub_instance_grant_id, SecureRandom.uuid) unless user.unihub_instance_admin?
++          Rails.logger.info({event: "lago.instance_admin.grant", actor: user.id, grant: user.unihub_instance_grant_id}.to_json)
++        end
++      end
++    end
++
++    desc "Revoke the self-hosted instance role and invalidate its sessions"
++    task revoke: :environment do
++      user = User.find_by!(unihub_instance_subject: ENV.fetch("UNIHUB_SUBJECT").presence || raise("Missing subject"))
++      user.with_lock do
++        grant = user.unihub_instance_grant_id
++        user.update_column(:unihub_instance_grant_id, nil)
++        Rails.logger.info({event: "lago.instance_admin.revoke", actor: user.id, grant: grant}.to_json)
++      end
++    end
++  end
++end

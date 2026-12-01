@@ -20,6 +20,19 @@
 
 Lago 使用独立的管理员登录令牌和组织 ID。上游请求头采用白名单，Cookie 被清空，后台 401 原样返回。ActionCable 使用 Lago 自己的协商子协议。静态响应禁止嵌入和共享缓存。源站的原生根站、对外 REST API 及 Webhook 配置保持独立。
 
+### 自建实例超管
+
+UniHub 的「打开 Lago 原后台」和直接打开 [Lago 原生登录页](https://unihub.quukk.com/paylab/login) 均可选择「使用 UniHub 登录」。获得实例授权的账号通过原生组织选择器切换组织。创建新组织后刷新选择器即可进入。技术成员记录用于把账务操作归属到实际操作者和目标组织，其租户角色列表为空。
+
+实例所有者在 Lago API 主机上操作。先用本目录的 Dockerfile 和两份 API 补丁构建镜像，在启用该镜像前依次执行迁移 `20261201010000` 至 `20261201010003`。每次授权或撤销均以配置签发方下已核实的 OIDC subject 为输入。命令复用正常 UniHub 门户和 Logto 客户端的身份验证。
+
+```sh
+docker compose exec -e UNIHUB_SUBJECT="$subject" api bin/rails unihub:instance_admin:grant
+docker compose exec -e UNIHUB_SUBJECT="$subject" api bin/rails unihub:instance_admin:revoke
+```
+
+重复授权保留当前授权编号。撤销立即使该编号签发的会话失效，之后重新授权会生成新编号。将命令输出纳入主机审计日志，可通过日志中的 Lago 用户 ID 和授权编号关联 GraphQL 操作、目标组织、请求编号及结果。撤回应用版本前先撤销已发放的实例角色，以免后续升级时恢复旧授权。
+
 ### 关联现有 Lago 组织管理员
 
 此流程对应单个组织。Quukk 管理员的账号及其密码找回流程仅用于管理 Quukk。平台超管需要独立的实例级授权，交付范围及验收条件见[架构设计](../../../docs/architecture.md#lago-实例级超管)。
@@ -30,7 +43,7 @@ Lago 使用独立的管理员登录令牌和组织 ID。上游请求头采用白
 
 在 Logto 数据库演练 `unihub-client.sql` 后，以 `psql -X -v ON_ERROR_STOP=1 -v apply=1` 部署公开 SPA 和五分钟有效的 API audience。核实 UniHub 的 issuer、subject 及 Lago 的具体组织成员后，在 `unihub_identity_links` 建立待关联记录。`verified_at` 必须为空，由用户在两个系统的真实会话完成关联。撤销关联时删除该记录。原生密码和组织角色继续由 Lago 管理。
 
-隔离验收使用临时 PostgreSQL、Redis 和测试签发密钥。通过 `bin/rails runner test-unihub-session.rb` 验证首次关联、真实 Lago 登录、发票 GraphQL 查询、组织范围及撤销。须显式设置 `UNIHUB_FEDERATION_FIXTURE=1` 并按脚本要求使用隔离测试主机。
+隔离验收使用临时 PostgreSQL、Redis 和测试签发密钥。通过 `bin/rails runner --skip-executor test-unihub-session.rb` 验证首次关联、真实 Lago 登录、发票 GraphQL 查询、组织范围及撤销。须显式设置 `UNIHUB_FEDERATION_FIXTURE=1` 并按脚本要求使用隔离测试主机。
 
 ## 重建
 
