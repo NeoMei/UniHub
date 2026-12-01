@@ -20,6 +20,7 @@ test "$(git hash-object translations/ui/zh-CN.json)" = 717cb3a87d8f9744e7b99c77e
 git apply "$integration/paylab.patch"
 git apply "$integration/unihub-front.patch"
 git apply "$integration/invoice-workspace-front.patch"
+git apply "$integration/document-download.patch"
 export HUSKY=0 CYPRESS_INSTALL_BINARY=0
 # Do not upload a source map even if the invoking shell is used for other releases.
 unset SENTRY_AUTH_TOKEN

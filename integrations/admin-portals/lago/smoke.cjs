@@ -19,6 +19,9 @@ const stage = path.resolve(process.argv[2] || path.join(__dirname, 'stage'))
 const nginx = process.env.NGINX_BIN || 'nginx'
 const orgId = 'b1100000-0000-4000-a000-000000000001'
 const token = 'local-lago-only'
+const documentPath = '/documents/signed-document/demo.pdf'
+const diskPath = '/rails/active_storage/disk/signed-disk/demo.pdf'
+const fixturePdf = '%PDF-1.4\nfixture\n%%EOF\n'
 const calls = []
 const issues = []
 const sockets = new Set()
@@ -221,6 +224,16 @@ async function run() {
           "window.APP_ENV='production'; window.LAGO_DEFAULT_UI_LOCALE='zh-CN'; window.API_URL='http://lago-native.invalid';",
         )
     }
+    if (url === documentPath + '?disposition=attachment' || url === diskPath) {
+      calls.push({ url: url.split('?')[0], headers })
+      if (url.startsWith('/documents/')) {
+        return res.writeHead(302, { Location: 'https://' + headers.host + diskPath }).end()
+      }
+      return res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'attachment; filename="demo.pdf"',
+      }).end(fixturePdf)
+    }
     if (url !== '/graphql') return json(res, 404, {})
     let body = ''
     for await (const chunk of req) body += chunk
@@ -233,6 +246,11 @@ async function run() {
     }
     if (headers.authorization !== 'Bearer ' + token)
       return json(res, 401, { error: 'lago_required' })
+    if (operationName === 'downloadInvoiceItem') {
+      return json(res, 200, { data: { downloadInvoice: {
+        __typename: 'Invoice', id: invoice.id, fileUrl: 'http://127.0.0.1:18781' + documentPath,
+      } } })
+    }
     if (parse(query).definitions.some((d) => d.operation === 'mutation'))
       return json(res, 405, {})
     json(res, 200, {
@@ -310,8 +328,9 @@ async function run() {
     )
     .digest('base64')
   fs.symlinkSync(stage, dest + '/paylab')
-  const locations = fs
-    .readFileSync(path.join(__dirname, 'locations.conf'), 'utf8')
+  const locations = ['locations.conf', 'document-download.conf']
+    .map((name) => fs.readFileSync(path.join(__dirname, name), 'utf8'))
+    .join('\n')
     .replace('include /etc/nginx/unihub-lago-portal-key.inc;',
       'proxy_set_header X-UniHub-Portal-Key fixture;')
     .replaceAll('/srv/unihub-admin-portals', dest)
@@ -347,6 +366,8 @@ async function run() {
     '/paylab/',
     '/paylab/demo/customers',
     '/paylab/assets/no.js',
+    '/paylab/files' + documentPath,
+    '/paylab/files' + diskPath,
     '/paylab/env-config.js',
     '/paylab/favicon-prod.svg',
     '/paylab/api/v1/customers',
@@ -416,6 +437,7 @@ async function run() {
   assert.match(html.headers['cache-control'], /no-store/)
 
   browser = await chromium.launch({
+    downloadsPath: process.env.PAYLAB_SMOKE_DOWNLOADS,
     ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}),
     args: [
       '--no-proxy-server',
@@ -517,6 +539,22 @@ async function run() {
   ])
   await page.getByText(invoice.number, { exact: true }).first().waitFor()
   await page.screenshot({ path: dest + '/invoices.png' })
+  const invoiceRow = page.getByRole('row').filter({ hasText: invoice.number })
+  await invoiceRow.hover()
+  await invoiceRow.locator('[data-test="open-action-button"]').click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 12000 }),
+    page.getByText('下载发票', { exact: true }).click(),
+  ])
+  assert.equal(download.suggestedFilename(), 'demo.pdf')
+  assert.equal(fs.readFileSync(await download.path(), 'utf8'), fixturePdf)
+  for (const path of [documentPath, diskPath]) {
+    const hit = calls.find((call) => call.url === path)
+    assert(hit, path)
+    assert.equal(hit.headers.cookie, undefined)
+    assert.equal(hit.headers.authorization, undefined)
+  }
+  console.log('PASS signed invoice PDF browser download')
   for (const module of ['plans', 'billable-metrics', 'subscriptions', 'coupons', 'payments']) {
     assert.equal(await page.locator(`a[href="/paylab/demo/${module}"]`).count(), 0, module)
   }

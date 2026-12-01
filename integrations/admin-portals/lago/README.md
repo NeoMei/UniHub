@@ -5,7 +5,7 @@
 ## 主机接入
 
 1. 将 `stage/` 的内容部署为主机 Nginx 可读的 `/srv/unihub-admin-portals/paylab/`，使 `/srv/unihub-admin-portals/paylab/index.html` 直接存在。主机使用标准 MIME 配置。
-2. 在 `unihub.quukk.com` 的 TLS server 内与父项目的 `../common.conf` 一同 include 本目录的 `locations.conf`。所有外部私有入口先走运营员鉴权。SPA 和静态资源均由主机读取。原前端容器仅提供 `/paylab/env-config.js` 的公开运行时设置。
+2. 在 `unihub.quukk.com` 的 TLS server 内与父项目的 `../common.conf` 一同 include 本目录的 `locations.conf` 和 `document-download.conf`。所有外部私有入口先走运营员鉴权。SPA 和静态资源均由主机读取。原前端容器仅提供 `/paylab/env-config.js` 的公开运行时设置。
 3. 按父项目流程执行主机配置检查和切换。此交付只做了本地切换模拟。
 
 | 公开路径 | 处理方式 |
@@ -92,3 +92,5 @@ services:
 运行 `docker compose config -q`，再执行 `docker compose up -d --no-deps api api-clock`。按上文流程同时发布当前版本的前端。运营员从组织首页进入账单。客户、发票项目、贷项通知单、账单模板、税务设置、Webhook、组织管理及审计沿用 Lago 原有权限。后台按成员的实际权限过滤可用业务模块，REST 和 GraphQL 也限制停用模块的写入。定时器复用上游的账单、税务检查与维护任务。API worker 与 PDF 服务继续处理账单工作。这个模式独立于 UniHub 的异步出账开关。
 
 回滚时恢复先前前端、移除这两处挂载和定时器命令，再按相同的 Compose 命令重建两个服务。两个方向均无需数据迁移。隔离验收脚本为 `test-invoice-only.rb`，在空的测试数据库中运行 `bin/rails runner --skip-executor /app/test-invoice-only.rb`，需显式设置 `UNIHUB_INVOICE_FIXTURE=1`。
+
+运营员在账单列表、客户账单或账单详情选择「下载发票」时，浏览器通过同源的 `/paylab/files/` 下载 PDF。入口仅转发 Lago 签名文档和 Active Storage 签名磁盘文件的 GET/HEAD，两步均使用 UniHub 运营员鉴权。签名与有效期由 Lago 校验。回环 API 地址继续供服务端调用。
