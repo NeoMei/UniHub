@@ -27,6 +27,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY' } = {}) {
   const clientId = 'unihub-2a-test';
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
   let attempt;
+  const gatewayRoutes = [];
   let issuer;
   let subject = 'operator';
   const experience = mockExperience((url) => { attempt = url; }, 'valid-code');
@@ -36,6 +37,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY' } = {}) {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
     };
+    if (request.url.startsWith('/route-catalog?')) return send(200, { region, currency, routes: gatewayRoutes });
     if (request.url === '/oidc/.well-known/openid-configuration') {
       return send(200, {
         issuer, authorization_endpoint: `${issuer}/auth`, token_endpoint: `${issuer}/token`,
@@ -70,6 +72,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY' } = {}) {
   t.after(() => new Promise((resolve) => provider.close(resolve)));
   issuer = `http://127.0.0.1:${provider.address().port}/oidc`;
   const app = await buildApp({
+    routeCatalogUrl: new URL('/route-catalog', issuer).href,
     origin: new URL('http://127.0.0.1:14000'), issuer: new URL(issuer), clientId,
     clientSecret: 'fixture-client-secret', sessionKey: randomBytes(32),
     pool, region, currency, operatorSubjects: new Set(['operator']),
@@ -94,7 +97,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY' } = {}) {
     return app.inject({ method, url, cookies: session.cookies, payload, headers: { 'x-csrf-token': session.csrf } });
   }
 
-  return { app, pool, signIn, change };
+  return { app, pool, gatewayRoutes, signIn, change };
 }
 
 test('Stage 2a: 应用列表按角色隔离、轮换 clientSecret 立即生效及我授权过的应用管理', async (t) => {
@@ -264,7 +267,7 @@ test('Stage 2a (2a-1 & 2a-2): 双应用单卡独立上架/下架隔离草稿、�
 });
 
 test('Stage 2a (2a-3): 路由定价最小粒度校验、同源目录多路由区间价、权益过滤与企业按应用席位隔离', async (t) => {
-  const { app, pool, signIn, change } = await fixture(t);
+  const { app, pool, signIn, change, gatewayRoutes } = await fixture(t);
   const operator = await signIn('operator');
   const owner = await signIn('ent-owner');
   const member = await signIn('ent-member');
@@ -296,26 +299,27 @@ test('Stage 2a (2a-3): 路由定价最小粒度校验、同源目录多路由区
   assert.equal(badRate.json().error, 'granularity_underflow');
 
   // Publish valid multi-route pricing on SuperWagie (enterprise) and DocFlow AI (enterprise)
+  gatewayRoutes.push(
+    {
+      modelId: 'text-embedding-v4', routeId: 'route_ali_emb_a', operation: 'embedding', unit: '1K tok',
+      minBillableQty: '0.04', meterVersion: 'm_ali_emb_02', routerRateVersion: 'r_ali_01',
+      baseAmountDecimal: '0.0005', unihubMultiplier: '1.00',
+    },
+    {
+      modelId: 'text-embedding-v4', routeId: 'route_ali_emb_b', operation: 'embedding', unit: '1K tok',
+      minBillableQty: '0.04', meterVersion: 'm_ali_emb_02', routerRateVersion: 'r_ali_02',
+      baseAmountDecimal: '0.0006', unihubMultiplier: '1.00',
+    },
+    {
+      modelId: 'paddleocr-vl', routeId: 'route_baidu_ocr_vl', operation: 'ocr', unit: '页',
+      minBillableQty: '1', meterVersion: 'm_ocr_page_01', routerRateVersion: 'r_ocr_01',
+      baseAmountDecimal: '0.03', unihubMultiplier: '1.00', entitlementFilter: 'feature:ocr=true',
+    },
+  );
   const pubSw = await change(operator, 'POST', `/api/admin/apps/${swId}/route-pricing/publish`, {
     accountKind: 'enterprise',
     creditsPerCurrency: 200,
-    routes: [
-      {
-        modelId: 'text-embedding-v4', routeId: 'route_ali_emb_a', operation: 'embedding', unit: '1K tok',
-        minBillableQty: '0.04', meterVersion: 'm_ali_emb_02', routerRateVersion: 'r_ali_01',
-        baseAmountDecimal: '0.0005', unihubMultiplier: '1.00',
-      },
-      {
-        modelId: 'text-embedding-v4', routeId: 'route_ali_emb_b', operation: 'embedding', unit: '1K tok',
-        minBillableQty: '0.04', meterVersion: 'm_ali_emb_02', routerRateVersion: 'r_ali_02',
-        baseAmountDecimal: '0.0006', unihubMultiplier: '1.00',
-      },
-      {
-        modelId: 'paddleocr-vl', routeId: 'route_baidu_ocr_vl', operation: 'ocr', unit: '页',
-        minBillableQty: '1', meterVersion: 'm_ocr_page_01', routerRateVersion: 'r_ocr_01',
-        baseAmountDecimal: '0.03', unihubMultiplier: '1.00', entitlementFilter: 'feature:ocr=true',
-      },
-    ],
+    routes: gatewayRoutes,
   });
   assert.equal(pubSw.statusCode, 201);
   assert.equal((await change(operator, 'POST', `/api/admin/apps/${dfId}/route-pricing/publish`, {
@@ -354,6 +358,13 @@ test('Stage 2a (2a-3): 路由定价最小粒度校验、同源目录多路由区
     cookies: member.cookies,
   })).json();
   assert.deepEqual(swCatWithOcr.models.map((m) => m.modelId).sort(), ['paddleocr-vl', 'text-embedding-v4']);
+
+  // A retired route disappears immediately even if a caller names it explicitly.
+  gatewayRoutes.splice(0, 1);
+  const stale = await app.inject({ url: `/api/catalog/models?appId=${swId}&routerRoutes=route_ali_emb_a`, cookies: member.cookies });
+  assert.deepEqual(stale.json().models, []);
+  const current = await app.inject({ url: `/api/catalog/models?appId=${swId}&entitlements=`, cookies: member.cookies });
+  assert.deepEqual(current.json().models[0].routes.map(r => r.routeId), ['route_ali_emb_b']);
 
   // DocFlow AI has no seat -> returns hasAppSeat=false and empty models
   const dfCat = (await app.inject({

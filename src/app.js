@@ -64,7 +64,7 @@ const mimeByExt = new Map([
 export async function buildApp({
   origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(),
   paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
-  routerAdminConfig = {}, codeResendCooldownMs = 60_000,
+  routeCatalogUrl, routeCatalogToken, routerAdminConfig = {}, codeResendCooldownMs = 60_000,
 }) {
   await migrateDatabase(pool, region, currency);
   const execution = [oidc.enableNonRepudiationChecks];
@@ -134,11 +134,11 @@ export async function buildApp({
   };
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAppRoutes(app, pool, auth, write, isPlatformOperator);
-  registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, { region, currency });
+  registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, routeCatalogUrl, routeCatalogToken });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });
   registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, paymentConfig });
   registerGatewayKeyRoutes(app, pool, auth, write, { region, currency, routerAdminConfig });
-  registerGatewayBillingRoutes(app, pool, { region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates });
+  registerGatewayBillingRoutes(app, pool, { region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates, routeCatalogUrl, routeCatalogToken });
   registerChannelPolicy(app, pool, write, isPlatformOperator, region);
   registerRuntimeControlRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, routerAdminConfig });
   registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, {

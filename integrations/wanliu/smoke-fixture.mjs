@@ -89,13 +89,16 @@ export async function startUniHub(resources, pool, gatewayServiceToken, options 
     meterVersion, routerRateVersion, baseAmountDecimal: '0.027', unihubMultiplier: '1' }];
   let origin;
   origin = await serve(resources, (req, res) => {
+    if (req.url.startsWith('/route-catalog?')) {
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ region: 'cn', currency: 'CNY', routes: seedRoutes }));
+    }
     if (req.url !== '/.well-known/openid-configuration') return res.writeHead(404).end();
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
       issuer: origin, authorization_endpoint: `${origin}/auth`, token_endpoint: `${origin}/token`, jwks_uri: `${origin}/jwks`,
     }));
   });
   const operator = 'qa-fixture-operator';
-  const app = await buildApp({ origin: new URL(origin), issuer: new URL(origin),
+  const app = await buildApp({ origin: new URL(origin), issuer: new URL(origin), routeCatalogUrl: origin + '/route-catalog',
     clientId: 'wanliu-smoke', clientSecret: secret(), sessionKey: randomBytes(32), pool,
     region: 'cn', currency: 'CNY', operatorSubjects: new Set([operator]), gatewayServiceToken,
     paymentConfig: { allowSandboxSettle: true },

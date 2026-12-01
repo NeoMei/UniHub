@@ -39,6 +39,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY', paymentConfig = {} 
   const clientId = 'unihub-2b-test';
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
   let attempt;
+  const gatewayRoutes = [];
   let issuer;
   let subject = 'operator';
   const experience = mockExperience((url) => { attempt = url; }, 'valid-code');
@@ -48,6 +49,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY', paymentConfig = {} 
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
     };
+    if (request.url.startsWith('/route-catalog?')) return send(200, { region, currency, routes: gatewayRoutes });
     if (request.url === '/oidc/.well-known/openid-configuration') {
       return send(200, {
         issuer, authorization_endpoint: `${issuer}/auth`, token_endpoint: `${issuer}/token`,
@@ -83,6 +85,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY', paymentConfig = {} 
   issuer = `http://127.0.0.1:${provider.address().port}/oidc`;
 
   const app = await buildApp({
+    routeCatalogUrl: new URL('/route-catalog', issuer).href,
     origin: new URL('http://127.0.0.1:14000'), issuer: new URL(issuer), clientId,
     clientSecret: 'fixture-client-secret', sessionKey: randomBytes(32),
     pool, region, currency, operatorSubjects: new Set(['operator']),
@@ -111,7 +114,7 @@ async function fixture(t, { region = 'cn', currency = 'CNY', paymentConfig = {} 
     });
   }
 
-  return { app, pool, signIn, req };
+  return { app, pool, gatewayRoutes, signIn, req };
 }
 
 async function seedMembershipProduct(req, operator, appId, {
@@ -1244,15 +1247,16 @@ test('Stage 2b (2b-3 & 2b-4): 企业2席并发5人防超配、跨应用撤权隔
   await seedMembershipProduct(ctx.req, operator, appB, {
     accountKind: 'enterprise', tierId: 'ent_b', priceMinor: 14900, baseCredits: 3000, bonusCredits: 500,
   });
+  ctx.gatewayRoutes.push({
+    routeId: 'ali:text-embedding-v4', modelId: 'text-embedding-v4', operation: 'embeddings',
+    unit: '1k_tokens', baseAmountDecimal: '0.0007', unihubMultiplier: '1.25',
+    minBillableQty: '0.04', meterVersion: 'v1', routerRateVersion: 'r1',
+  });
   for (const appId of [appA, appB]) {
     const pubPrice = await ctx.req(operator, 'POST', `/api/admin/apps/${appId}/route-pricing/publish`, {
       accountKind: 'enterprise',
       creditsPerCurrency: 100,
-      routes: [{
-        routeId: 'ali:text-embedding-v4', modelId: 'text-embedding-v4', operation: 'embeddings',
-        unit: '1k_tokens', baseAmountDecimal: '0.0007', unihubMultiplier: '1.25',
-        minBillableQty: '0.04', meterVersion: 'v1', routerRateVersion: 'r1',
-      }],
+      routes: ctx.gatewayRoutes,
     });
     assert.equal(pubPrice.statusCode, 201, pubPrice.body);
   }

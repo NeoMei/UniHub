@@ -1,6 +1,7 @@
 import { isUuid } from '../database.js';
 import { LEDGER_UNITS_PER_CREDIT, parseEffectiveAt } from './validation.js';
 import { resolveRoutePricingVersion } from './versions.js';
+import { matchesRouterContract, readRouterCatalog } from './router-catalog.js';
 import { deepSeekPrices } from './deepseek-pricing.js';
 
 function formatCreditsFromUnits(unitsBigInt) {
@@ -20,11 +21,11 @@ function formatCreditsFromUnits(unitsBigInt) {
  *  1) Active published route_pricing_versions for (appId, accountKind, region, at)
  *  2) Enterprise per-app seat eligibility (if enterprise account)
  *  3) Optional user entitlement keys (filters routes with entitlementFilter)
- *  4) Optional active router route IDs reported by LLMRouter
+ *  4) Current metered contracts from LLMRouter, optionally narrowed by route IDs
  */
 export async function resolveCatalogModels(pool, {
   appId, accountId, accountKind, userId, region, at = new Date(),
-  entitlements = null, activeRouterRouteIds = null,
+  entitlements = null, activeRouterRouteIds = null, routerCatalogConfig,
 }) {
   const { rows: [appRow] } = await pool.query('SELECT id, name, enabled FROM apps WHERE id = $1', [appId]);
   if (!appRow || !appRow.enabled) return { error: 'app_unavailable' };
@@ -91,7 +92,11 @@ export async function resolveCatalogModels(pool, {
   const entitlementSet = entitlements ? new Set(entitlements) : null;
   const activeRouteSet = activeRouterRouteIds ? new Set(activeRouterRouteIds) : null;
 
+  const catalog = await readRouterCatalog({ ...routerCatalogConfig, appId, kind: accountKind, region, currency: pricingVersion.currency });
+  if (catalog.error) return catalog;
+  const gateway = new Map(catalog.routes.map(route => [route.routeId, route]));
   const eligibleRoutes = pricingVersion.routesSnapshot.filter((route) => {
+    if (!matchesRouterContract(route, gateway.get(route.routeId))) return false;
     if (activeRouteSet && !activeRouteSet.has(route.routeId)) return false;
     if (route.entitlementFilter && entitlementSet && !entitlementSet.has(route.entitlementFilter)) return false;
     return true;
@@ -161,7 +166,7 @@ export async function resolveCatalogModels(pool, {
   };
 }
 
-export function registerCatalogRoutes(app, pool, auth, { region }) {
+export function registerCatalogRoutes(app, pool, auth, { region, routeCatalogUrl, routeCatalogToken }) {
   app.get('/api/catalog/models', auth, async (request, reply) => {
     const { appId, at, entitlements, routerRoutes } = request.query ?? {};
     if (!isUuid(appId)) return reply.code(400).send({ error: 'invalid_app' });
@@ -192,8 +197,9 @@ export function registerCatalogRoutes(app, pool, auth, { region }) {
       at: atDate,
       entitlements: entList,
       activeRouterRouteIds: routerRouteList,
+      routerCatalogConfig: { routeCatalogUrl, routeCatalogToken },
     });
-    if (result.error) return reply.code(404).send({ error: result.error });
+    if (result.error) return reply.code(result.status ?? 404).send({ error: result.error });
     return result;
   });
 }

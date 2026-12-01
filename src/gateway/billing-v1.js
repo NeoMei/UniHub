@@ -166,6 +166,7 @@ export async function reconcileExpiredHolds(pool, { now = new Date(), evidenceLo
 export function registerGatewayBillingRoutes(app, pool, {
   region,
   currency,
+  routeCatalogUrl, routeCatalogToken,
   gatewayServiceToken = '',
   allowedGatewayVersions = ALLOWED_DEFAULT_VERSIONS,
   fxRates = null,
@@ -201,7 +202,8 @@ export function registerGatewayBillingRoutes(app, pool, {
     try {
       const body = request.body ?? {};
       const keyCtx = await resolveModelKey(pool, body.apiKey, { region, currency });
-      return resolveCatalogModels(pool, {
+      const catalog = await resolveCatalogModels(pool, {
+        routerCatalogConfig: { routeCatalogUrl, routeCatalogToken },
         appId: keyCtx.appId,
         accountId: keyCtx.accountId,
         accountKind: keyCtx.accountKind,
@@ -210,6 +212,8 @@ export function registerGatewayBillingRoutes(app, pool, {
         entitlements: Array.isArray(body.entitlements) ? body.entitlements : null,
         activeRouterRouteIds: Array.isArray(body.activeRouterRouteIds) ? body.activeRouterRouteIds : null,
       });
+      if (catalog.error) return reply.code(catalog.status ?? 404).send({ error: catalog.error });
+      return catalog;
     } catch (error) {
       return sendBillingError(reply, error);
     }
