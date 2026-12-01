@@ -22,6 +22,8 @@ go build -o new-api .
 
 万流 rc.52 的模型管理使用 `router-rc52-flash-catalog-aliases.patch` 把渠道发现的 DeepSeek V4.1 Flash 名称（含 Economy）归入一条模型资料。应用补丁并重建前端和网关后，运营员可以在 `deepseek-flash` 行展开兼容调用 ID，也可以使用旧名搜索。搜索 Economy 的旧 ID 或旧展示名会返回同一条 Flash 资料。已有独立元数据的别名仍可直接管理。
 
+在此基础上应用 `router-rc52-managed-catalog.patch`。计费桥使用中继 Key 请求 `/v1/models?view=model_catalog`，UniHub「模型路由与售价」按该 Key 可用的统一模型、展示名称和兼容 ID 展示。独立 OCR 服务在 UniHub 单列，可继续沿用已发布的计量合同。
+
 中国区使用 `deepseek-flash`、`deepseek-v4-pro`、`glm-5.3-flash`、`kimi-k2.7-code` 和 `kimi-k3.1-pro` 作为已核对型号的统一调用名。供应商的旧 ID 保留原渠道映射。部署新网关时，在万流原生 PostgreSQL 执行 `router-rc52-unify-kimi-channel.sql`，为 Kimi Coding Plan 增加 `kimi-k3.1-pro → k3.1-pro`，随后刷新渠道缓存或重启原生网关。火山和百炼已有该统一 ID。其他四个统一 ID 已覆盖对应供应商。
 
 rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启动时用该版本支持的 `SERVER_BIND_ADDRESS=127.0.0.1` 指定监听接口。rc.51 使用 `HOST=127.0.0.1`。原生实例、数据库和前端构建步骤沿用各自的发布流程。

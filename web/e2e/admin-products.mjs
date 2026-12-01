@@ -129,7 +129,10 @@ async function verifyPricingWorkflow(page, origin, appId, fixtureCsrf) {
   };
   const other = { ...native, routeId: 'native:fixture-other', modelId: 'another-model' };
   const catalog = { region: 'cn', currency: 'CNY', routes: [...releaseRoutes, native, other], unmeteredModelIds: ['k3.1-pro'] };
-  const gateway = createServer((req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(catalog)));
+  const gateway = createServer((req, res) => {
+    const ids = new Set([...catalog.routes.map(r => r.modelId), ...catalog.unmeteredModelIds]);
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ...catalog, gatewayModels: [...ids].map(id => ({ id })) }));
+  });
   await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve));
   const previousUrl = process.env.LLMROUTER_ROUTE_CATALOG_URL;
   process.env.LLMROUTER_ROUTE_CATALOG_URL = 'http://127.0.0.1:' + gateway.address().port;

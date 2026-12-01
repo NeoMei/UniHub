@@ -135,7 +135,14 @@ function FirstVersion({ appId, kind, currency, region, csrf, busy, onBusy, onImp
   </div>;
 }
 
-function RouteRow({ route, latest, ratio, currency, published, update, remove, focusPrice }) {
+function CatalogModelName({ id, model }) {
+  return <><strong>{model?.displayName || id}</strong>
+    {model?.displayName && <small><code>{id}</code></small>}
+    {model?.compatibilityIds?.length > 0 && <details><summary>兼容调用 ID（{model.compatibilityIds.length}）</summary>
+      {model.compatibilityIds.map(alias => <small key={alias}><code>{alias}</code></small>)}</details>}</>;
+}
+
+function RouteRow({ route, model, source, latest, ratio, currency, published, update, remove, focusPrice }) {
   const input = { ...route, creditsPerCurrency: ratio };
   const perUnit = computeUnitLedgerUnits(input);
   const minimum = computeMinLedgerUnits(input);
@@ -149,7 +156,7 @@ function RouteRow({ route, latest, ratio, currency, published, update, remove, f
   if (!(multiplier > 0n)) priceHint = '请输入正数，最多 12 位小数';
   else if (minimum === 0n) priceHint = '最小粒度不足 1 账本单位';
   return <tr>
-    <td><strong>{route.modelId}</strong><small>{route.routeId}</small><small>{route.operation}</small><small>{published ? '当前版本已包含' : '草稿新增'}</small></td>
+    <td><CatalogModelName id={route.modelId} model={model} />{source && <small>{source}</small>}<small>{route.routeId}</small><small>{route.operation}</small><small>{published ? '当前版本已包含' : '草稿新增'}</small></td>
     <td><code>{route.meterVersion}</code><small>{route.routerRateVersion}</small>
       {newer ? <div className="ap-stack-small"><span className="ap-tag" data-tone="warn">{latest.meterVersion} / {latest.routerRateVersion}</span>
         <button type="button" className="admin-action" onClick={() => update(latest)}>升级锁版</button></div> :
@@ -173,9 +180,13 @@ function sameRoute(route, other) {
   return other && ['modelId', 'operation', 'unit'].every(k => route[k] === other[k]);
 }
 
+function catalogContracts(catalog) {
+  return [...(catalog?.routes ?? []), ...(catalog?.independentRoutes ?? []), ...(catalog?.compatibilityRoutes ?? [])];
+}
+
 function availableDraft(routes, catalog) {
   if (!catalog) return routes;
-  const current = new Map(catalog.routes.map(r => [r.routeId, r]));
+  const current = new Map(catalogContracts(catalog).map(r => [r.routeId, r]));
   return routes.filter(r => sameRoute(r, current.get(r.routeId)));
 }
 
@@ -194,9 +205,13 @@ function PricingEditor({ data, initialCatalog, initialError, appId, kind, csrf, 
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [syncMessage, setSyncMessage] = useState('');
-  const gateway = new Map(catalog?.routes.map(r => [r.routeId, r]));
+  const gateway = new Map(catalogContracts(catalog).map(r => [r.routeId, r]));
+  const models = new Map(catalog?.gatewayModels?.map(m => [m.id, m]));
+  const external = new Set(catalog?.independentRoutes?.map(r => r.routeId));
+  const legacy = new Set(catalog?.compatibilityRoutes?.map(r => r.routeId));
   const selected = new Set(routes.map(r => r.routeId));
   const pending = (catalog?.routes ?? []).filter(r => !selected.has(r.routeId));
+  const pendingIndependent = (catalog?.independentRoutes ?? []).filter(r => !selected.has(r.routeId));
   const publishedById = new Map(publishedRoutes.map(r => [r.routeId, r]));
   const omitted = publishedRoutes.filter(r => !selected.has(r.routeId));
   const outdated = routes.find(r => {
@@ -255,6 +270,19 @@ function PricingEditor({ data, initialCatalog, initialError, appId, kind, csrf, 
       else setError(message);
     } finally { setBusy(''); }
   }
+  function candidateList(items) {
+    return <ul className="ap-candidates">{items.map(r => <li key={r.routeId}>
+        <div><CatalogModelName id={r.modelId} model={models.get(r.modelId)} /><small><code>{r.routeId}</code> · {r.operation}</small>
+          <small>{data.currency} {r.baseAmountDecimal} / {r.unit} · <code>{r.meterVersion}</code></small></div>
+        <button className="admin-action" disabled={Boolean(busy || catalogError)} onClick={() => {
+          setError('');
+          setAddedRoute(r.routeId);
+          const saved = publishedById.get(r.routeId);
+          const added = sameRoute(r, saved) ? saved : { ...r, unihubMultiplier: '1', entitlementFilter: '' };
+          setRoutes(previous => [added, ...previous]);
+        }}>加入对外服务草稿</button>
+      </li>)}</ul>;
+  }
   return <div className="admin-ap ap-stack">
     <section className="ap-panel ap-stack">
       <div className="ap-row"><div className="ap-actions">
@@ -280,24 +308,19 @@ function PricingEditor({ data, initialCatalog, initialError, appId, kind, csrf, 
       {draftSource && <p role="status" className="ap-muted">草稿来源 · {draftSource}</p>}
     </section>
     {catalog && <section className="ap-panel ap-stack" aria-label="待加入对外服务的路由">
+      {catalog.gatewayModels && <div className="ap-muted">LLMRouter · {models.size} 个模型</div>}
       <h2>待加入对外服务的路由 <span className="admin-count">{pending.length}</span></h2>
-      {pending.length ? <ul className="ap-candidates">{pending.map(r => <li key={r.routeId}>
-        <div><strong>{r.modelId}</strong><small><code>{r.routeId}</code> · {r.operation}</small>
-          <small>{data.currency} {r.baseAmountDecimal} / {r.unit} · <code>{r.meterVersion}</code></small></div>
-        <button className="admin-action" disabled={Boolean(busy || catalogError)} onClick={() => {
-          setError('');
-          setAddedRoute(r.routeId);
-          const saved = publishedById.get(r.routeId);
-          const added = sameRoute(r, saved) ? saved : { ...r, unihubMultiplier: '1', entitlementFilter: '' };
-          setRoutes(previous => [added, ...previous]);
-        }}>加入对外服务草稿</button>
-      </li>)}</ul> : <p className="ap-muted">当前目录没有待加入的路由。</p>}
+      {pending.length ? candidateList(pending) : <p className="ap-muted">当前目录没有待加入的路由。</p>}
+    </section>}
+    {(pendingIndependent.length > 0 || catalog?.independentUnmeteredModelIds?.length > 0) && <section className="ap-panel ap-stack" aria-label="独立服务">
+      <h2>独立服务</h2>{candidateList(pendingIndependent)}
+      {catalog.independentUnmeteredModelIds?.map(id => <p key={id}><code>{id}</code> · 待接入计量</p>)}
     </section>}
     {(catalog?.unmeteredModelIds?.length > 0 || meteringSteps[catalog?.nativeMeteringStatus]) && <section className="ap-panel ap-stack" aria-label="待接入计量的网关模型">
       <h2>待接入计量的网关模型 <span className="admin-count">{catalog.unmeteredModelIds.length}</span></h2>
       <p className="ap-muted">目录中仅有模型 ID 的条目缺少可执行的计量合同。</p>
       <p className="ap-note warning">{meteringSteps[catalog.nativeMeteringStatus] || '请在网关配置模型费率，并在万流计费桥接入该模型的用量回执和计量单位，然后重新拉取目录。'}</p>
-      <ul className="ap-discovered-models">{catalog.unmeteredModelIds.map(id => <li key={id}><code>{id}</code></li>)}</ul>
+      <ul className="ap-discovered-models">{catalog.unmeteredModelIds.map(id => <li key={id}><CatalogModelName id={id} model={models.get(id)} /></li>)}</ul>
     </section>}
     <section className="ap-panel ap-table-panel ap-stack" aria-label="对外服务草稿">
       <header className="ap-row"><h2>对外服务草稿 <span className="admin-count">{routes.length} 条路由</span></h2>
@@ -305,7 +328,7 @@ function PricingEditor({ data, initialCatalog, initialError, appId, kind, csrf, 
       {omitted.length > 0 && <p className="ap-note warning">此草稿生效后将移除当前版本中的路由：{omitted.map(r => r.routeId).join('、')}。</p>}
       {routes.length ? <fieldset disabled={Boolean(busy)} className="ap-table-scroll"><table>
         <thead><tr>{['模型 / 路由', '锁定计量 / 费率版本', '一层基础价', '二层售价系数', '对客积分与最小粒度', '权益过滤键', '操作'].map(name => <th key={name}>{name}</th>)}</tr></thead>
-        <tbody>{routes.map(r => <RouteRow key={r.routeId} route={r} latest={gateway.get(r.routeId)} published={sameRoute(r, publishedById.get(r.routeId))} focusPrice={r.routeId === addedRoute} currency={data.currency} ratio={Number(ratio)}
+        <tbody>{routes.map(r => <RouteRow key={r.routeId} route={r} model={models.get(r.modelId)} source={external.has(r.routeId) ? '独立服务' : legacy.has(r.routeId) ? '已发布的兼容路由' : ''} latest={gateway.get(r.routeId)} published={sameRoute(r, publishedById.get(r.routeId))} focusPrice={r.routeId === addedRoute} currency={data.currency} ratio={Number(ratio)}
           update={change => update(r.routeId, change)} remove={() => {
             setError(''); setRoutes(previous => previous.filter(item => item.routeId !== r.routeId));
           }} />)}</tbody>
@@ -315,7 +338,7 @@ function PricingEditor({ data, initialCatalog, initialError, appId, kind, csrf, 
           setError(''); setSyncMessage(''); setDraftSource(source);
           if (sourceRatio) setRatio(String(sourceRatio));
           if (fx) setFxVersion(fx);
-          const kept = availableDraft(imported, catalog);
+          const kept = availableDraft(imported, catalog).filter(r => !legacy.has(r.routeId) || publishedById.has(r.routeId));
           setRoutes(kept.map(r => ({ ...r, unihubMultiplier: r.unihubMultiplier ?? '1' })));
           if (kept.length < imported.length) setSyncMessage(`跳过 ${imported.length - kept.length} 条与当前网关目录不匹配的路由。`);
         }} /></fieldset>}

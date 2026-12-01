@@ -70,7 +70,8 @@ func (c *Client) routeCatalog(ctx *gin.Context) {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid_catalog_region"})
 		return
 	}
-	enabled, err := c.enabledModels(ctx.Request.Context())
+	managed := ctx.Query("view") == "model_catalog"
+	enabled, models, err := c.enabledModels(ctx.Request.Context(), managed)
 	if err != nil {
 		ctx.JSON(http.StatusBadGateway, gin.H{"error": "relay_catalog_unavailable"})
 		return
@@ -103,5 +104,9 @@ func (c *Client) routeCatalog(ctx *gin.Context) {
 	}
 	sort.Strings(unmetered)
 	sort.Slice(routes, func(i, j int) bool { return routes[i].RouteID < routes[j].RouteID })
-	ctx.JSON(http.StatusOK, gin.H{"region": c.cfg.Region, "currency": c.cfg.Currency, "routes": routes, "unmeteredModelIds": unmetered, "nativeMeteringStatus": receiptStatus})
+	payload := gin.H{"region": c.cfg.Region, "currency": c.cfg.Currency, "routes": routes, "unmeteredModelIds": unmetered, "nativeMeteringStatus": receiptStatus}
+	if managed {
+		payload["gatewayModels"] = models
+	}
+	ctx.JSON(http.StatusOK, payload)
 }

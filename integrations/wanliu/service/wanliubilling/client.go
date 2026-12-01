@@ -399,7 +399,7 @@ func (c *Client) Catalog(ctx context.Context, apiKey string, bypassCache bool) (
 		return nil, err
 	}
 	if c.cfg.UpstreamBaseURL != "" || !c.cfg.UpstreamSimulator {
-		enabled, err := c.enabledModels(ctx)
+		enabled, _, err := c.enabledModels(ctx, false)
 		if err != nil {
 			return nil, err
 		}
@@ -462,30 +462,50 @@ func (c *Client) supportedProductionRoutes(model CatalogModel, catalog CatalogRe
 	return supported
 }
 
-func (c *Client) enabledModels(ctx context.Context) (map[string]bool, error) {
+func (c *Client) enabledModels(ctx context.Context, managed bool) (map[string]bool, []gatewayModel, error) {
 	enabled := make(map[string]bool)
+	models := []gatewayModel{}
 	if c.cfg.UpstreamBaseURL != "" {
 		if !c.cfg.UpstreamSimulator && (c.cfg.UpstreamAPIKey == "" || strings.HasPrefix(c.cfg.UpstreamAPIKey, "uh_live_")) {
-			return nil, fmt.Errorf("native relay credential unavailable")
+			return nil, nil, fmt.Errorf("native relay credential unavailable")
 		}
-		models, err := c.relayModels(ctx)
+		var err error
+		models, err = c.relayModels(ctx, managed)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		enabled = models
+		for _, m := range models {
+			enabled[m.ID] = true
+			if managed {
+				for _, alias := range m.CompatibilityIDs {
+					enabled[alias] = true
+				}
+			}
+		}
 	}
 	// OCR dispatch uses its own provider, independently of native model listings.
 	ocr := c.cfg.OCRUpstreamBaseURL != "" && c.cfg.OCRUpstreamAPIKey != "" && !strings.HasPrefix(c.cfg.OCRUpstreamAPIKey, "uh_live_")
 	enabled[paddleModel] = ocr
 	enabled["paddleocr-vl"] = ocr && !c.cfg.usesPaddleJobs()
-	return enabled, nil
+	return enabled, models, nil
+}
+
+type gatewayModel struct {
+	ID               string   `json:"id"`
+	DisplayName      string   `json:"displayName,omitempty"`
+	CompatibilityIDs []string `json:"compatibilityIds,omitempty"`
 }
 
 // relayModels reads the same model list the native relay credential can actually call.
-func (c *Client) relayModels(ctx context.Context) (map[string]bool, error) {
+func (c *Client) relayModels(ctx context.Context, managed bool) ([]gatewayModel, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.UpstreamBaseURL+"/v1/models", nil)
 	if err != nil {
 		return nil, err
+	}
+	if managed {
+		query := req.URL.Query()
+		query.Set("view", "model_catalog")
+		req.URL.RawQuery = query.Encode()
 	}
 	req.Header.Set("Authorization", "Bearer "+c.cfg.UpstreamAPIKey)
 	res, err := c.httpClient.Do(req)
@@ -497,19 +517,14 @@ func (c *Client) relayModels(ctx context.Context) (map[string]bool, error) {
 		return nil, fmt.Errorf("relay catalog HTTP %d", res.StatusCode)
 	}
 	var listing struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Object string         `json:"object"`
+		Data   []gatewayModel `json:"data"`
 	}
 	err = json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&listing)
-	if err != nil || listing.Data == nil {
+	if err != nil || listing.Data == nil || (managed && listing.Object != "model_catalog") {
 		return nil, fmt.Errorf("invalid relay catalog")
 	}
-	enabled := make(map[string]bool, len(listing.Data))
-	for _, model := range listing.Data {
-		enabled[model.ID] = true
-	}
-	return enabled, nil
+	return listing.Data, nil
 }
 
 func (c *Client) CreateHold(ctx context.Context, req HoldRequest) (*HoldResponse, error) {

@@ -73,3 +73,38 @@ func TestWholesaleRouteCatalog(t *testing.T) {
 	cfg.UpstreamSimulator = true
 	read(cfg, "USD", "service", 503)
 }
+
+func TestManagedWholesaleCatalogUsesScopedGatewayIdentities(t *testing.T) {
+	valid := true
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "model_catalog", r.URL.Query().Get("view"))
+		require.Equal(t, "Bearer native", r.Header.Get("Authorization"))
+		if valid {
+			_, _ = w.Write([]byte(`{"object":"model_catalog","data":[{"id":"deepseek-flash","displayName":"DeepSeek V4.1 Flash","compatibilityIds":["old-id"]}]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"old-id"}]}`))
+		}
+	}))
+	defer upstream.Close()
+	cfg := Config{Enabled: true, Region: "cn", Currency: "CNY", ServiceToken: "service", UpstreamBaseURL: upstream.URL, UpstreamAPIKey: "native"}
+	router := gin.New()
+	Register(router, NewClient(cfg))
+	read := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/api/internal/unihub/route-catalog?region=cn&currency=CNY&view=model_catalog", nil)
+		req.Header.Set("X-UniHub-Service-Token", "service")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	w := read()
+	require.Equal(t, 200, w.Code)
+	var result struct {
+		GatewayModels     []gatewayModel
+		UnmeteredModelIDs []string
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+	require.Equal(t, []gatewayModel{{ID: "deepseek-flash", DisplayName: "DeepSeek V4.1 Flash", CompatibilityIDs: []string{"old-id"}}}, result.GatewayModels)
+	require.Contains(t, result.UnmeteredModelIDs, "old-id")
+	valid = false
+	require.Equal(t, 502, read().Code)
+}
