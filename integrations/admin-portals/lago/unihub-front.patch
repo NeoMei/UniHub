@@ -1,0 +1,208 @@
+diff --git a/package.json b/package.json
+index e2d42f7f6..32d1102fc 100644
+--- a/package.json
++++ b/package.json
+@@ -180,6 +180,7 @@
+     "lodash-es": "4.18.1",
+     "lucide-react": "1.57.0",
+     "luxon": "3.7.2",
++    "oidc-client-ts": "3.3.0",
+     "prismjs": "1.30.0",
+     "react": "18.3.1",
+     "react-ace": "15.0.0",
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 9b27fc129..b6dc94af7 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -205,6 +205,9 @@ importers:
+       luxon:
+         specifier: 3.7.2
+         version: 3.7.2
++      oidc-client-ts:
++        specifier: 3.3.0
++        version: 3.3.0
+       prismjs:
+         specifier: 1.30.0
+         version: 1.30.0
+@@ -7328,6 +7331,10 @@ packages:
+     resolution: {integrity: sha512-gXah6aZrcUxjWg2zR2MwouP2eHlCBzdV4pygudehaKXSGW4v2AsRQUK+lwwXhii6KFZcunEnmSUoYp5CXibxtA==}
+     engines: {node: '>= 0.4'}
+ 
++  oidc-client-ts@3.3.0:
++    resolution: {integrity: sha512-t13S540ZwFOEZKLYHJwSfITugupW4uYLwuQSSXyKH/wHwZ+7FvgHE7gnNJh1YQIZ1Yd1hKSRjqeXGSUtS0r9JA==}
++    engines: {node: '>=18'}
++
+   once@1.4.0:
+     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
+ 
+@@ -16818,6 +16825,10 @@ snapshots:
+       define-properties: 1.2.1
+       es-object-atoms: 1.1.1
+ 
++  oidc-client-ts@3.3.0:
++    dependencies:
++      jwt-decode: 4.0.0
++
+   once@1.4.0:
+     dependencies:
+       wrappy: 1.0.2
+diff --git a/src/core/apolloClient/cacheUtils.ts b/src/core/apolloClient/cacheUtils.ts
+index 781b562d5..6ae437620 100644
+--- a/src/core/apolloClient/cacheUtils.ts
++++ b/src/core/apolloClient/cacheUtils.ts
+@@ -1,3 +1,4 @@
++import { appPrefix, browserPath } from '~/core/router/appBase'
+ import { ApolloClient, ApolloQueryResult, gql } from '@apollo/client'
+ 
+ import { removeItemFromLS, setItemFromLS } from '~/core/utils/localStorage'
+@@ -117,6 +118,10 @@ export const onLogIn = async (client: ApolloClient<object>, token: string) => {
+     // membership), so login no longer selects or sets a current org id.
+     resumePersistence()
+     updateAuthTokenVar(token)
++    if (appPrefix === '/paylab' && sessionStorage.getItem('paylab.unihub.return') === '1') {
++      sessionStorage.removeItem('paylab.unihub.return')
++      window.location.replace(browserPath('/auth/unihub'))
++    }
+   } catch {
+     // If an error occurs, display a toast to inform the user that the login failed
+     addToast({
+diff --git a/src/core/router/AuthRoutes.tsx b/src/core/router/AuthRoutes.tsx
+index 57407b8b0..027d06747 100644
+--- a/src/core/router/AuthRoutes.tsx
++++ b/src/core/router/AuthRoutes.tsx
+@@ -1,3 +1,4 @@
++import { appPrefix } from '~/core/router/appBase'
+ import { envGlobalVar } from '~/core/apolloClient'
+ 
+ import { CustomRouteObject } from './types'
+@@ -6,6 +7,7 @@ import { lazyLoad } from './utils'
+ const { disableSignUp } = envGlobalVar()
+ 
+ // ----------- Pages -----------
++const UniHub = lazyLoad(() => import('~/pages/auth/UniHub'))
+ const Login = lazyLoad(() => import('~/pages/auth/Login'))
+ const SignUp = lazyLoad(() => import('~/pages/auth/SignUp'))
+ const ForgotPassword = lazyLoad(() => import('~/pages/auth/ForgotPassword'))
+@@ -34,6 +36,10 @@ const OKTA_AUTH_CALLBACK = '/auth/okta/callback'
+ const ENTRA_ID_AUTH_CALLBACK = '/auth/entra/callback'
+ 
+ export const authRoutes: CustomRouteObject[] = [
++  ...(appPrefix === '/paylab' ? [
++    { path: '/auth/unihub', element: <UniHub /> },
++    { path: '/auth/unihub/callback', element: <UniHub /> },
++  ] : []),
+   ...(!disableSignUp
+     ? [
+         {
+diff --git a/src/pages/auth/Login.tsx b/src/pages/auth/Login.tsx
+index a0ed082d8..6eeb08681 100644
+--- a/src/pages/auth/Login.tsx
++++ b/src/pages/auth/Login.tsx
+@@ -9,6 +9,7 @@ import { Alert } from '~/components/designSystem/Alert'
+ import { Button } from '~/components/designSystem/Button'
+ import { Typography } from '~/components/designSystem/Typography'
+ import { envGlobalVar, hasDefinedGQLError, onLogIn } from '~/core/apolloClient'
++import { appPrefix, browserPath } from '~/core/router/appBase'
+ import { authenticationMethodsMapping } from '~/core/constants/authenticationMethodsMapping'
+ import {
+   FORGOT_PASSWORD_ROUTE,
+@@ -112,6 +113,8 @@ const Login = () => {
+       <Card>
+         <StyledLogo height={24} />
+ 
++        {appPrefix === '/paylab' && <a href={browserPath('/auth/unihub')}>使用 UniHub 登录或关联管理员账号</a>}
++
+         <form onSubmit={handleSubmit}>
+           <Stack spacing={8}>
+             <Stack spacing={3}>
+diff --git a/src/pages/auth/UniHub.tsx b/src/pages/auth/UniHub.tsx
+new file mode 100644
+index 000000000..339c7d175
+--- /dev/null
++++ b/src/pages/auth/UniHub.tsx
+@@ -0,0 +1,85 @@
++import { useApolloClient } from '@apollo/client'
++import { InMemoryWebStorage, UserManager, WebStorageStateStore } from 'oidc-client-ts'
++import { useEffect, useRef, useState } from 'react'
++import { useNavigate } from 'react-router'
++
++import { authTokenVar, onLogIn } from '~/core/apolloClient'
++import { browserPath } from '~/core/router/appBase'
++
++const portal = 'https://unihub.quukk.com'
++const apiResource = portal + '/paylab/api'
++const manager = new UserManager({
++  authority: 'https://auth.quukk.com/oidc',
++  client_id: 'unihub-lago-console',
++  redirect_uri: portal + '/paylab/auth/unihub/callback',
++  response_type: 'code',
++  response_mode: 'fragment',
++  scope: 'openid',
++  resource: apiResource,
++  extraTokenParams: { resource: apiResource },
++  automaticSilentRenew: false,
++  monitorSession: false,
++  loadUserInfo: false,
++  stateStore: new WebStorageStateStore({ store: sessionStorage, prefix: 'paylab.oidc.' }),
++  userStore: new WebStorageStateStore({ store: new InMemoryWebStorage() }),
++})
++
++export default function UniHub() {
++  const client = useApolloClient()
++  const navigate = useNavigate()
++  const handled = useRef(false)
++  const [busy, setBusy] = useState(false)
++  const [message, setMessage] = useState('')
++  const nativeToken = authTokenVar()
++
++  useEffect(() => {
++    if (handled.current || location.pathname !== browserPath('/auth/unihub/callback')) return
++    handled.current = true
++    const callback = location.href
++    history.replaceState(null, '', browserPath('/auth/unihub'))
++    setBusy(true)
++    const finish = async () => {
++      const identity = await manager.signinRedirectCallback(callback)
++      const operation = identity.state === 'link' ? 'link' : 'login'
++      const response = await fetch(browserPath('/api/unihub/session'), {
++        method: 'POST',
++        headers: {
++          'Content-Type': 'application/json',
++          ...(operation === 'link' && nativeToken ? { Authorization: 'Bearer ' + nativeToken } : {}),
++        },
++        body: JSON.stringify({ operation, access_token: identity.access_token }),
++      })
++      if (response.status === 409) {
++        setMessage('请先用原有 Lago 管理员账号登录，再回到此页关联 UniHub。')
++        return
++      }
++      if (!response.ok) throw new Error('login')
++      const { token } = await response.json()
++      await onLogIn(client, token)
++      if (authTokenVar() !== token) throw new Error('session')
++      navigate('/', { replace: true })
++    }
++    void finish().catch(() => setMessage('无法验证这两个账号的关联。请核对当前 UniHub 身份及 Lago 组织账号后重试。'))
++      .finally(() => { void manager.removeUser(); setBusy(false) })
++  }, [client, nativeToken, navigate])
++
++  const start = (operation: 'login' | 'link') => {
++    setBusy(true)
++    setMessage('')
++    void manager.signinRedirect({ state: operation }).catch(() => {
++      setBusy(false)
++      setMessage('无法打开 UniHub 登录页，请重试。')
++    })
++  }
++
++  return <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center gap-4 p-8">
++    <h1 className="text-2xl font-semibold">Quukk 账单后台</h1>
++    {message && <p role="alert">{message}</p>}
++    {busy ? <p role="status">正在验证身份…</p> : <>
++      <button className="rounded border p-3" onClick={() => start('login')}>使用 UniHub 登录</button>
++      {nativeToken
++        ? <button className="rounded border p-3" onClick={() => start('link')}>将当前 Lago 管理员账号与 UniHub 关联</button>
++        : <a href={browserPath('/login')} onClick={() => sessionStorage.setItem('paylab.unihub.return', '1')}>首次关联：登录已有 Lago 管理员账号</a>}
++    </>}
++  </main>
++}
