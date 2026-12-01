@@ -1,0 +1,29 @@
+diff --git a/src/hooks/useDownloadFile.ts b/src/hooks/useDownloadFile.ts
+index 97f80c46a..12a0e9388 100644
+--- a/src/hooks/useDownloadFile.ts
++++ b/src/hooks/useDownloadFile.ts
+@@ -1,3 +1,4 @@
+ import { addToast } from '~/core/apolloClient'
++import { appPrefix, browserPath } from '~/core/router/appBase'
+ 
+ export const useDownloadFile = () => {
+@@ -79,4 +80,19 @@ export const useDownloadFile = () => {
+     if (!fileUrl) return showDownloadError()
+ 
++    // The native API issues signed document URLs on its loopback origin.
++    if (appPrefix === '/paylab' && fileUrl.startsWith('http://127.0.0.1:18781/documents/')) {
++      const url = new URL(fileUrl)
++      if (url.pathname.startsWith('/documents/') && url.pathname.toLowerCase().endsWith('.pdf')) {
++        url.searchParams.set('disposition', 'attachment')
++        const link = document.createElement('a')
++        link.href = browserPath('/files' + url.pathname) + url.search
++        link.download = ''
++        document.body.appendChild(link)
++        link.click()
++        link.remove()
++        return
++      }
++    }
++
+     openNewTab(fileUrl)
+   }
