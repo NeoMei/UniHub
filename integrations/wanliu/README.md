@@ -16,6 +16,8 @@ go test ./service/wanliubilling
 go build -o new-api .
 ```
 
+万流 rc.52 的控制台使用 `router-rc52-chat-module-visibility.patch`。在匹配的网关源码应用该补丁并重建 `web/dist` 后再编译网关。在「系统设置 → 侧边栏模块」关闭聊天区域、游乐场和聊天，概览引导、密钥菜单及旧页面地址会一并生效。
+
 rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启动时用该版本支持的 `SERVER_BIND_ADDRESS=127.0.0.1` 指定监听接口。rc.51 使用 `HOST=127.0.0.1`。原生实例、数据库和前端构建步骤沿用各自的发布流程。
 
 ## 生产设置
