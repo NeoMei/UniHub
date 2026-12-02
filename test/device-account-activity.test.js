@@ -81,5 +81,9 @@ test('device keys are scoped to the authorized app and payer; usage comes only f
   await pool.query('INSERT INTO cash_ledger_entries (id,account_id,region,currency,entry_type,delta_minor,balance_after_minor,arrears_after_minor,ref_type,ref_id,idempotency_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [randomUUID(), accountId, 'cn', 'CNY', 'recharge', 20000, 20000, 0, 'payment_order', recharge, randomUUID()]);
   const scoped = (await req('GET', 'activity')).json().summary;
   assert.deepEqual([scoped.spent, scoped.toppedUp], ['7000', '20000']);
+  const refund = randomUUID();
+  await pool.query('INSERT INTO refund_requests (id,payment_order_id,account_id,provider,provider_trade_no,request_no,idempotency_key,amount_minor,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [refund, recharge, accountId, 'wechat', 'trade-fixture', randomUUID(), randomUUID(), 100, 'succeeded']);
+  await pool.query('INSERT INTO cash_ledger_entries (id,account_id,region,currency,entry_type,delta_minor,balance_after_minor,arrears_after_minor,ref_type,ref_id,idempotency_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [randomUUID(), accountId, 'cn', 'CNY', 'original_refund', -100, 20000, 0, 'refund_order', recharge, randomUUID()]);
+  assert.equal((await req('GET', 'activity')).json().summary.spent, '7100');
   assert.ok(grantedApps.has(appId));
 });
