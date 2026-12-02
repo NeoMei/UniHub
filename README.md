@@ -46,3 +46,9 @@
 [开源集成实施方案](docs/architecture.md) · [后台 API 评估](docs/integration-api-assessment.md) · [开发任务拆分](docs/superpowers/plans/2026-11-26-unihub-rebuild.md)
 
 运营后台的商品浏览器回归使用同一套独立 PostgreSQL 测试库。安装前端依赖后，在 `web` 目录运行 `npx playwright install chromium`，回到仓库根目录运行 `UNIHUB_TEST_DATABASE_URL=postgresql://… npm run test:admin-ui`。已有 Chromium 时，也可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定浏览器。该用例从后台编辑两张已上架商品，只发布其中一张，并从客户货架与不可变历史快照核对结果。
+
+### 企业内的多层分组
+
+在控制台的企业成员页，企业所有者和管理员可创建自定义名称的分组，选择企业根目录或任一已有分组作为上级。分组没有预设类型或层数限制，同级名称唯一。移动分组会连同下级一起移动，保留已有成员归属。删除有下级的分组前，需先移动或删除下级。企业成员可直接加入任意层级的多个分组；普通成员能看到自己加入的分组及其完整路径。移除企业成员时会清理其全部归属。付款账户、角色、席位和消费权限仍由企业管理。
+
+`GET /api/accounts/:accountId/groups` 返回可见的分组及各自的 `parentId`。向同一路径提交 `POST {name,parentId}` 创建分组；省略上级或传 `null` 表示企业根目录。对 `/:groupId` 使用 `PUT {name,parentId}` 更新，省略上级表示保留原位置，传 `null` 表示移到根目录。使用 `DELETE` 删除叶子分组。对 `/:groupId/members/:userId` 使用 `PUT` 加入或 `DELETE` 移出。平台运营使用相同操作，前缀为 `/api/admin/enterprises/:accountId/groups`，需要平台管理员身份。所有写操作均需门户会话和 CSRF。
