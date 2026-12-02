@@ -42,16 +42,17 @@ function mapKey(row) {
 
 async function verifyKeySubjectAccess(connection, { accountId, appId, userId }) {
   const { rows: [account] } = await connection.query(`
-    SELECT a.id, a.kind, a.owner_id, m.role
+    SELECT a.id, a.kind, a.owner_id, m.role, m.access_tier
     FROM accounts a
     LEFT JOIN enterprise_members m ON m.account_id = a.id AND m.user_id = $2
-    WHERE a.id = $1`, [accountId, userId]);
+    WHERE a.id = $1 FOR SHARE OF a`, [accountId, userId]);
   if (!account) throw new BillingError('account_forbidden', 403);
   if (account.kind === 'personal') {
     if (account.owner_id !== userId) throw new BillingError('account_forbidden', 403);
     return { accountKind: 'personal' };
   }
   if (!account.role) throw new BillingError('account_forbidden', 403);
+  if (account.access_tier === 'free') throw new BillingError('free_member_token_not_allowed', 403);
 
   // ALL enterprise members (including owner and admin) must hold an active per-app seat!
   const { rowCount } = await connection.query(`
@@ -67,7 +68,7 @@ export async function resolveModelKey(pool, rawKey, { region, currency }) {
     throw new BillingError('invalid_api_key', 401);
   }
   const { rows: [keyRow] } = await pool.query(`
-    SELECT k.*, a.kind AS account_kind, a.owner_id, m.role AS member_role
+    SELECT k.*, a.kind AS account_kind, a.owner_id, m.role AS member_role, m.access_tier
     FROM model_api_keys k
     JOIN accounts a ON a.id = k.account_id
     LEFT JOIN enterprise_members m ON m.account_id = k.account_id AND m.user_id = k.user_id
@@ -82,6 +83,7 @@ export async function resolveModelKey(pool, rawKey, { region, currency }) {
     if (keyRow.owner_id !== keyRow.user_id) throw new BillingError('account_forbidden', 403);
   } else {
     if (!keyRow.member_role) throw new BillingError('account_forbidden', 403);
+    if (keyRow.access_tier === 'free') throw new BillingError('free_member_token_not_allowed', 403);
     const { rowCount } = await pool.query(`
       SELECT 1 FROM enterprise_app_seats e
       JOIN app_subscriptions s ON s.id = e.subscription_id AND s.status = 'active'
@@ -103,7 +105,7 @@ export async function resolveModelKey(pool, rawKey, { region, currency }) {
   };
 }
 
-async function notifyRouterKeySync(routerAdminConfig, event) {
+export async function notifyRouterKeySync(routerAdminConfig, event) {
   if (!routerAdminConfig?.baseUrl) return;
   try {
     const baseUrl = String(routerAdminConfig.baseUrl).replace(/\/+$/, '');
@@ -242,6 +244,8 @@ export function registerGatewayKeyRoutes(app, pool, auth, write, { region, curre
       const material = generateKeyMaterial();
 
       const created = await transaction(pool, async (connection) => {
+        // Match membership writes' account-first lock order before locking the key.
+        await connection.query('SELECT id FROM accounts WHERE id = $1 FOR SHARE', [accountId]);
         const { rows: [existing] } = await connection.query(`
           SELECT * FROM model_api_keys
           WHERE id = $1 AND account_id = $2 AND user_id = $3 FOR UPDATE`,

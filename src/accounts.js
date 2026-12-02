@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { isUuid, transaction } from './database.js';
+import { notifyRouterKeySync } from './gateway/keys.js';
 
 const accountPermissions = new Map([
   ['recharge', 'canRecharge'], ['purchase', 'canPurchase'], ['issue-key', 'canIssueKey'],
 ]);
 const accountQuery = `
-  SELECT a.id, a.kind, a.name, m.role,
+  SELECT a.id, a.kind, a.name, m.role, COALESCE(m.access_tier, 'paid') AS "accessTier",
     (a.kind = 'personal' OR COALESCE(m.can_recharge, false)) AS "canRecharge",
     (a.kind = 'personal' OR COALESCE(m.can_purchase AND (m.role IN ('owner', 'admin') OR m.has_seat), false)) AS "canPurchase",
-    (a.kind = 'personal' OR COALESCE(m.has_seat, false)) AS "canIssueKey"
+    (a.kind = 'personal' OR COALESCE(m.access_tier = 'paid' AND m.has_seat, false)) AS "canIssueKey"
   FROM accounts a
   LEFT JOIN enterprise_members m ON a.id = m.account_id AND m.user_id = $1
   WHERE ((a.kind = 'personal' AND a.owner_id = $1) OR (a.kind = 'enterprise' AND m.user_id IS NOT NULL))`;
@@ -66,20 +67,28 @@ async function changeMember(pool, session, accountId, userId, update) {
   return transaction(pool, async (connection) => {
     await connection.query(`SELECT id FROM accounts WHERE id = $1 AND kind = 'enterprise' FOR UPDATE`, [accountId]);
     const actor = await getAccount(connection, session.userId, accountId);
-    if (!mayManageMembers(actor)) return 403;
+    if (!mayManageMembers(actor)) return { status: 403, revokedKeys: [] };
     const member = await getAccount(connection, userId, accountId);
-    if (!canChangeMember(actor, member, update)) return 403;
+    if (!canChangeMember(actor, member, update)) return { status: 403, revokedKeys: [] };
     if (update === null) {
       await connection.query('DELETE FROM enterprise_members WHERE account_id = $1 AND user_id = $2', [accountId, userId]);
-      return 204;
+      return { status: 204, revokedKeys: [] };
     }
+    const accessTier = update.accessTier ?? member?.accessTier ?? 'paid';
     const { rowCount } = await connection.query(`
-      INSERT INTO enterprise_members (account_id, user_id, role, can_recharge, can_purchase, has_seat)
-      SELECT $1, id, $3, $4, $5, $6 FROM users WHERE id = $2
+      INSERT INTO enterprise_members (account_id, user_id, role, can_recharge, can_purchase, has_seat, access_tier)
+      SELECT $1, id, $3, $4, $5, CASE WHEN $7 = 'free' THEN false ELSE $6 END, $7 FROM users WHERE id = $2
       ON CONFLICT (account_id, user_id) DO UPDATE SET role = EXCLUDED.role,
-        can_recharge = EXCLUDED.can_recharge, can_purchase = EXCLUDED.can_purchase, has_seat = EXCLUDED.has_seat`,
-    [accountId, userId, update.role, update.canRecharge, update.canPurchase, update.hasSeat]);
-    return rowCount === 1 ? 204 : 404;
+        can_recharge = EXCLUDED.can_recharge, can_purchase = EXCLUDED.can_purchase,
+        has_seat = EXCLUDED.has_seat, access_tier = EXCLUDED.access_tier`,
+    [accountId, userId, update.role, update.canRecharge, update.canPurchase, update.hasSeat, accessTier]);
+    if (rowCount !== 1) return { status: 404, revokedKeys: [] };
+    if (accessTier !== 'free') return { status: 204, revokedKeys: [] };
+    await connection.query('DELETE FROM enterprise_app_seats WHERE account_id = $1 AND user_id = $2', [accountId, userId]);
+    const { rows: revokedKeys } = await connection.query(`
+      UPDATE model_api_keys SET status = 'revoked', revoked_at = statement_timestamp()
+      WHERE account_id = $1 AND user_id = $2 AND status = 'active' RETURNING id`, [accountId, userId]);
+    return { status: 204, revokedKeys };
   });
 }
 
@@ -89,7 +98,8 @@ function formRequest(request) {
 
 function validMember(update) {
   return update && ['owner', 'admin', 'member'].includes(update.role)
-    && ['canRecharge', 'canPurchase', 'hasSeat'].every((key) => typeof update[key] === 'boolean');
+    && ['canRecharge', 'canPurchase', 'hasSeat'].every((key) => typeof update[key] === 'boolean')
+    && (update.accessTier === undefined || ['free', 'paid'].includes(update.accessTier));
 }
 
 export async function portalSession(pool, session, { isPlatformOperator, region, currency, allowSandboxSettle }) {
@@ -107,7 +117,7 @@ export async function listPublicApps(pool) {
   return rows;
 }
 
-export function registerAccountRoutes(app, pool, auth, write, { isPlatformOperator = () => false, region, currency, allowSandboxSettle = true } = {}) {
+export function registerAccountRoutes(app, pool, auth, write, { isPlatformOperator = () => false, region, currency, allowSandboxSettle = true, routerAdminConfig = {} } = {}) {
   app.get('/api/session', auth, request => portalSession(pool, request.auth, { isPlatformOperator, region, currency, allowSandboxSettle }));
   app.get('/api/apps/public', async () => ({ apps: await listPublicApps(pool), region, currency }));
 
@@ -145,7 +155,7 @@ export function registerAccountRoutes(app, pool, auth, write, { isPlatformOperat
       return reply.code(403).send({ error: 'account_forbidden' });
     }
     const { rows: members } = await pool.query(`
-      SELECT u.id, u.name, m.role, m.can_recharge AS "canRecharge", m.can_purchase AS "canPurchase", m.has_seat AS "hasSeat"
+      SELECT u.id, u.name, m.role, m.can_recharge AS "canRecharge", m.can_purchase AS "canPurchase", m.has_seat AS "hasSeat", m.access_tier AS "accessTier"
       FROM enterprise_members m JOIN users u ON m.user_id = u.id WHERE m.account_id = $1 ORDER BY u.name, u.id`, [accountId]);
     return { members };
   });
@@ -157,7 +167,8 @@ export function registerAccountRoutes(app, pool, auth, write, { isPlatformOperat
     if (!isUuid(accountId) || !isUuid(userId) || (request.method === 'PUT' && !validMember(update))) {
       return reply.code(400).send({ error: 'invalid_member' });
     }
-    const status = await changeMember(pool, request.auth, accountId, userId, update);
+    const { status, revokedKeys = [] } = await changeMember(pool, request.auth, accountId, userId, update);
+    await Promise.all(revokedKeys.map(key => notifyRouterKeySync(routerAdminConfig, { action: 'revoke', keyId: key.id })));
     if (status === 204) return reply.code(204).send();
     return reply.code(status).send({ error: status === 403 ? 'account_forbidden' : 'user_not_found' });
   }

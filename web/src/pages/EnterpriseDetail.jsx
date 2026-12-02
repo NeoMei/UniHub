@@ -47,9 +47,9 @@ export function EnterpriseDetail({ enterpriseId, session, onRefreshSession }) {
       </Panel>
       <Panel title="企业成员" note={'共 ' + enterprise.memberCount + ' 人'}>
         <div className="ap-table-scroll"><table>
-          <thead><tr><th>姓名</th><th>邮箱</th><th>企业角色</th></tr></thead>
+          <thead><tr><th>姓名</th><th>邮箱</th><th>企业角色</th><th>成员类型</th></tr></thead>
           <tbody>{detail.data.members.map(member => <tr key={member.id}>
-            <td>{member.name}</td><td>{member.email}</td><td>{ROLE_LABELS[member.role]}</td>
+            <td>{member.name}</td><td>{member.email}</td><td>{ROLE_LABELS[member.role]}</td><td>{member.accessTier === 'free' ? '免费成员' : '付费成员'}</td>
           </tr>)}</tbody>
         </table></div>
         {(page > 1 || detail.data.hasNext) && <DirectoryPager page={page} setPage={setPage} hasNext={detail.data.hasNext} />}

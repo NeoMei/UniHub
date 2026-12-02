@@ -730,6 +730,7 @@ export function ModelsPage({ session, publicApps }) {
 }
 
 export function KeysPage({ session, publicApps, handoff }) {
+  const freeEnterprise = session.activeAccount?.kind === 'enterprise' && session.activeAccount?.accessTier === 'free';
   const [appId, setAppId] = useState(handoff?.appId ?? publicApps[0]?.id ?? '');
   const [keys, setKeys] = useState([]);
   const [keyName, setKeyName] = useState('工作流统一密钥');
@@ -757,6 +758,7 @@ export function KeysPage({ session, publicApps, handoff }) {
 
   async function createKey(e) {
     e.preventDefault();
+    if (freeEnterprise) return;
     try {
       const res = await apiRequest('/api/keys', { method: 'POST', csrf: session.csrf, body: { appId, name: keyName } });
       setCreatedPlain(res.data.plaintextKey);
@@ -764,7 +766,7 @@ export function KeysPage({ session, publicApps, handoff }) {
       setStatusMsg({ tone: 'info', text: 'API Key 已签发，请立即复制保存完整明文（系统仅展示一次）。' });
       await loadKeys();
     } catch (err) {
-      setStatusMsg({ tone: 'error', text: err.code === 'app_seat_required' ? '企业账户下必须先拥有本应用席位才可签发 API Key。' : err.message });
+      setStatusMsg({ tone: 'error', text: err.code === 'app_seat_required' ? '企业账户下必须先拥有本应用席位才可签发 API Key。' : err.code === 'free_member_token_not_allowed' ? '免费企业成员不签发 API Key，请使用犇马内置免费额度。' : err.message });
     }
   }
 
@@ -814,6 +816,8 @@ export function KeysPage({ session, publicApps, handoff }) {
         <GatewayEndpoint />
       </section>
 
+      {freeEnterprise && <div role="status" className="rounded-xl border border-[#DEE8EC] bg-[#F3F8FA] p-4 text-sm">当前是免费企业成员，不签发 Token Key。犇马模型调用使用内置免费额度，不从企业钱包扣费。</div>}
+
       {statusMsg && <StatusAlert message={statusMsg.text} tone={statusMsg.tone} onClose={() => setStatusMsg(null)} />}
 
       {createdPlain && (
@@ -835,9 +839,9 @@ export function KeysPage({ session, publicApps, handoff }) {
       <form onSubmit={createKey} className="rounded-2xl border border-[#DEE8EC] bg-white p-5 flex flex-wrap items-end gap-3">
         <div className="flex-1 min-w-[200px]">
           <label className="mb-1 block text-xs text-[#142B35]/70">新 API Key 名称</label>
-          <input value={keyName} onChange={(e) => setKeyName(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm" required />
+          <input disabled={freeEnterprise} value={keyName} onChange={(e) => setKeyName(e.target.value)} className="w-full rounded-xl border border-[#DEE8EC] px-3 py-2 text-sm" required />
         </div>
-        <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white">
+        <button type="submit" disabled={freeEnterprise} className="inline-flex items-center gap-1.5 rounded-xl bg-[#087F8C] disabled:opacity-50 px-4 py-2 text-sm font-semibold text-white">
           <KeyRound className="h-4 w-4" /> 创建 API Key
         </button>
       </form>
@@ -864,7 +868,7 @@ export function KeysPage({ session, publicApps, handoff }) {
                   <td className="py-2.5 space-x-2">
                     {k.status === 'active' && (
                       <>
-                        <button type="button" onClick={() => rotateKey(k.id)} className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] px-2.5 py-1 text-xs hover:border-[#087F8C]">
+                        <button type="button" disabled={freeEnterprise} onClick={() => rotateKey(k.id)} className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] px-2.5 py-1 text-xs hover:border-[#087F8C]">
                           <RefreshCw className="h-3 w-3" /> 轮换
                         </button>
                         <button type="button" onClick={() => revokeKey(k.id)} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50">
@@ -1076,6 +1080,7 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
   const [seats, setSeats] = useState([]);
   const [subs, setSubs] = useState([]);
   const [inviteUrl, setInviteUrl] = useState('');
+  const [inviteTier, setInviteTier] = useState('paid');
   const [inviteCopied, setInviteCopied] = useState(false);
   const [limitInputs, setLimitInputs] = useState({});
   const [statusMsg, setStatusMsg] = useState(null);
@@ -1126,7 +1131,7 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
     try {
       const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
       const res = await apiRequest(`/api/accounts/${entId}/invites`, {
-        method: 'POST', csrf: session.csrf, body: { role: 'member', expiresAt },
+        method: 'POST', csrf: session.csrf, body: { role: 'member', accessTier: inviteTier, expiresAt },
       });
       setInviteUrl(`${window.location.origin}/invite/${res.data.token}`);
       setInviteCopied(false);
@@ -1170,19 +1175,22 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
     }
   }
 
-  async function togglePermission(member, field) {
+  async function updateMember(member, changes) {
     try {
       await apiRequest(`/api/accounts/${entId}/members/${member.id}`, {
         method: 'PUT',
         csrf: session.csrf,
         body: {
           role: member.role,
-          canRecharge: field === 'canRecharge' ? !member.canRecharge : Boolean(member.canRecharge),
-          canPurchase: field === 'canPurchase' ? !member.canPurchase : Boolean(member.canPurchase),
+          canRecharge: Boolean(member.canRecharge),
+          canPurchase: Boolean(member.canPurchase),
           hasSeat: Boolean(member.hasSeat),
+          accessTier: member.accessTier ?? 'paid',
+          ...changes,
         },
       });
       await loadEnterprise();
+      if (member.id === session.user.id) await onRefreshSession();
     } catch (err) {
       setStatusMsg({ tone: 'error', text: err.message });
     }
@@ -1245,7 +1253,10 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
                 <div className="text-sm font-bold">一次性企业成员邀请链接</div>
                 <div className="text-xs text-[#142B35]/65">受邀人登录后打开链接即可加入企业（单次有效，限本区）</div>
               </div>
-              <button type="button" onClick={generateInvite} className="rounded-xl bg-[#087F8C] px-4 py-2 text-xs font-semibold text-white">生成 7 天邀请链接</button>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="grid gap-1 text-xs">成员类型<select aria-label="邀请成员类型" value={inviteTier} onChange={e => setInviteTier(e.target.value)} className="rounded-lg border border-[#DEE8EC] px-2 py-1.5"><option value="paid">付费成员</option><option value="free">免费成员</option></select></label>
+                <button type="button" onClick={generateInvite} className="rounded-xl bg-[#087F8C] px-4 py-2 text-xs font-semibold text-white">生成 7 天邀请链接</button>
+              </div>
             </div>
             {inviteUrl && (
               <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F3F8FA] p-3 font-mono text-xs break-all">
@@ -1270,6 +1281,7 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
                   <tr className="border-b border-[#DEE8EC] text-xs text-[#142B35]/60">
                     <th className="py-2 pr-3">成员</th>
                     <th className="py-2 pr-3">角色</th>
+                    <th className="py-2 pr-3">成员类型</th>
                     <th className="py-2 pr-3">财务权限</th>
                     <th className="py-2 pr-3">应用席位</th>
                     <th className="py-2 pr-3">周期积分上限</th>
@@ -1283,22 +1295,23 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
                       <tr key={m.id}>
                         <td className="py-2.5 pr-3 font-medium">{m.name || m.id.slice(0, 8)}</td>
                         <td className="py-2.5 pr-3 text-xs">{ROLE_LABELS[m.role] ?? m.role}</td>
+                        <td className="py-2.5 pr-3"><select aria-label={'成员类型 ' + (m.name || m.id)} value={m.accessTier ?? 'paid'} onChange={e => updateMember(m, { accessTier: e.target.value })} className="rounded-lg border border-[#DEE8EC] px-2 py-1 text-xs"><option value="paid">付费成员</option><option value="free">免费成员</option></select></td>
                         <td className="py-2.5 pr-3 space-x-1.5 text-xs">
                           {m.role === 'owner' ? (
                             <span className="text-[#142B35]/65">全权限</span>
                           ) : (
                             <>
-                              <button type="button" onClick={() => togglePermission(m, 'canRecharge')} className={`rounded px-2 py-0.5 border ${m.canRecharge ? 'border-[#087F8C] text-[#087F8C]' : 'border-[#DEE8EC] text-[#142B35]/50'}`}>
+                              <button type="button" onClick={() => updateMember(m, { canRecharge: !m.canRecharge })} className={`rounded px-2 py-0.5 border ${m.canRecharge ? 'border-[#087F8C] text-[#087F8C]' : 'border-[#DEE8EC] text-[#142B35]/50'}`}>
                                 充值:{m.canRecharge ? '开' : '关'}
                               </button>
-                              <button type="button" onClick={() => togglePermission(m, 'canPurchase')} className={`rounded px-2 py-0.5 border ${m.canPurchase ? 'border-[#087F8C] text-[#087F8C]' : 'border-[#DEE8EC] text-[#142B35]/50'}`}>
+                              <button type="button" onClick={() => updateMember(m, { canPurchase: !m.canPurchase })} className={`rounded px-2 py-0.5 border ${m.canPurchase ? 'border-[#087F8C] text-[#087F8C]' : 'border-[#DEE8EC] text-[#142B35]/50'}`}>
                                 购买:{m.canPurchase ? '开' : '关'}
                               </button>
                             </>
                           )}
                         </td>
                         <td className="py-2.5 pr-3">
-                          {seat ? (
+                          {(m.accessTier ?? 'paid') === 'free' ? <span className="text-xs text-[#142B35]/65">免费成员不占付费席位</span> : seat ? (
                             <button type="button" onClick={() => revokeSeat(seat)} className="rounded-lg border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50">
                               收回席位
                             </button>

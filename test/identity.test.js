@@ -477,8 +477,17 @@ test('device login returns to consent, binds the payer and issues one bearer und
   assert.deepEqual(stored.device_code_hash, createHash('sha256').update(device.deviceCode).digest());
   assert.deepEqual(stored.access_token_hash, createHash('sha256').update(accessToken).digest());
   assert.equal(stored.app_id, appId);
-  assert.deepEqual((await bearer(accessToken)).json(), { user: session.user, accountId: enterprise, expiresAt });
+  assert.deepEqual((await bearer(accessToken)).json(), {
+    user: session.user, accountId: enterprise, accessTier: 'paid', usageMode: 'paid', expiresAt,
+  });
+  assert.equal((await change(app, session, 'PUT', '/api/accounts/' + enterprise + '/members/' + session.user.id, {
+    role: 'owner', canRecharge: true, canPurchase: true, hasSeat: true, accessTier: 'free',
+  })).statusCode, 204);
+  assert.deepEqual((await bearer(accessToken)).json(), {
+    user: session.user, accountId: enterprise, accessTier: 'free', usageMode: 'included', expiresAt,
+  });
   const store = await bearer(accessToken, '/api/device/store');
+  assert.equal(store.json().account.accessTier, 'free');
   assert.equal(store.statusCode, 200);
   assert.equal(store.json().account.id, enterprise);
   assert.equal(store.json().appId, appId);
@@ -822,7 +831,7 @@ test('平台企业管理以指定用户开户，跨企业查询与改名独立�
   assert.deepEqual((await get(path + '?q=%25')).json(), {
     enterprises: [{ id, name: '星河_研发%', owner: owner.user, memberCount: 1 }], hasNext: false,
   });
-  assert.deepEqual((await get(detail)).json().members, [{ ...owner.user, role: 'owner' }]);
+  assert.deepEqual((await get(detail)).json().members, [{ ...owner.user, role: 'owner', accessTier: 'paid' }]);
   for (const url of [path, detail, '/api/admin/operations/users?q=' + owner.user.id]) {
     assert.equal((await get(url)).headers['cache-control'], 'private, no-store');
   }
@@ -869,12 +878,12 @@ test('平台企业管理以指定用户开户，跨企业查询与改名独立�
   const ownerContext = (await app.inject({ url: '/api/session', cookies: owner.cookies })).json();
   assert.equal(ownerContext.activeAccountId, owner.activeAccountId);
   assert.deepEqual(ownerContext.accounts.find(a => a.id === id), { id, name: '星河上海', kind: 'enterprise',
-    role: 'owner', canPurchase: true, canRecharge: true, canIssueKey: false });
+    role: 'owner', accessTier: 'paid', canPurchase: true, canRecharge: true, canIssueKey: false });
 
   const self = await create({ name: '主动选择自己', ownerId: operator.user.id });
   assert.equal(self.statusCode, 201);
   const selfDetail = (await get(path + '/' + self.json().accountId)).json();
-  assert.deepEqual(selfDetail.members, [{ ...operator.user, role: 'owner' }]);
+  assert.deepEqual(selfDetail.members, [{ ...operator.user, role: 'owner', accessTier: 'paid' }]);
   assert.equal((await get('/api/session')).json().activeAccountId, payer);
 });
 

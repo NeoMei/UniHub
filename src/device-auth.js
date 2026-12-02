@@ -149,7 +149,8 @@ const liveGrantFrom = `
   JOIN oidc_identities i ON i.issuer = s.issuer AND i.subject = s.subject AND i.user_id = d.user_id
   JOIN users u ON u.id = d.user_id
   JOIN user_app_authorizations ua ON ua.app_id = d.app_id AND ua.user_id = d.user_id AND ua.revoked_at IS NULL
-  JOIN accounts p ON p.id = d.account_id AND ${payerMembership}`;
+  JOIN accounts p ON p.id = d.account_id AND ${payerMembership}
+  LEFT JOIN enterprise_members em ON em.account_id = p.id AND em.user_id = i.user_id`;
 
 async function exchangeDevice(pool, deviceAppId, deviceCode) {
   return transaction(pool, async db => {
@@ -196,6 +197,7 @@ export function requireDeviceGrant(pool) {
       const { rows: [grant] } = await pool.query(`
         SELECT d.id AS "grantId", d.app_id AS "appId", d.account_id AS "accountId", d.user_id AS "userId",
           COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, LEAST(s.expires_at, d.expires_at) AS "expiresAt",
+          COALESCE(em.access_tier, 'paid') AS "accessTier",
           COALESCE(d.profile_sharing, false) AS "profileSharing", ua.revoked_at IS NULL AS "appAuthorized"
         ${liveGrantFrom}
         WHERE d.access_token_hash = $1 AND d.app_id = $2 AND d.state = 'issued' AND d.expires_at > statement_timestamp()`,
@@ -268,8 +270,9 @@ export function registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey,
 
   const bearer = { preHandler: requireDeviceGrant(pool) };
   app.get('/api/device/session', bearer, async request => {
-    const { userId: id, name, email, accountId, expiresAt } = request.deviceGrant;
-    return { user: { id, name, email }, accountId, expiresAt };
+    const { userId: id, name, email, accountId, accessTier, expiresAt } = request.deviceGrant;
+    return { user: { id, name, email }, accountId, accessTier,
+      usageMode: accessTier === 'free' ? 'included' : 'paid', expiresAt };
   });
   app.post('/api/device/logout', async (request, reply) => {
     const token = bearerToken(request);

@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';
+
+export async function verifyEnterpriseAccess(page, origin, operator) {
+  await page.getByRole('link', { name: '企业席位', exact: true }).click();
+  const type = page.getByRole('combobox', { name: '成员类型 operator' });
+  await type.selectOption('free');
+  await page.getByText('免费成员不占付费席位').waitFor();
+  await page.getByRole('combobox', { name: '邀请成员类型' }).selectOption('free');
+  await page.getByRole('link', { name: 'API Key', exact: true }).click();
+  await page.getByText('当前是免费企业成员，不签发 Token Key。犇马模型调用使用内置免费额度，不从企业钱包扣费。').waitFor();
+  assert.equal(await page.getByRole('button', { name: '创建 API Key' }).isDisabled(), true);
+  assert.equal(await page.locator('form').filter({ has: page.getByRole('button', { name: '创建 API Key' }) }).locator('input').isDisabled(), true);
+  await page.getByRole('link', { name: '企业席位', exact: true }).click();
+  await page.getByRole('combobox', { name: '成员类型 operator' }).selectOption('paid');
+  await page.getByRole('button', { name: '分配席位' }).first().waitFor();
+  await page.getByRole('link', { name: 'API Key', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: '创建 API Key' }).isDisabled(), false);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+}

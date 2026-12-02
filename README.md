@@ -47,6 +47,10 @@
 
 `GET /api/active-account/permissions/:action` 供当前付款账户做阶段一权限检查，支持 `recharge`、`purchase`、`issue-key`。充值和购买权限分别设置。普通成员购买还需有效席位，企业所有者与获准的管理员可在无席位时为企业采购。企业成员领用 Key 需要席位。成员被移除时，原付款账户失去授权，用户可以用原会话切回个人账户。
 
+企业成员另有免费与付费类型。所有者和管理员可在成员表中切换，或在创建邀请时选择。免费成员不占用付费应用席位，不能签发、轮换或使用企业模型 Token Key；降为免费时，已有席位立即释放，已有模型 Key 立即撤销。旧成员、未指定类型的邀请和旧版成员更新请求保持原有付费语义。企业所有者或管理员身份本身不改变免费或付费类型。
+
+犇马设备登录后，`GET /api/device/session` 在企业身份外返回 `accessTier` 和 `usageMode`。免费成员为 `free` / `included`，客户端据此使用应用内置免费额度，无需创建模型 Key。设备授权仍使用短期访问令牌验证登录身份，该令牌不是模型 API Key。
+
 ## 测试
 
 使用可以创建 Schema 的专用 PostgreSQL 测试数据库运行 `UNIHUB_TEST_DATABASE_URL=postgresql://… npm test`。测试用例创建并清理各自的 Schema，使用本地签名 OIDC 服务覆盖登录、退出和应用交接。
