@@ -32,7 +32,7 @@ function CreateEnterprise({ session, onCreated, onCancel }) {
       const { data } = await apiRequest('/api/admin/enterprises', {
         method: 'POST', csrf: session.csrf, body: { name, ownerId },
       });
-      onCreated(data.accountId);
+      onCreated(data.accountId, ownerId);
     } catch (err) {
       setError(err.code === 'user_not_found' ? '所选用户已不存在，请重新选择。' : '创建失败，请核对企业名称和所有者后重试。');
     } finally {
@@ -85,7 +85,7 @@ function EnterpriseList({ onNavigate }) {
   </Panel>;
 }
 
-export function AdminEnterprisesPage({ enterpriseId, session, onNavigate }) {
+export function AdminEnterprisesPage({ enterpriseId, session, onNavigate, onRefreshSession }) {
   const [creating, setCreating] = useState(false);
   if (!session.isPlatformOperator) return <p className="admin-empty">此页面需要平台管理员权限。</p>;
   return <div className="admin-page ops-page admin-ap">
@@ -93,9 +93,13 @@ export function AdminEnterprisesPage({ enterpriseId, session, onNavigate }) {
       {enterpriseId ? <Link href={path} onNavigate={onNavigate}>返回企业列表</Link>
         : !creating && <button className="admin-action primary" onClick={() => setCreating(true)}>创建企业</button>}
     </Header>
-    {enterpriseId ? <EnterpriseDetail key={enterpriseId} enterpriseId={enterpriseId} session={session} />
+    {enterpriseId ? <EnterpriseDetail key={enterpriseId} enterpriseId={enterpriseId} session={session} onRefreshSession={onRefreshSession} />
       : creating ? <CreateEnterprise session={session} onCancel={() => setCreating(false)}
-        onCreated={id => { setCreating(false); onNavigate(path + '/' + id); }} />
+        onCreated={(id, ownerId) => {
+          setCreating(false);
+          onNavigate(path + '/' + id);
+          if (ownerId === session.user.id) onRefreshSession();
+        }} />
       : <EnterpriseList onNavigate={onNavigate} />}
   </div>;
 }

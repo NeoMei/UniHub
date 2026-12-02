@@ -6,7 +6,7 @@ import { Panel, ReadState, useRead } from './AdminOperations.jsx';
 
 const hasDetail = data => Boolean(data.enterprise?.id) && Array.isArray(data.members) && typeof data.hasNext === 'boolean';
 
-export function EnterpriseDetail({ enterpriseId, session }) {
+export function EnterpriseDetail({ enterpriseId, session, onRefreshSession }) {
   const url = '/api/admin/enterprises/' + encodeURIComponent(enterpriseId);
   const [page, setPage] = useState(1);
   const detail = useRead(url + '?page=' + page, hasDetail);
@@ -24,6 +24,7 @@ export function EnterpriseDetail({ enterpriseId, session }) {
       await apiRequest(url, { method: 'PATCH', csrf: session.csrf, body: { name: draft } });
       setDraft(null);
       detail.reload();
+      if (session.accounts.some(account => account.id === enterpriseId)) onRefreshSession();
     } catch {
       setError('保存失败，请核对企业名称后重试。');
     } finally {

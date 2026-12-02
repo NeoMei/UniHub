@@ -65,6 +65,26 @@ export async function verifyEnterpriseWorkflow({ origin, operator, owner }) {
     const session = await (await context.request.get(origin + '/api/session')).json();
     assert.equal(session.activeAccountId, operator.activeAccountId);
     assert.ok(!session.accounts.some(a => a.id === enterprises[0].id));
+    await page.getByRole('link', { name: '返回企业列表' }).click();
+    await page.getByRole('button', { name: '创建企业' }).click();
+    await page.getByLabel('企业名称', { exact: true }).fill('运营团队');
+    await page.getByLabel('查找所有者').fill(operator.user.id);
+    await ownerSelect.selectOption(operator.user.id);
+    await page.getByRole('button', { name: '确认创建' }).click();
+    await heading('运营团队').waitFor();
+    const selfId = new URL(page.url()).pathname.split('/').at(-1);
+    const payer = page.getByRole('combobox', { name: '切换付款账户' });
+    await page.getByRole('link', { name: '返回门户', exact: true }).click();
+    assert.match(await payer.locator('option[value="' + selfId + '"]').textContent(), /运营团队/);
+    assert.equal(await payer.inputValue(), operator.activeAccountId);
+    await page.goBack();
+    await page.getByRole('button', { name: '修改名称' }).click();
+    await page.getByLabel('新企业名称').fill('产品运营');
+    await page.getByRole('button', { name: '保存名称' }).click();
+    await heading('产品运营').waitFor();
+    await page.getByRole('link', { name: '返回门户', exact: true }).click();
+    await payer.locator('option[value="' + selfId + '"]').filter({ hasText: '产品运营' }).waitFor({ state: 'attached' });
+    assert.equal(await payer.inputValue(), operator.activeAccountId);
     assert.deepEqual(errors, []);
   });
 }
