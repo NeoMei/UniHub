@@ -1,0 +1,39 @@
+/* Shared native select treatment for the customer portal and operator console. */
+select:not([size]):not([multiple]) {
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: 2.5rem;
+  border: 1px solid var(--unihub-control-border, #bfced2);
+  border-radius: 8px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%234d646e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right .75rem center;
+  background-size: 16px 16px;
+  padding-right: 2.25rem !important;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+select:not([size]):not([multiple]):hover:not(:disabled) {
+  border-color: var(--unihub-primary, #087f8c);
+}
+
+select:not([size]):not([multiple]):focus-visible {
+  border-color: var(--unihub-primary, #087f8c);
+  outline: 2px solid var(--unihub-primary, #087f8c);
+  outline-offset: 2px;
+}
+
+select:not([size]):not([multiple]):disabled {
+  background-color: var(--unihub-surface, #f3f8fa);
+  color: #6b7e85;
+  cursor: default;
+}
+
+@media (forced-colors: active) {
+  select:not([size]):not([multiple]) {
+    appearance: auto;
+    background-image: none;
+    padding-right: .75rem !important;
+  }
+}

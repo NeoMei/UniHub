@@ -8,15 +8,14 @@
 .admin-field { display: grid; gap: .375rem; min-width: 0; }
 .admin-field > span:first-child, .admin-edition legend { font-weight: 600; font-size: .78rem; line-height: 1.25; color: var(--muted); }
 .admin-field input, .admin-select select {
-  min-width: 0; width: 100%; height: 2.5rem; background: white; border: 1px solid var(--control-border);
+  min-width: 0; width: 100%; height: 2.5rem; background-color: white; border: 1px solid var(--control-border);
   border-radius: 7px; padding: 0 .75rem; font: inherit; font-size: .875rem; color: #142b35;
 }
 .admin-select { position: relative; display: block; min-width: 0; }
 .admin-select select { appearance: none; padding-right: 2.25rem; text-overflow: ellipsis; cursor: pointer; }
-.admin-select-icon, .admin-chevron { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; width: 16px; height: 16px; color: var(--muted); }
+.admin-select-icon { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; width: 16px; height: 16px; color: var(--muted); }
 .admin-select-icon { left: .75rem; color: var(--accent); }
 .admin-select-icon + select { padding-left: 2.25rem; }
-.admin-chevron { right: .75rem; width: 14px; }
 .admin-edition { min-width: 0; }
 .admin-edition legend { margin-bottom: .375rem; }
 .admin-segments { display: inline-flex; padding: 3px; height: 2.5rem; border: 1px solid #d2dfe1; border-radius: 8px; background: #eef4f4; }
@@ -42,8 +41,6 @@
 }
 @media (forced-colors: active) {
   .admin-segments input:checked + span { border-color: Highlight; }
-  .admin-select select { appearance: auto; }
-  .admin-chevron { display: none; }
 }
 
 .operator-shell { display: flex; flex-direction: column; min-height: 100dvh; min-width: 64rem; color: #142b35; background: #f3f8fa; font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }

@@ -66,7 +66,7 @@ export const deviceBrand = '犇马';
 function renderIdentityShell({ title, heading, subtitle = '', bodyHtml, brand = 'UniHub' }) {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escape(title)}</title><link rel="stylesheet" href="/portal.css"></head>
+<title>${escape(title)}</title><link rel="stylesheet" href="/portal.css"><link rel="stylesheet" href="/assets/account-controls.css"></head>
 <body class="identity-page"><main class="portal identity-card">
 ${brand === deviceBrand ? '<p class="device-brand">犇马 SuperWagie</p>' : brand ? '<a class="identity-brand" aria-label="UniHub 首页" href="/"><img alt="UniHub" width="116" src="/assets/unihub-logo-v1.png"></a>' : ''}
 <h1>${escape(heading)}</h1>
@@ -179,7 +179,7 @@ export function renderPortal(context, failed) {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>UniHub</title>
-    <link rel="stylesheet" href="/portal.css">
+    <link rel="stylesheet" href="/portal.css"><link rel="stylesheet" href="/assets/account-controls.css">
   </head>
   <body>
     ${renderPortalMain(context, failed)}

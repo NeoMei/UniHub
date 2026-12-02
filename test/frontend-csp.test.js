@@ -122,6 +122,10 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.equal(jsRes.statusCode, 200);
   assert.match(jsRes.headers['content-type'], /application\/javascript/);
   assert.equal((await app.inject('/assets/..%2fpackage.json')).statusCode, 404);
+  const sharedControls = await app.inject('/assets/account-controls.css');
+  assert.equal(sharedControls.statusCode, 200);
+  assert.match(sharedControls.body, /select:not\(\[size\]\)/);
+  assert.match(sharedControls.body, /data:image\/svg\+xml/);
 
   // 3. Sign in as operator vs normal user -> verify /api/session & /api/apps/public white-label boundary
   async function signIn(userSubject, portal = '') {
