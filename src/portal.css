@@ -124,6 +124,97 @@ h1 { margin: 0 0 24px; font-size: clamp(32px, 7vw, 44px); letter-spacing: -0.04e
 .identity-card #password-error { margin: 0; }
 .identity-card #password-error ul { margin: 4px 0 0; padding-inline-start: 20px; }
 .identity-card input[aria-invalid="true"] { border-color: #ad3431; }
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.password-input-wrap input {
+  padding-inline-end: 64px;
+}
+.identity-card .password-toggle {
+  position: absolute;
+  inset-inline-end: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: auto;
+  min-height: 30px;
+  margin: 0;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #4c646e;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.identity-card .password-toggle:hover {
+  background: #eef5f7;
+  color: #142b35;
+}
+.password-rules {
+  margin: 2px 0 8px;
+  padding: 10px 12px;
+  border: 1px solid #d8e5e9;
+  border-radius: 10px;
+  background: #f6fafb;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #4c646e;
+}
+.password-rules-title {
+  margin: 0 0 6px;
+  font-weight: 600;
+  color: #142b35;
+}
+.password-rules ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.password-rules li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.password-rules li::before {
+  content: '○';
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-weight: 700;
+  color: #7c96a0;
+}
+.password-rules li[data-state="pass"] {
+  color: #0e6f5c;
+}
+.password-rules li[data-state="pass"]::before {
+  content: '✓';
+  color: #0e6f5c;
+}
+.password-rules li[data-state="fail"] {
+  color: #ad3431;
+}
+.password-rules li[data-state="fail"]::before {
+  content: '✕';
+  color: #ad3431;
+}
+.password-rules li[data-state="info"]::before {
+  content: '·';
+  color: #7c96a0;
+}
+.password-match {
+  min-height: 18px;
+}
+.password-match[data-state="pass"] {
+  color: #0e6f5c;
+}
+.password-match[data-state="fail"] {
+  color: #ad3431;
+}
 .field-hint {
   margin: 0 0 8px;
   color: #556e78;

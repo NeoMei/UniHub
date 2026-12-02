@@ -45,6 +45,7 @@ export function defaultSignInExperience() {
       characterTypesMin: 1,
       rejectSequences: true,
       rejectPwned: true,
+      rejectUserInfo: true,
     },
     usernamePolicy: {
       minLength: 1,
@@ -105,6 +106,7 @@ export function normalizeSignInExperience(raw) {
       characterTypesMin: Number.isInteger(charTypes) && charTypes > 0 ? charTypes : defaults.passwordPolicy.characterTypesMin,
       rejectSequences: raw.passwordPolicy?.rejects?.repetitionAndSequence !== false,
       rejectPwned: raw.passwordPolicy?.rejects?.pwned !== false,
+      rejectUserInfo: raw.passwordPolicy?.rejects?.userInfo !== false,
     },
     usernamePolicy: {
       minLength: Number.isInteger(uMin) && uMin > 0 ? uMin : defaults.usernamePolicy.minLength,

@@ -91,6 +91,7 @@ export async function buildApp({
   });
   const callback = new URL('/auth/callback', origin);
   const stylesheet = await readFile(new URL('./portal.css', import.meta.url), 'utf8');
+  const passwordScript = await readFile(new URL('./portal-password.js', import.meta.url), 'utf8');
   const app = fastify({
     logger: true, logController: new fastify.LogController({ disableRequestLogging: true }), bodyLimit: 4096,
   });
@@ -159,7 +160,8 @@ export async function buildApp({
   };
   registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write });
   registerNativeDeviceAuth(app, pool, {
-    deviceAppId, issuer, callback, sessionKey, region,
+    deviceAppId, origin, issuer, callback, sessionKey, region,
+    readCapabilities: () => fetchSignInExperience(issuer),
     createAttempt: async () => {
       const capabilities = await fetchSignInExperience(issuer);
       return { capabilities, ...await buildOidcAttempt(capabilities, deviceBrand) };
@@ -268,6 +270,7 @@ export async function buildApp({
     return reply.redirect(appHandoffTarget(handoff), 303);
   });
   app.get('/portal.css', async (_request, reply) => reply.type('text/css; charset=utf-8').send(stylesheet));
+  app.get('/portal-password.js', async (_request, reply) => reply.type('text/javascript; charset=utf-8').send(passwordScript));
   app.get('/health', async () => ({ status: 'ok', region, currency }));
 
   // Only a challenge for the enabled, pinned app can select device branding.

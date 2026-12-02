@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import fastify from 'fastify';
+import { clearSignInExperienceCache, fetchSignInExperience } from '../src/logto-experience.js';
+import { registerNativeDeviceAuth } from '../src/native-device-auth.js';
+
+const pinnedAppId = '909e1319-20f9-492c-a659-5d3d24bdcf9a';
+
+function createMockPool() {
+  const pending = new Map();
+  const requests = [];
+  const sessions = new Map();
+  const grants = [];
+  let appEnabled = true;
+
+  const query = async (sql, params = []) => {
+    const text = sql.replace(/\s+/g, ' ').trim();
+    if (text.startsWith('BEGIN') || text.startsWith('COMMIT') || text.startsWith('ROLLBACK') || text.startsWith('SELECT pg_advisory_')) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (text.startsWith('SELECT 1 FROM apps WHERE id = $1 AND enabled')) {
+      return { rows: appEnabled && params[0] === pinnedAppId ? [{ '?column?': 1 }] : [], rowCount: appEnabled && params[0] === pinnedAppId ? 1 : 0 };
+    }
+    if (text.startsWith('DELETE FROM native_device_requests')) return { rows: [], rowCount: 0 };
+    if (text.startsWith('DELETE FROM native_device_authorizations')) return { rows: [], rowCount: 0 };
+    if (text.includes('FROM native_device_requests')) {
+      return { rows: [{ full: requests.length >= 30 }], rowCount: 1 };
+    }
+    if (text.startsWith('INSERT INTO native_device_requests')) {
+      requests.push(params);
+      return { rows: [], rowCount: 1 };
+    }
+    if (text.startsWith('INSERT INTO native_device_authorizations')) {
+      const [id, authHash, appId, sessionId, encryptedFlow, factors] = params;
+      pending.set(authHash.toString('hex'), {
+        id, app_id: appId, session_id: sessionId, encrypted_flow: encryptedFlow, factors, consumed_at: null,
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (text.includes('FROM native_device_authorizations')) {
+      const [appId, authHash] = params;
+      const row = pending.get(authHash.toString('hex'));
+      if (!row || row.app_id !== appId || row.consumed_at) return { rows: [], rowCount: 0 };
+      return { rows: [row], rowCount: 1 };
+    }
+    if (text.startsWith('UPDATE native_device_authorizations SET encrypted_flow')) {
+      const [id, encryptedFlow] = params;
+      for (const row of pending.values()) {
+        if (row.id === id) row.encrypted_flow = encryptedFlow;
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (text.startsWith('UPDATE native_device_authorizations SET consumed_at')) {
+      const [id] = params;
+      for (const row of pending.values()) {
+        if (row.id === id && !row.consumed_at) {
+          row.consumed_at = new Date();
+          return { rows: [], rowCount: 1 };
+        }
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (text.includes('FROM portal_sessions s JOIN oidc_identities i USING (issuer, subject)')) {
+      const session = sessions.get(params[0]);
+      return { rows: session ? [session] : [], rowCount: session ? 1 : 0 };
+    }
+    if (text.includes('FROM accounts') && text.includes('owner_id = $1')) {
+      const session = [...sessions.values()].find(s => s.userId === params[0]);
+      if (!session) return { rows: [], rowCount: 0 };
+      return {
+        rows: [{ id: session.activeAccountId, kind: 'personal', name: '个人账户', owner_id: session.userId, role: 'owner', access_tier: 'paid' }],
+        rowCount: 1,
+      };
+    }
+    if (text.startsWith('SELECT id FROM accounts WHERE id = $1 FOR SHARE')) {
+      return { rows: [{ id: params[0] }], rowCount: 1 };
+    }
+    if (text.includes('FROM portal_sessions s JOIN oidc_identities i ON i.issuer = s.issuer')) {
+      const session = sessions.get(params[0]);
+      if (!session) return { rows: [], rowCount: 0 };
+      return { rows: [{ id: session.id, user_id: session.userId, expires_at: new Date(Date.now() + 8 * 3600_000) }], rowCount: 1 };
+    }
+    if (text.startsWith('INSERT INTO user_app_authorizations') || text.startsWith('INSERT INTO device_profile_grants')) {
+      return { rows: [], rowCount: 1 };
+    }
+    if (text.startsWith('INSERT INTO device_authorizations')) {
+      const expiresAt = new Date(Date.now() + 8 * 3600_000);
+      grants.push({ id: params[0], accountId: params[7], accessTokenHash: params[8] });
+      return { rows: [{ expiresAt }], rowCount: 1 };
+    }
+    throw new Error(`Unhandled SQL in mock pool: ${text}`);
+  };
+
+  return {
+    query,
+    connect: async () => ({ query, release: () => {} }),
+    registerSession: (input) => {
+      const id = randomUUID();
+      const userId = randomUUID();
+      const accountId = randomUUID();
+      sessions.set(id, {
+        id, issuer: input.issuer, subject: input.subject, csrf: input.csrf,
+        activeAccountId: accountId, userId, name: input.name || input.fallbackName, email: input.email,
+        avatarAvailable: false, profileVersion: 1,
+      });
+      return id;
+    },
+    setEnabled: (v) => { appEnabled = v; },
+    grants,
+  };
+}
+
+test('native device auth supports capability discovery, email/username login, and email code registration with password retry', async (t) => {
+  clearSignInExperienceCache();
+  const logtoEvents = [];
+  let verifyCodeCount = 0;
+  let profilePasswordAttempt = 0;
+  let lastAuth = null;
+
+  const provider = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+    const send = (status, data) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(data === undefined ? '' : JSON.stringify(data));
+    };
+
+    if (url.pathname === '/api/.well-known/sign-in-exp') {
+      return send(200, {
+        signInMode: 'SignInAndRegister',
+        signIn: {
+          methods: [
+            { identifier: 'email', password: true, verificationCode: true },
+            { identifier: 'username', password: true, verificationCode: false },
+          ],
+        },
+        signUp: { identifiers: ['email'], password: true, verify: true },
+        forgotPassword: { email: true, phone: false },
+        passwordPolicy: {
+          length: { min: 10, max: 128 },
+          characterTypes: { min: 2 },
+          rejects: { repetitionAndSequence: true, pwned: true, userInfo: true },
+        },
+      });
+    }
+    if (url.pathname === '/oidc/auth') {
+      lastAuth = url;
+      res.writeHead(303, { location: '/sign-in', 'set-cookie': 'interaction=test; Path=/; HttpOnly' }).end();
+      return;
+    }
+    if (url.pathname === '/oidc/auth/resume') {
+      const target = new URL(lastAuth.searchParams.get('redirect_uri'));
+      target.search = new URLSearchParams({ state: lastAuth.searchParams.get('state'), code: 'auth-code-1' });
+      res.writeHead(303, { location: target.href }).end();
+      return;
+    }
+    if (url.pathname === '/api/experience' && req.method === 'PUT') {
+      logtoEvents.push({ step: 'interaction', event: body.interactionEvent });
+      return send(204);
+    }
+    if (url.pathname === '/api/experience/verification/password') {
+      logtoEvents.push({ step: 'password', identifier: body.identifier });
+      if (body.password !== 'StrongPass9!') return send(422, { code: 'session.invalid_credentials' });
+      return send(200, { verificationId: 'pw-verif-1' });
+    }
+    if (url.pathname === '/api/experience/verification/verification-code') {
+      logtoEvents.push({ step: 'code_send', event: body.interactionEvent, identifier: body.identifier });
+      return send(200, { verificationId: 'code-verif-1' });
+    }
+    if (url.pathname === '/api/experience/verification/verification-code/verify') {
+      verifyCodeCount += 1;
+      if (body.code === '000000') return send(422, { code: 'verification_code.code_mismatch' });
+      if (body.code === '999999') return send(422, { code: 'verification_code.expired' });
+      return send(200, { verificationId: 'verified-id-1' });
+    }
+    if (url.pathname === '/api/experience/profile' && body?.type === 'password') {
+      profilePasswordAttempt += 1;
+      if (body.value === 'pwned-12345') {
+        return send(422, {
+          code: 'password.rejected',
+          data: [
+            { code: 'password_rejected.pwned' },
+            { code: 'password_rejected.restricted.sequence' },
+          ],
+        });
+      }
+      return send(204);
+    }
+    if (url.pathname === '/api/experience/identification') return send(204);
+    if (url.pathname === '/api/experience/submit') return send(200, { redirectTo: '/oidc/auth/resume' });
+    return send(404, { code: 'not_found' });
+  });
+
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => provider.close(resolve)));
+
+  const issuer = new URL(`http://127.0.0.1:${provider.address().port}/oidc`);
+  const origin = new URL('https://unihub.example.test');
+  const callback = new URL('/auth/callback', origin);
+  const pool = createMockPool();
+  const app = fastify();
+
+  registerNativeDeviceAuth(app, pool, {
+    deviceAppId: pinnedAppId,
+    origin,
+    issuer,
+    callback,
+    sessionKey: randomBytes(32),
+    region: 'cn',
+    readCapabilities: () => fetchSignInExperience(issuer),
+    createAttempt: async () => {
+      const capabilities = await fetchSignInExperience(issuer);
+      const state = randomBytes(12).toString('base64url');
+      const auth = new URL('/oidc/auth', issuer);
+      auth.searchParams.set('client_id', 'test-client');
+      auth.searchParams.set('redirect_uri', callback.href);
+      auth.searchParams.set('state', state);
+      return { capabilities, authorization: auth, verifier: 'v', state, nonce: 'n' };
+    },
+    exchangeAuthorization: async () => ({
+      iss: issuer.href, sub: 'sub-email-user', name: 'Alice', email: 'alice@example.com',
+    }),
+    createPortalSession: input => pool.registerSession(input),
+  });
+  t.after(() => app.close());
+
+  // 1. Capability discovery matches Logto sign-in-exp
+  const methodsRes = await app.inject({ method: 'GET', url: `/api/device/native/methods?appId=${pinnedAppId}` });
+  assert.equal(methodsRes.statusCode, 200);
+  const methods = methodsRes.json();
+  assert.deepEqual(methods.signIn.methods, [
+    { identifier: 'email', password: true, verificationCode: true },
+    { identifier: 'username', password: true, verificationCode: false },
+  ]);
+  assert.deepEqual(methods.signUp, { enabled: true, identifiers: ['email'], password: true, verify: true });
+  assert.equal(methods.forgotPassword.url, 'https://unihub.example.test/forgot-password');
+  assert.deepEqual(methods.passwordPolicy, {
+    minLength: 10, maxLength: 128, characterTypesMin: 2,
+    rejectSequences: true, rejectPwned: true, rejectUserInfo: true, asciiPrintableOnly: true,
+  });
+
+  // 2. Email password login (explicit identifierType + normalized lowercase)
+  const emailLogin = await app.inject({
+    method: 'POST', url: '/api/device/native/login',
+    payload: { appId: pinnedAppId, identifierType: 'email', identifier: 'Alice@Example.com', password: 'StrongPass9!' },
+  });
+  assert.equal(emailLogin.statusCode, 200, emailLogin.body);
+  assert.equal(emailLogin.json().status, 'issued');
+  assert.deepEqual(logtoEvents.at(-1), { step: 'password', identifier: { type: 'email', value: 'alice@example.com' } });
+
+  // 3. Mixed-case username login + backward-compat auto-detected email in username field
+  const userLogin = await app.inject({
+    method: 'POST', url: '/api/device/native/login',
+    payload: { appId: pinnedAppId, username: 'NeoMei', password: 'StrongPass9!' },
+  });
+  assert.equal(userLogin.statusCode, 200, userLogin.body);
+  assert.deepEqual(logtoEvents.at(-1), { step: 'password', identifier: { type: 'username', value: 'NeoMei' } });
+
+  const legacyEmailLogin = await app.inject({
+    method: 'POST', url: '/api/device/native/login',
+    payload: { appId: pinnedAppId, username: 'Bob@Example.com', password: 'StrongPass9!' },
+  });
+  assert.equal(legacyEmailLogin.statusCode, 200, legacyEmailLogin.body);
+  assert.deepEqual(logtoEvents.at(-1), { step: 'password', identifier: { type: 'email', value: 'bob@example.com' } });
+
+  // 4. Email verification-code registration + cooldown + wrong code + password retry after code verified
+  const sendReg = await app.inject({
+    method: 'POST', url: '/api/device/native/code/send',
+    payload: { appId: pinnedAppId, intent: 'register', identifierType: 'email', identifier: 'NewUser@Example.com' },
+  });
+  assert.equal(sendReg.statusCode, 200, sendReg.body);
+  const regChallenge = sendReg.json();
+  assert.equal(regChallenge.status, 'verification_required');
+  assert.equal(regChallenge.identifier, 'newuser@example.com');
+  assert.equal(regChallenge.requirePassword, true);
+
+  const earlyResend = await app.inject({
+    method: 'POST', url: '/api/device/native/code/resend',
+    payload: { appId: pinnedAppId, verificationId: regChallenge.verificationId },
+  });
+  assert.equal(earlyResend.statusCode, 429);
+  assert.equal(earlyResend.json().error, 'rate_limited');
+
+  const wrongCode = await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: { appId: pinnedAppId, verificationId: regChallenge.verificationId, code: '000000', password: 'StrongPass9!' },
+  });
+  assert.equal(wrongCode.statusCode, 422);
+  assert.deepEqual(wrongCode.json(), { error: 'invalid_verification_code' });
+
+  // Valid code + rejected password -> preserves verified progress with codeVerified: true
+  const weakPwd = await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: { appId: pinnedAppId, verificationId: regChallenge.verificationId, code: '123456', password: 'pwned-12345' },
+  });
+  assert.equal(weakPwd.statusCode, 422);
+  assert.deepEqual(weakPwd.json(), {
+    error: 'invalid_password',
+    password_issues: ['pwned', 'sequential_character'],
+    codeVerified: true,
+  });
+  const countBeforeRetry = verifyCodeCount;
+
+  // Retry with strong password and NO code -> skips code verification and issues session!
+  const retryPwd = await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: { appId: pinnedAppId, verificationId: regChallenge.verificationId, password: 'StrongPass9!' },
+  });
+  assert.equal(retryPwd.statusCode, 200, retryPwd.body);
+  assert.equal(retryPwd.json().status, 'issued');
+  assert.equal(verifyCodeCount, countBeforeRetry);
+  assert.equal(profilePasswordAttempt, 2);
+
+  // 5. Email verification-code login
+  const sendLogin = await app.inject({
+    method: 'POST', url: '/api/device/native/code/send',
+    payload: { appId: pinnedAppId, intent: 'login', identifierType: 'email', identifier: 'alice@example.com' },
+  });
+  assert.equal(sendLogin.statusCode, 200, sendLogin.body);
+  assert.equal(sendLogin.json().requirePassword, false);
+  const verifyLogin = await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: { appId: pinnedAppId, verificationId: sendLogin.json().verificationId, code: '654321' },
+  });
+  assert.equal(verifyLogin.statusCode, 200, verifyLogin.body);
+  assert.equal(verifyLogin.json().status, 'issued');
+});
+
+test('portal-password.js evaluates UniHub password rules and confirm-password match live on input', async () => {
+  const source = await readFile(new URL('../src/portal-password.js', import.meta.url), 'utf8');
+  const makeNode = (attrs = {}) => {
+    const listeners = new Map();
+    const map = new Map(Object.entries(attrs));
+    return {
+      value: attrs.value ?? '',
+      type: attrs.type ?? 'password',
+      textContent: '',
+      getAttribute: (k) => map.get(k) ?? null,
+      setAttribute: (k, v) => map.set(k, String(v)),
+      removeAttribute: (k) => map.delete(k),
+      addEventListener: (ev, fn) => listeners.set(ev, fn),
+      emit: (ev) => listeners.get(ev)?.(),
+    };
+  };
+
+  const rules = {
+    length: makeNode({ 'data-rule': 'length', 'data-state': 'idle' }),
+    ascii: makeNode({ 'data-rule': 'ascii', 'data-state': 'idle' }),
+    charTypes: makeNode({ 'data-rule': 'charTypes', 'data-state': 'idle' }),
+    sequence: makeNode({ 'data-rule': 'sequence', 'data-state': 'idle' }),
+    userInfo: makeNode({ 'data-rule': 'userInfo', 'data-state': 'idle' }),
+  };
+  const passwordInput = makeNode({ id: 'password' });
+  const confirmInput = makeNode({ id: 'confirm-password' });
+  const confirmFeedback = makeNode({ id: 'confirm-password-feedback' });
+  const identifierInput = makeNode({ id: 'verified-account', value: 'alice.chen@example.com' });
+  const form = {
+    querySelector: (sel) => {
+      if (sel === '#password') return passwordInput;
+      if (sel === '#confirm-password') return confirmInput;
+      if (sel === '#confirm-password-feedback') return confirmFeedback;
+      if (sel === '#verified-account, #identifier, #username') return identifierInput;
+      return null;
+    },
+  };
+  const container = {
+    closest: () => form,
+    getAttribute: (k) => k === 'data-password-policy'
+      ? JSON.stringify({ minLength: 10, maxLength: 64, characterTypesMin: 2, rejectSequences: true, rejectUserInfo: true })
+      : '',
+    querySelector: (sel) => {
+      const m = /^\[data-rule="([^"]+)"\]$/.exec(sel);
+      return m ? rules[m[1]] ?? null : null;
+    },
+  };
+  const toggleBtn = makeNode({ 'data-password-toggle': 'password' });
+
+  const sandbox = {
+    document: {
+      readyState: 'complete',
+      querySelectorAll: (sel) => sel === '[data-password-policy]' ? [container] : sel === '[data-password-toggle]' ? [toggleBtn] : [],
+      getElementById: (id) => id === 'password' ? passwordInput : null,
+      addEventListener: () => {},
+    },
+  };
+  vm.runInNewContext(source, sandbox);
+
+  // Initially idle
+  assert.equal(rules.length.getAttribute('data-state'), 'idle');
+
+  // Weak password: short, sequence 123, contains alice, single char type
+  passwordInput.value = 'alice123';
+  passwordInput.emit('input');
+  assert.equal(rules.length.getAttribute('data-state'), 'fail');
+  assert.equal(rules.ascii.getAttribute('data-state'), 'pass');
+  assert.equal(rules.charTypes.getAttribute('data-state'), 'pass');
+  assert.equal(rules.sequence.getAttribute('data-state'), 'fail');
+  assert.equal(rules.userInfo.getAttribute('data-state'), 'fail');
+  assert.equal(passwordInput.getAttribute('aria-invalid'), 'true');
+
+  // Non-ASCII character fails ascii rule
+  passwordInput.value = 'Strong中文Password!';
+  passwordInput.emit('input');
+  assert.equal(rules.ascii.getAttribute('data-state'), 'fail');
+
+  // Valid strong password passes all rules
+  passwordInput.value = 'X9$mK7!vQ2';
+  passwordInput.emit('input');
+  assert.equal(rules.length.getAttribute('data-state'), 'pass');
+  assert.equal(rules.ascii.getAttribute('data-state'), 'pass');
+  assert.equal(rules.charTypes.getAttribute('data-state'), 'pass');
+  assert.equal(rules.sequence.getAttribute('data-state'), 'pass');
+  assert.equal(rules.userInfo.getAttribute('data-state'), 'pass');
+  assert.equal(passwordInput.getAttribute('aria-invalid'), 'false');
+
+  // Confirm password live feedback
+  confirmInput.value = 'different';
+  confirmInput.emit('input');
+  assert.equal(confirmFeedback.getAttribute('data-state'), 'fail');
+  confirmInput.value = 'X9$mK7!vQ2';
+  confirmInput.emit('input');
+  assert.equal(confirmFeedback.getAttribute('data-state'), 'pass');
+
+  // Show/hide password toggle
+  toggleBtn.emit('click');
+  assert.equal(passwordInput.type, 'text');
+  assert.equal(toggleBtn.textContent, '隐藏');
+  toggleBtn.emit('click');
+  assert.equal(passwordInput.type, 'password');
+  assert.equal(toggleBtn.textContent, '显示');
+});
