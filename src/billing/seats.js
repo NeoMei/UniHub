@@ -31,6 +31,7 @@ export async function assignEnterpriseSeat(pool, { accountId, appId, subscriptio
     throw new BillingError('invalid_seat_request', 400);
   }
   return transaction(pool, async (connection) => {
+    await connection.query(`SELECT id FROM accounts WHERE id = $1 AND kind = 'enterprise' FOR UPDATE`, [accountId]);
     await managerAccount(connection, accountId, assignedBy);
     const { rows: [subscription] } = await connection.query(`
       SELECT id, app_id, account_id, seat_count FROM app_subscriptions

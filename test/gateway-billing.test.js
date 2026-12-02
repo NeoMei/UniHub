@@ -492,6 +492,22 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
   assert.equal((await ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'PaidAgain' })).statusCode, 201);
   assert.equal((await ctx.gw('POST', '/internal/billing/v1/catalog', { apiKey: mKey })).statusCode, 401);
 
+  const writer = await ctx.pool.connect();
+  try {
+    await writer.query('BEGIN');
+    await writer.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [entId]);
+    const assignment = ctx.req(owner, 'POST', `/api/accounts/` + entId + '/apps/' + swApp.id + '/seats', {
+      subscriptionId: entSub.id, userId: member.user.id,
+    });
+    await writer.query(`UPDATE enterprise_members SET access_tier='free' WHERE account_id=$1 AND user_id=$2`, [entId, member.user.id]);
+    await writer.query('DELETE FROM enterprise_app_seats WHERE account_id=$1 AND user_id=$2', [entId, member.user.id]);
+    await writer.query('COMMIT');
+    assert.equal((await assignment).json().error, 'free_member_no_seat');
+  } finally {
+    await writer.query('ROLLBACK');
+    writer.release();
+  }
+
   const freeInvitee = await ctx.signIn('free-invitee');
   const invite = await ctx.req(owner, 'POST', `/api/accounts/` + entId + '/invites', {
     role: 'member', accessTier: 'free', expiresAt: new Date(Date.now() + 3600_000).toISOString(),

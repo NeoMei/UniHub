@@ -1190,6 +1190,7 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
         },
       });
       await loadEnterprise();
+      if (member.id === session.user.id) await onRefreshSession();
     } catch (err) {
       setStatusMsg({ tone: 'error', text: err.message });
     }
