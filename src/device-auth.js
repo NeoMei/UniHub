@@ -1,0 +1,235 @@
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { accountContext } from './accounts.js';
+import { isUuid, transaction } from './database.js';
+import { renderDeviceResult, renderDeviceVerification } from './portal.js';
+
+const verifyPrefix = '/device/verify/';
+const challengeSeconds = 600;
+const interval = 5;
+const userCodeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const hash = value => createHash('sha256').update(value).digest();
+const secret = () => randomBytes(32).toString('base64url');
+const validSecret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+
+export function deviceVerificationReturnTo(value) {
+  if (typeof value !== 'string' || !value.startsWith(verifyPrefix)) return null;
+  return isUuid(value.slice(verifyPrefix.length)) ? value : null;
+}
+
+function formatUserCode(code) {
+  return code.slice(0, 4) + '-' + code.slice(4);
+}
+
+async function startDevice(pool, deviceAppId, sourceHash, intent, origin) {
+  return transaction(pool, async db => {
+    // Serialize admission so parallel starts across workers cannot exceed either limit.
+    await db.query('SELECT pg_advisory_xact_lock(46028, 9)');
+    await db.query('DELETE FROM device_authorizations WHERE expires_at <= statement_timestamp()');
+    const { rows: [limits] } = await db.query(`
+      SELECT (SELECT count(*) FROM device_authorizations
+         WHERE state IN ('pending', 'approved') AND expires_at > statement_timestamp()) >= 10000 OR
+        (SELECT count(*) FROM device_authorizations
+         WHERE source_hash = $1 AND created_at > statement_timestamp() - interval '1 minute') >= 30 AS full`,
+    [sourceHash]);
+    if (limits.full) return { error: 'slow_down' };
+    const id = randomUUID();
+    const deviceCode = secret();
+    const code = Array.from(randomBytes(8), byte => userCodeAlphabet[byte % 32]).join('');
+    const { rowCount } = await db.query(`
+      INSERT INTO device_authorizations (id, app_id, intent, device_code_hash, user_code_hash, source_hash, expires_at)
+      SELECT $1, id, $3, $4, $5, $6, statement_timestamp() + $7 * interval '1 second'
+      FROM apps WHERE id = $2 AND enabled FOR SHARE`,
+    [id, deviceAppId, intent, hash(deviceCode), hash(id + code), sourceHash, challengeSeconds]);
+    if (!rowCount) return { error: 'invalid_app' };
+    return { verificationUrl: new URL(verifyPrefix + id, origin).href, userCode: formatUserCode(code),
+      deviceCode, interval, expiresIn: challengeSeconds };
+  });
+}
+
+async function pendingChallenge(db, deviceAppId, id, lock = false) {
+  if (!isUuid(id)) return null;
+  const { rows: [challenge] } = await db.query(`
+    SELECT d.id, d.intent, d.user_code_hash, a.name AS "appName"
+    FROM device_authorizations d JOIN apps a ON a.id = d.app_id
+    WHERE d.id = $1 AND a.id = $2 AND a.enabled AND d.state = 'pending'
+      AND d.expires_at > statement_timestamp()
+    ${lock ? 'FOR UPDATE OF d FOR SHARE OF a' : ''}`, [id, deviceAppId]);
+  return challenge;
+}
+
+const unavailable = '此设备请求已结束。请回到犇马重新发起登录。';
+
+const payerMembership = `((p.kind = 'personal' AND p.owner_id = i.user_id) OR
+  (p.kind = 'enterprise' AND EXISTS (
+    SELECT 1 FROM enterprise_members m WHERE m.account_id = p.id AND m.user_id = i.user_id)))`;
+
+async function confirmDevice(db, request, sessionKey) {
+  const challenge = await pendingChallenge(db, request.server.deviceAppId, request.params.id, true);
+  if (!challenge) return { status: 410, html: renderDeviceResult(unavailable) };
+  const { decision, userCode, accountId, payerConfirmation } = request.body ?? {};
+  if (!['review', 'approve', 'deny'].includes(decision)) {
+    return { status: 400, html: renderDeviceResult('请选择设备授权操作。') };
+  }
+  const session = request.auth;
+  const context = await accountContext(db, session);
+  const selectedAccount = context.accounts.find(option => option.id === accountId);
+  const page = options => renderDeviceVerification({ challenge, ...context, selectedAccountId: selectedAccount?.id, ...options });
+  const code = typeof userCode === 'string' ? userCode.trim().toUpperCase().replace('-', '') : '';
+  if (code.length !== 8 || !timingSafeEqual(hash(challenge.id + code), challenge.user_code_hash)) {
+    const { rows: [attempt] } = await db.query(`
+      UPDATE device_authorizations SET failed_attempts = failed_attempts + 1,
+        state = CASE WHEN failed_attempts + 1 >= 5 THEN 'denied' ELSE state END
+      WHERE id = $1 RETURNING state`, [challenge.id]);
+    return attempt.state === 'denied'
+      ? { status: 429, html: renderDeviceResult(unavailable) }
+      : { status: 422, html: page({ message: '设备码不匹配，请核对犇马显示的 8 位设备码。' }) };
+  }
+  if (decision === 'deny') {
+    await db.query("UPDATE device_authorizations SET state = 'denied' WHERE id = $1", [challenge.id]);
+    return { status: 200, html: renderDeviceResult('已拒绝此设备的授权请求。') };
+  }
+  const account = decision === 'review' && (accountId === undefined || accountId === '') && context.accounts.length === 1
+    ? context.accounts[0] : selectedAccount;
+  if (!account) return { status: 403, html: page({ message: '请选择你有权使用的付款账户。' }) };
+
+  // Bind the visible choice and the portal payer at review time to this session and challenge.
+  const proof = createHmac('sha256', sessionKey).update(JSON.stringify([
+    'device-payer', challenge.id, challenge.appName, session.id, session.activeAccountId, account.id, account.name,
+  ])).digest('base64url');
+  if (decision === 'review') {
+    return { status: 200, html: page({ userCode: formatUserCode(code), account, payerConfirmation: proof }) };
+  }
+  if (!validSecret(payerConfirmation) || !timingSafeEqual(Buffer.from(proof), Buffer.from(payerConfirmation))) {
+    return { status: 409, html: page({ message: '请重新核对设备码和付款账户后再授权。' }) };
+  }
+  // Membership writers lock the account first. Re-read eligibility after acquiring that lock.
+  await db.query('SELECT id FROM accounts WHERE id = $1 FOR SHARE', [account.id]);
+  const { rowCount } = await db.query(`
+    UPDATE device_authorizations SET state = 'approved', session_id = $2, user_id = $3, account_id = $4
+    WHERE id = $1 AND expires_at > statement_timestamp() AND EXISTS (
+      SELECT 1 FROM portal_sessions s JOIN oidc_identities i USING (issuer, subject)
+      JOIN accounts p ON p.id = $4 AND ${payerMembership}
+      WHERE s.id = $2 AND i.user_id = $3 AND s.active_account_id = $5 AND p.name = $6 AND s.revoked_at IS NULL
+        AND s.expires_at > statement_timestamp() FOR SHARE OF s
+    )`, [challenge.id, session.id, session.userId, account.id, session.activeAccountId, account.name]);
+  if (!rowCount) return { status: 409, html: renderDeviceResult('请求或账户已变更，请重新打开设备验证页。') };
+  await db.query(`
+    INSERT INTO user_app_authorizations (user_id, app_id) VALUES ($1, $2)
+    ON CONFLICT (user_id, app_id) DO UPDATE SET last_authorized_at = statement_timestamp(), revoked_at = NULL`,
+  [session.userId, request.server.deviceAppId]);
+  return { status: 200, html: renderDeviceResult('已授权。请回到犇马继续。') };
+}
+
+// Both token exchange and bearer use check the original session, user, payer and app authorization.
+const liveGrantFrom = `
+  FROM device_authorizations d
+  JOIN apps a ON a.id = d.app_id AND a.enabled
+  JOIN portal_sessions s ON s.id = d.session_id AND s.revoked_at IS NULL AND s.expires_at > statement_timestamp()
+  JOIN oidc_identities i ON i.issuer = s.issuer AND i.subject = s.subject AND i.user_id = d.user_id
+  JOIN users u ON u.id = d.user_id
+  JOIN user_app_authorizations ua ON ua.app_id = d.app_id AND ua.user_id = d.user_id AND ua.revoked_at IS NULL
+  JOIN accounts p ON p.id = d.account_id AND ${payerMembership}`;
+
+async function exchangeDevice(pool, deviceAppId, deviceCode) {
+  return transaction(pool, async db => {
+    const { rows: [row] } = await db.query(`
+      SELECT d.id, d.state, d.next_poll_at > statement_timestamp() AS early, a.enabled,
+        d.expires_at <= statement_timestamp() AS expired
+      FROM device_authorizations d JOIN apps a ON a.id = d.app_id
+      WHERE d.app_id = $1 AND d.device_code_hash = $2 FOR UPDATE OF d`, [deviceAppId, hash(deviceCode)]);
+    if (!row || row.expired || row.state === 'issued') return { error: 'expired_token' };
+    if (!row.enabled || row.state === 'denied') return { error: 'access_denied' };
+    if (row.early) return { error: 'slow_down' };
+    if (row.state === 'pending') {
+      await db.query(`UPDATE device_authorizations SET next_poll_at = statement_timestamp() + $2 * interval '1 second'
+        WHERE id = $1`, [row.id, interval]);
+      return { error: 'authorization_pending' };
+    }
+    const accessToken = secret();
+    const { rows: [grant] } = await db.query(`
+      UPDATE device_authorizations target SET state = 'issued', access_token_hash = $2,
+        expires_at = LEAST(s.expires_at, statement_timestamp() + interval '8 hours')
+      ${liveGrantFrom}
+      WHERE target.id = d.id AND d.id = $1 AND d.state = 'approved' AND d.expires_at > statement_timestamp()
+      RETURNING target.expires_at AS "expiresAt"`, [row.id, hash(accessToken)]);
+    return grant ? { accessToken, expiresAt: grant.expiresAt.toISOString() } : { error: 'access_denied' };
+  });
+}
+
+export function requireDeviceGrant(pool) {
+  return async function deviceGrantPreHandler(request, reply) {
+    const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.authorization ?? '')?.[1];
+    if (token) {
+      const { rows: [grant] } = await pool.query(`
+        SELECT d.id AS "grantId", d.app_id AS "appId", d.account_id AS "accountId", d.user_id AS "userId",
+          COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, LEAST(s.expires_at, d.expires_at) AS "expiresAt"
+        ${liveGrantFrom}
+        WHERE d.access_token_hash = $1 AND d.app_id = $2 AND d.state = 'issued' AND d.expires_at > statement_timestamp()`,
+      [hash(token), request.server.deviceAppId]);
+      if (grant) {
+        request.deviceGrant = { ...grant, expiresAt: grant.expiresAt.toISOString() };
+        return;
+      }
+    }
+    return reply.header('www-authenticate', 'Bearer').code(401).send({ error: 'invalid_token' });
+  };
+}
+
+export function registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write }) {
+  app.decorate('deviceAppId', deviceAppId);
+  app.decorateRequest('deviceGrant', null);
+  app.post('/api/device/start', async (request, reply) => {
+    const { appId, intent } = request.body ?? {};
+    if (!isUuid(appId) || appId.toLowerCase() !== deviceAppId) return reply.code(400).send({ error: 'invalid_app' });
+    if (!['login', 'register'].includes(intent)) return reply.code(400).send({ error: 'invalid_request' });
+    // Behind a reverse proxy, its connections share a quota. Forwarded headers do not identify a peer.
+    const peer = request.raw.socket.remoteAddress ?? 'unknown';
+    const sourceHash = createHmac('sha256', sessionKey).update('device-start:' + peer).digest();
+    const result = await startDevice(pool, deviceAppId, sourceHash, intent, origin);
+    if (result.error === 'slow_down') return reply.header('retry-after', '60').code(429).send(result);
+    return result.error ? reply.code(400).send(result) : result;
+  });
+
+  app.get(verifyPrefix + ':id', async (request, reply) => {
+    // Chromium sends an opaque Origin for form POSTs from a no-referrer page.
+    // Keep the origin available for consent without disclosing the challenge path.
+    reply.header('referrer-policy', 'strict-origin');
+    const challenge = await pendingChallenge(pool, deviceAppId, request.params.id);
+    if (!challenge) return reply.code(410).type('text/html').send(renderDeviceResult(unavailable));
+    const session = await readUserSession(request);
+    if (!session) {
+      const params = new URLSearchParams({ return_to: verifyPrefix + challenge.id });
+      return reply.redirect('/' + challenge.intent + '?' + params, 303);
+    }
+    const context = await accountContext(pool, session);
+    return reply.type('text/html').send(renderDeviceVerification({ challenge, ...context }));
+  });
+
+  app.post(verifyPrefix + ':id', write, async (request, reply) => {
+    reply.header('referrer-policy', 'strict-origin');
+    if (request.headers.origin && request.headers.origin !== origin.origin) {
+      return reply.code(403).send({ error: 'invalid_request' });
+    }
+    const { status, html } = await transaction(pool, db => confirmDevice(db, request, sessionKey));
+    return reply.code(status).type('text/html').send(html);
+  });
+
+  app.post('/api/device/token', async (request, reply) => {
+    const { appId, deviceCode } = request.body ?? {};
+    if (!isUuid(appId) || appId.toLowerCase() !== deviceAppId || !validSecret(deviceCode)) return reply.code(400).send({ error: 'expired_token' });
+    const result = await exchangeDevice(pool, deviceAppId, deviceCode);
+    if (result.error === 'slow_down') return reply.header('retry-after', String(interval)).code(429).send(result);
+    return result.error ? reply.code(400).send(result) : result;
+  });
+
+  const bearer = { preHandler: requireDeviceGrant(pool) };
+  app.get('/api/device/session', bearer, async request => {
+    const { userId: id, name, email, accountId, expiresAt } = request.deviceGrant;
+    return { user: { id, name, email }, accountId, expiresAt };
+  });
+  app.post('/api/device/logout', bearer, async (request, reply) => {
+    await pool.query("UPDATE device_authorizations SET state = 'denied', access_token_hash = NULL WHERE id = $1",
+      [request.deviceGrant.grantId]);
+    return reply.code(204).send();
+  });
+}

@@ -61,7 +61,7 @@ export async function readWallet(pool, accountId) {
 
 export async function createPaymentOrder(pool, {
   accountId, initiatorUserId, region, currency, provider, merchant,
-  amountMinor, pendingCheckout = null, returnUrl = null,
+  amountMinor, pendingCheckout = null, returnUrl = null, device = null,
 }) {
   const amount = parseAmountMinor(amountMinor);
   const cleanMerchant = merchantId(merchant);
@@ -76,6 +76,21 @@ export async function createPaymentOrder(pool, {
   }
 
   return transaction(pool, async (connection) => {
+    if (device) {
+      await connection.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [accountId]);
+      const allowed = await connection.query(`
+        SELECT 1 FROM accounts a LEFT JOIN enterprise_members m ON m.account_id = a.id AND m.user_id = $2
+        WHERE a.id = $1 AND ((a.kind = 'personal' AND a.owner_id = $2) OR (a.kind = 'enterprise' AND m.can_recharge))`,
+      [accountId, initiatorUserId]);
+      if (!allowed.rowCount) throw new BillingError('recharge_forbidden', 403);
+      const { rows: [prior] } = await connection.query(`
+        SELECT * FROM payment_orders WHERE account_id = $1 AND initiator_user_id = $2
+          AND device_app_id = $3 AND device_topup_key = $4`, [accountId, initiatorUserId, device.appId, device.key]);
+      if (prior) {
+        if (prior.provider !== provider || BigInt(prior.amount_minor) !== amount) throw new BillingError('idempotency_conflict', 409);
+        return mapPayment(prior);
+      }
+    }
     const { rows: [account] } = await connection.query(`
       INSERT INTO wallet_accounts (account_id, region, currency)
       SELECT id, $2, $3 FROM accounts WHERE id = $1
@@ -88,11 +103,11 @@ export async function createPaymentOrder(pool, {
     const { rows: [created] } = await connection.query(`
       INSERT INTO payment_orders (
         id, account_id, initiator_user_id, region, currency, provider, merchant_id,
-        amount_minor, status, pending_checkout_json, return_url
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb, $10)
+        amount_minor, status, pending_checkout_json, return_url, device_app_id, device_topup_key
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9::jsonb, $10, $11, $12)
       RETURNING *`, [
       randomUUID(), accountId, initiatorUserId, region, currency, provider, cleanMerchant,
-      amount.toString(), pendingCheckout === null ? null : jsonSafe(pendingCheckout), returnUrl,
+      amount.toString(), pendingCheckout === null ? null : jsonSafe(pendingCheckout), returnUrl, device?.appId ?? null, device?.key ?? null,
     ]);
     if (!created) throw new BillingError('account_not_found', 404);
     return mapPayment(created);
