@@ -58,9 +58,12 @@ async function createExperienceEnv(t, behavior = {}) {
     if (url.pathname === '/oidc/.well-known/openid-configuration') {
       return send(200, {
         issuer, authorization_endpoint: `${issuer}/auth`, token_endpoint: `${issuer}/token`,
-        end_session_endpoint: `${issuer}/session/end`, jwks_uri: `${issuer}/jwks`,
+        userinfo_endpoint: `${issuer}/me`, end_session_endpoint: `${issuer}/session/end`, jwks_uri: `${issuer}/jwks`,
         id_token_signing_alg_values_supported: ['ES384'], code_challenge_methods_supported: ['S256'],
       });
+    }
+    if (url.pathname === '/oidc/me') {
+      return send(200, { sub: subject, email: 'fresh@example.test', email_verified: true });
     }
     if (url.pathname === '/oidc/jwks') {
       return send(200, { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'fixture', alg: 'ES384' }] });
@@ -214,7 +217,7 @@ async function createExperienceEnv(t, behavior = {}) {
   const app = await buildApp({
     origin, issuer: new URL(issuer), clientId, clientSecret: 'fixture-client-secret',
     sessionKey: randomBytes(32), pool, region: 'cn', currency: 'CNY',
-    operatorSubjects: new Set(['operator']),
+    operatorSubjects: new Set(['operator']), agentWikiConfig: behavior.agentWikiConfig,
   });
   t.after(() => app.close());
 
@@ -741,4 +744,47 @@ test('支持邮箱/手机验证码注册、验证码登录、找回密码及安�
   const resetBanner = await env.app.inject(forgotDone.headers.location);
   assert.equal(resetBanner.statusCode, 200);
   assert.match(resetBanner.body, /密码已重置/);
+});
+
+test('AgentWiki verified signup and duplicate submissions return through its registered callback', async (t) => {
+  clearSignInExperienceCache();
+  const appId = randomUUID();
+  const redirectUri = 'https://wiki.example.test/api/auth/unihub/callback';
+  const env = await createExperienceEnv(t, { agentWikiConfig: { appId }, signInExp: {
+    signInMode: 'SignInAndRegister', signUp: { identifiers: ['email'], password: true, verify: true },
+    signIn: { methods: [{ identifier: 'email', password: true, verificationCode: true }] },
+  } });
+  const secret = randomBytes(24).toString('hex');
+  await env.pool.query('INSERT INTO apps (id, name, client_secret_hash, redirect_uris) VALUES ($1,$2,$3,$4)',
+    [appId, 'AgentWiki', createHash('sha256').update(secret).digest(), [redirectUri]]);
+  const query = new URLSearchParams({ app_id: appId, redirect_uri: redirectUri, state: 'agentwiki-state' });
+  const action = res => res.body.match(/<form method="post" action="([^"]+)"/)[1].replaceAll('&amp;', '&');
+  const form = await env.app.inject('/register?' + query);
+  const send = await env.app.inject({ method: 'POST', url: action(form), cookies: cookiePair(form),
+    payload: { csrf: extractCsrf(form.body), identifierType: 'email', identifier: 'fresh@example.test', intent: 'register' } });
+  assert.equal(send.statusCode, 200);
+  const finish = { method: 'POST', url: action(send), payload: {
+    csrf: extractCsrf(send.body), code: '123456', password: 'correct-password', confirmPassword: 'correct-password',
+  } };
+  const verified = await env.app.inject({ ...finish, cookies: cookiePair(send) });
+  assert.equal(verified.statusCode, 303);
+  const callback = await env.app.inject({ url: verified.headers.location, cookies: cookiePair(verified) });
+  const target = new URL(callback.headers.location);
+  assert.equal(target.origin + target.pathname, redirectUri);
+  assert.equal(target.searchParams.get('state'), query.get('state'));
+  const exchange = await env.app.inject({ method: 'POST', url: '/api/apps/login/exchange',
+    headers: { authorization: 'Basic ' + Buffer.from(appId + ':' + secret).toString('base64') },
+    payload: { code: target.searchParams.get('code'), redirectUri } });
+  assert.equal(exchange.json().registrationEmail, 'fresh@example.test');
+  const cookies = cookiePair(callback);
+  const repeatCallback = await env.app.inject({ url: verified.headers.location, cookies });
+  assert.equal(repeatCallback.headers.location, '/login?' + query);
+  assert.equal(env.tokenExchanges, 1);
+  const retry = await env.app.inject({ ...finish, cookies });
+  assert.equal(retry.headers.location, '/login?' + query);
+  const resumed = await env.app.inject({ url: retry.headers.location, cookies });
+  assert.equal(new URL(resumed.headers.location).pathname, target.pathname);
+  const staleForm = await env.app.inject({ method: 'POST', url: action(form), cookies, payload: { intent: 'register' } });
+  assert.equal(staleForm.headers.location, '/register?' + query);
+  assert.equal((await env.app.inject({ url: '/login', cookies })).headers.location, '/');
 });
