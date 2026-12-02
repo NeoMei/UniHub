@@ -87,6 +87,7 @@ h1 { margin: 0 0 24px; font-size: clamp(32px, 7vw, 44px); letter-spacing: -0.04e
 
 .identity-page { background: #f3f8fa; color: #142b35; }
 .identity-card { border-color: #dee8ec; box-shadow: 0 12px 32px rgba(20, 43, 53, 0.06); }
+.identity-card .device-brand { margin: 0 0 20px; font-weight: 700; color: #142b35; }
 .identity-brand img { display: block; height: auto; margin-bottom: 24px; }
 .identity-card h1 { margin-bottom: 8px; font-size: 26px; letter-spacing: -0.02em; }
 .identity-subtitle { margin: 0 0 20px; color: #4c646e; font-size: 14px; line-height: 1.5; }

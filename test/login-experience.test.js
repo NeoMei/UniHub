@@ -743,6 +743,11 @@ test('支持邮箱/手机验证码注册、验证码登录、找回密码及安�
   assert.match(resetBanner.body, /密码已重置/);
 });
 
+function assertDevicePage(response) {
+  assert.match(response.body, /<title>[^<]*犇马[^<]*<\/title>/);
+  assert.doesNotMatch(response.body, /UniHub/i);
+}
+
 test('device signup with an existing SSO cookie can create a different account and return through a fresh login to consent', async t => {
   const env = await createExperienceEnv(t);
   const { app, pool } = env;
@@ -763,7 +768,7 @@ test('device signup with an existing SSO cookie can create a different account a
   const originalId = (await app.inject({ url: '/api/session', cookies: original })).json().user.id;
   const entry = await app.inject({ url: path, cookies: original });
   assert.ok(entry.body.includes('href="' + registerUrl + '"'));
-  assert.match(entry.body, /创建并使用其他 UniHub 账号/);
+  assert.match(entry.body, /创建并使用其他犇马账号/);
 
   const signInExp = {
     signInMode: 'SignInAndRegister',
@@ -804,9 +809,67 @@ test('device signup with an existing SSO cookie can create a different account a
   assert.ok(review.body.includes(session.activeAccountId));
   assert.ok(review.body.includes(device.userCode));
   const payerProof = review.body.match(/name="payerConfirmation" value="([^"]+)"/)[1];
-  assert.equal((await post('approve', session.activeAccountId, payerProof)).statusCode, 200);
+  const approved = await post('approve', session.activeAccountId, payerProof);
+  assert.equal(approved.statusCode, 200);
+  for (const page of [entry, signup, otherLogin, send, registered, login, form, review, approved]) assertDevicePage(page);
   const issued = await app.inject({ method: 'POST', url: '/api/device/token', payload: { appId, deviceCode: device.deviceCode } });
   assert.equal(issued.statusCode, 200);
   const signedIn = await app.inject({ url: '/api/device/session', headers: { authorization: 'Bearer ' + issued.json().accessToken } });
   assert.deepEqual(signedIn.json().user, session.user);
+});
+
+
+test('device branding requires the pinned challenge and survives MFA and failed callbacks', async t => {
+  const env = await createExperienceEnv(t, { mfaRequired: true, mfaFactors: ['Totp'] });
+  const { app, pool } = env;
+  const pinned = app.deviceAppId;
+  const other = randomUUID();
+  for (const [id, name] of [[pinned, 'Renamed application'], [other, 'SuperWagie']]) {
+    await pool.query('INSERT INTO apps (id,name,client_secret_hash,redirect_uris) VALUES ($1,$2,$3,$4)',
+      [id, name, randomBytes(32), ['https://native.example.test/callback']]);
+  }
+  const ordinary = await app.inject('/login?brand=SuperWagie');
+  assert.match(ordinary.body, /登录 UniHub/);
+  const external = await app.inject('/register?' + new URLSearchParams({
+    app_id: other, redirect_uri: 'https://native.example.test/callback', state: 'registered-handoff',
+  }));
+  assert.match(external.body, /创建 UniHub 账号/);
+  const start = await app.inject({ method: 'POST', url: '/api/device/start', payload: { appId: pinned, intent: 'login' } });
+  const path = new URL(start.json().verificationUrl).pathname;
+  const query = '?' + new URLSearchParams({ return_to: path });
+  const id = path.split('/').at(-1);
+  const login = await app.inject('/login' + query);
+  assertDevicePage(login);
+  assertDevicePage(await app.inject('/forgot-password' + query));
+  const mfa = await app.inject({ method: 'POST', url: '/login', cookies: cookiePair(login),
+    payload: { csrf: extractCsrf(login.body), username: 'tester', password: 'correct-password' } });
+  assertDevicePage(mfa);
+  assert.match(mfa.body, /两步验证/);
+  const check = code => app.inject({ method: 'POST', url: '/login/mfa', cookies: cookiePair(mfa),
+    payload: { csrf: extractCsrf(mfa.body), factor: 'Totp', code } });
+  assertDevicePage(await check('invalid'));
+  const mfaDone = await check('654321');
+  assert.equal(mfaDone.statusCode, 303);
+  const failed = await app.inject({ url: '/auth/callback?state=wrong', cookies: cookiePair(mfaDone) });
+  assert.equal(failed.statusCode, 400);
+  assertDevicePage(failed);
+  const success = await app.inject({ url: mfaDone.headers.location, cookies: cookiePair(mfaDone) });
+  assert.equal(success.headers.location, path);
+  const consent = await app.inject({ url: path, cookies: cookiePair(success) });
+  assertDevicePage(consent);
+  const rejected = await app.inject({ method: 'POST', url: path, cookies: cookiePair(success),
+    headers: { accept: 'text/html' }, payload: { csrf: 'invalid' } });
+  assert.equal(rejected.statusCode, 403);
+  assertDevicePage(rejected);
+
+  await pool.query("UPDATE device_authorizations SET expires_at = now() WHERE id = $1", [id]);
+  const expired = await app.inject('/register' + query);
+  assert.equal(expired.statusCode, 410);
+  assertDevicePage(expired);
+  await pool.query("UPDATE device_authorizations SET app_id = $2, expires_at = now() + interval '1 minute' WHERE id = $1", [id, other]);
+  for (const url of [path, '/login' + query, '/register?return_to=/device/verify/' + randomUUID()]) {
+    const invalid = await app.inject(url);
+    assert.equal(invalid.statusCode, 410);
+    assert.doesNotMatch(invalid.body, /犇马|SuperWagie|<form/i);
+  }
 });
