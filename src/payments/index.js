@@ -16,6 +16,7 @@ import {
   verifyStripeWebhook,
   verifyWechatV3,
 } from './verifiers.js';
+import { prepareDeviceTopup } from './device-topups.js';
 import { configuredMerchant, createProviderCheckoutSession, providerCheckoutConfigured } from './providers.js';
 
 async function activeAccount(pool, session) {
@@ -114,6 +115,12 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
         if (existing.status !== 'pending') throw new BillingError('payment_not_pending', 409);
         if (existing.region !== region || existing.currency !== currency) {
           throw new BillingError('region_currency_mismatch', 400);
+        }
+        if (existing.device_app_id) {
+          const scope = { accountId: account.id, userId: request.auth.userId, appId: existing.device_app_id };
+          const receipt = await prepareDeviceTopup(pool, scope, existing.id, paymentConfig);
+          if (receipt.status !== 'pending') throw new BillingError('payment_not_pending', 409);
+          return reply.send({ paymentOrder: serializePayment(mapPayment(existing)), checkoutSession: receipt.checkoutSession });
         }
         const merchant = configuredMerchant(existing.provider, paymentConfig);
         if (merchant && existing.merchant_id !== merchant) {

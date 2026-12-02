@@ -1,6 +1,6 @@
 import { accountContext } from './accounts.js';
 import { resolveCommerceVersion } from './commerce/versions.js';
-import { isUuid, transaction } from './database.js';
+import { isUuid } from './database.js';
 import { quotePersonalUpgrade, executePersonalUpgrade } from './billing/upgrade.js';
 import { createCheckout, readPurchaseAccount } from './billing/orders.js';
 import { createPaymentOrder, readWallet, serializeWallet } from './billing/wallet.js';
@@ -8,14 +8,8 @@ import { parseAmountMinor } from './billing/validation.js';
 import { BillingError, sendBillingError } from './billing/errors.js';
 import { readLagoEnabled } from './integrations/runtime-controls.js';
 import { choosePaymentChannel, readChannelPolicy } from './payments/channel-policy.js';
-import { configuredMerchant, createProviderCheckoutSession, providerCheckoutConfigured } from './payments/providers.js';
-
-function qrConfigured(provider, config) {
-  if (!providerCheckoutConfigured(provider, config, {})) return false;
-  if (provider === 'wechat') return Buffer.byteLength(config.wechat.apiV3Key ?? '') === 32
-    && Object.keys(config.wechat.platformPublicKeys ?? {}).length > 0;
-  return provider === 'alipay' && Boolean(config.alipay.sellerId);
-}
+import { configuredMerchant } from './payments/providers.js';
+import { prepareDeviceTopup, qrConfigured, readDeviceTopup } from './payments/device-topups.js';
 
 async function readStore(pool, { accountId, userId, appId }, { region, currency, paymentConfig }) {
   const { activeAccount: account } = await accountContext(pool, { userId, activeAccountId: accountId });
@@ -66,22 +60,6 @@ async function readStore(pool, { accountId, userId, appId }, { region, currency,
   return { account, user, appId, currency, ...Object.fromEntries(entries), errors };
 }
 
-async function readTopup(pool, { accountId, userId, appId }, id, paymentConfig, lock = false) {
-  if (!isUuid(id)) throw new BillingError('invalid_payment_order', 400);
-  const { rows: [payment] } = await pool.query(`
-    SELECT id, merchant_id, device_topup_key AS "idempotencyKey", amount_minor AS "amountMinor", currency, status, provider, created_at AS "createdAt",
-      CASE WHEN status = 'pending' THEN device_qr_session END AS "checkoutSession"
-    FROM payment_orders WHERE id = $1 AND account_id = $2 AND initiator_user_id = $3 AND device_app_id = $4 ${lock ? 'FOR UPDATE' : ''}`,
-  [id, accountId, userId, appId]);
-  if (!payment) throw new BillingError('payment_order_not_found', 404);
-  const { merchant_id: merchant, ...receipt } = payment;
-  if (receipt.status === 'pending') {
-    if (!qrConfigured(receipt.provider, paymentConfig)) throw new BillingError('payment_provider_unconfigured', 503);
-    if (merchant !== configuredMerchant(receipt.provider, paymentConfig)) throw new BillingError('payment_callback_mismatch', 409);
-  }
-  return receipt;
-}
-
 function onlyFields(body, fields) {
   return body && Object.keys(body).every(key => fields.includes(key)) && isUuid(body.idempotencyKey);
 }
@@ -128,7 +106,7 @@ export function registerDeviceCommerce(app, pool, requireDeviceGrant, { region, 
     } catch (error) { return sendBillingError(reply, error); }
   });
   app.get('/api/device/topups/:id', auth, async (req, reply) => {
-    try { return await readTopup(pool, req.deviceGrant, req.params.id, paymentConfig); }
+    try { return await readDeviceTopup(pool, req.deviceGrant, req.params.id, paymentConfig); }
     catch (error) { return sendBillingError(reply, error); }
   });
   app.post('/api/device/topups', write, async (req, reply) => {
@@ -144,20 +122,7 @@ export function registerDeviceCommerce(app, pool, requireDeviceGrant, { region, 
         merchant: configuredMerchant(provider, paymentConfig), amountMinor: body.amountMinor,
         device: { appId, key: body.idempotencyKey, lockForWrite: req.deviceGrant.lockForWrite },
       });
-      return await transaction(pool, async db => {
-        const receipt = await readTopup(db, req.deviceGrant, payment.id, paymentConfig, true);
-        await req.deviceGrant.lockForWrite(db);
-        if (receipt.status !== 'pending' || Date.parse(receipt.checkoutSession?.expiresAt) > Date.now()) return receipt;
-        let session;
-        try {
-          session = await createProviderCheckoutSession(provider, paymentConfig, {
-            orderId: payment.id, amountMinor: payment.amountMinor, currency, description: 'UniHub Wallet Recharge',
-          });
-        } catch { throw new BillingError('payment_provider_checkout_failed', 502, { paymentOrderId: payment.id }); }
-        if (session?.kind !== 'qrcode') throw new BillingError('payment_provider_checkout_failed', 502, { paymentOrderId: payment.id });
-        await db.query('UPDATE payment_orders SET device_qr_session = $2 WHERE id = $1', [payment.id, session]);
-        return { ...receipt, checkoutSession: session };
-      });
+      return await prepareDeviceTopup(pool, req.deviceGrant, payment.id, paymentConfig);
     } catch (error) { return sendBillingError(reply, error); }
   });
 }

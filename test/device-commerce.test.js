@@ -8,7 +8,9 @@ import { migrateDatabase } from '../src/database.js';
 import { applyDeclarativeSeed } from '../src/seed/apply-seed.js';
 import { registerDeviceCommerce } from '../src/device-commerce.js';
 import { processPendingOutbox } from '../src/billing/orders.js';
-import { settlePayment } from '../src/billing/wallet.js';
+import { registerPaymentRoutes } from '../src/payments/index.js';
+import { prepareDeviceTopup } from '../src/payments/device-topups.js';
+import { createPaymentOrder, settlePayment } from '../src/billing/wallet.js';
 
 async function fixture(t, paymentConfig = {}) {
   const connectionString = process.env.UNIHUB_TEST_DATABASE_URL;
@@ -44,6 +46,10 @@ async function fixture(t, paymentConfig = {}) {
     if (req.headers.authorization !== 'Bearer fixture') return reply.code(401).send();
     req.deviceGrant = { ...grant, lockForWrite: async () => {} };
   }, options);
+  const portalAuth = { preHandler: async req => {
+    req.auth = { userId: grant.userId, activeAccountId: grant.accountId };
+  } };
+  registerPaymentRoutes(app, pool, portalAuth, portalAuth, options);
   t.after(() => app.close());
   const req = (method, path, payload) => app.inject({ method, url: '/api/device/' + path, payload, headers: { authorization: 'Bearer fixture' } });
   const store = async () => (await req('GET', 'store')).json();
@@ -114,7 +120,7 @@ test('top-up uses the provider QR and scoped original payment; settlement does n
     notifyUrl: 'http://127.0.0.1/notify',
     privateKey: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey,
   } };
-  const { req, store, pool, grant, seed } = await fixture(t, paymentConfig);
+  const { app, req, store, pool, grant, seed } = await fixture(t, paymentConfig);
   assert.deepEqual((await store()).providers, []);
   paymentConfig.wechat.apiV3Key = 'x'.repeat(32);
   assert.deepEqual((await store()).providers, ['wechat']);
@@ -129,6 +135,21 @@ test('top-up uses the provider QR and scoped original payment; settlement does n
   assert.deepEqual((await req('POST', 'topups', body)).json(), payment);
   assert.equal((await req('POST', 'topups', { ...body, amountMinor: '101' })).statusCode, 409);
   assert.equal((await req('POST', 'topups', { ...body, provider: 'alipay' })).statusCode, 503);
+  const portalRetry = () => app.inject({ method: 'POST', url: '/api/wallet/recharges', payload: { paymentOrderId: payment.id } });
+  await pool.query("UPDATE payment_orders SET device_qr_session = jsonb_set(device_qr_session, '{expiresAt}', to_jsonb(now() - interval '1 minute')) WHERE id = $1", [payment.id]);
+  const [fromPortal, fromDevice] = await Promise.all([portalRetry(), req('POST', 'topups', body)]);
+  assert.equal(fromPortal.statusCode, 200, fromPortal.body);
+  assert.equal(fromDevice.statusCode, 200, fromDevice.body);
+  assert.equal(calls, 2);
+  assert.deepEqual(fromPortal.json().checkoutSession, fromDevice.json().checkoutSession);
+  assert.equal(Object.hasOwn(fromPortal.json().checkoutSession, 'merchantAppId'), false);
+  paymentConfig.wechat.appId = 'different-app';
+  for (const res of await Promise.all([portalRetry(), req('GET', 'topups/' + payment.id), req('POST', 'topups', body)])) {
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.json().error, 'payment_callback_mismatch');
+  }
+  assert.equal(calls, 2);
+  paymentConfig.wechat.appId = 'fixture';
   paymentConfig.wechat.merchantId = 'rotated';
   assert.equal((await req('POST', 'topups', body)).json().error, 'payment_callback_mismatch');
   assert.equal((await req('GET', 'topups/' + payment.id)).json().error, 'payment_callback_mismatch');
@@ -143,6 +164,26 @@ test('top-up uses the provider QR and scoped original payment; settlement does n
   grant.appId = (await seed('Other fixture')).app.id;
   assert.equal((await req('GET', 'topups/' + payment.id)).statusCode, 404);
   assert.deepEqual((await store()).topups, []);
+});
+
+test('revoked enterprise recharge permission blocks QR issuance on an existing device payment', async t => {
+  const { app, pool, grant, req } = await fixture(t);
+  grant.accountId = randomUUID();
+  await pool.query("INSERT INTO accounts VALUES ($1,'enterprise','Team',$2)", [grant.accountId, grant.userId]);
+  await pool.query("INSERT INTO enterprise_members (account_id,user_id,role,can_recharge) VALUES ($1,$2,'admin',true)", [grant.accountId, grant.userId]);
+  const payment = await createPaymentOrder(pool, {
+    accountId: grant.accountId, initiatorUserId: grant.userId, region: 'cn', currency: 'CNY',
+    provider: 'wechat', merchant: 'fixture', amountMinor: '100',
+    device: { appId: grant.appId, key: randomUUID(), lockForWrite: async () => {} },
+  });
+  await pool.query('UPDATE enterprise_members SET can_recharge = false WHERE account_id = $1', [grant.accountId]);
+  await assert.rejects(prepareDeviceTopup(pool, grant, payment.id, {}), { code: 'recharge_forbidden' });
+  const read = await req('GET', 'topups/' + payment.id);
+  assert.equal(read.statusCode, 403);
+  assert.equal(read.json().error, 'recharge_forbidden');
+  const portal = await app.inject({ method: 'POST', url: '/api/wallet/recharges', payload: { paymentOrderId: payment.id } });
+  assert.equal(portal.statusCode, 403);
+  assert.equal((await pool.query('SELECT device_qr_session FROM payment_orders WHERE id = $1', [payment.id])).rows[0].device_qr_session, null);
 });
 
 test('enterprise subscription totals, retry quantity, permissions and seat grants', async t => {

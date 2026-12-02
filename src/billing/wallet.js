@@ -59,6 +59,14 @@ export async function readWallet(pool, accountId) {
   return mapWallet(wallet);
 }
 
+export async function requireRechargePermission(db, accountId, userId) {
+  const allowed = await db.query(`
+    SELECT 1 FROM accounts a LEFT JOIN enterprise_members m ON m.account_id = a.id AND m.user_id = $2
+    WHERE a.id = $1 AND ((a.kind = 'personal' AND a.owner_id = $2) OR (a.kind = 'enterprise' AND m.can_recharge))`,
+  [accountId, userId]);
+  if (!allowed.rowCount) throw new BillingError('recharge_forbidden', 403);
+}
+
 export async function createPaymentOrder(pool, {
   accountId, initiatorUserId, region, currency, provider, merchant,
   amountMinor, pendingCheckout = null, returnUrl = null, device = null,
@@ -79,11 +87,7 @@ export async function createPaymentOrder(pool, {
     if (device) {
       await connection.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [accountId]);
       await device.lockForWrite(connection);
-      const allowed = await connection.query(`
-        SELECT 1 FROM accounts a LEFT JOIN enterprise_members m ON m.account_id = a.id AND m.user_id = $2
-        WHERE a.id = $1 AND ((a.kind = 'personal' AND a.owner_id = $2) OR (a.kind = 'enterprise' AND m.can_recharge))`,
-      [accountId, initiatorUserId]);
-      if (!allowed.rowCount) throw new BillingError('recharge_forbidden', 403);
+      await requireRechargePermission(connection, accountId, initiatorUserId);
       const { rows: [prior] } = await connection.query(`
         SELECT * FROM payment_orders WHERE account_id = $1 AND initiator_user_id = $2
           AND device_app_id = $3 AND device_topup_key = $4`, [accountId, initiatorUserId, device.appId, device.key]);
