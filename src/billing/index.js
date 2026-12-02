@@ -263,7 +263,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
       const body = request.body ?? {};
       return writeResult(reply, await createEnterpriseInvite(pool, {
         accountId: account.id, createdBy: request.auth.userId, region,
-        expiresAt: body.expiresAt, role: body.role,
+        expiresAt: body.expiresAt, role: body.role, accessTier: body.accessTier,
       }), 201);
     } catch (error) {
       return sendBillingError(reply, error);

@@ -151,6 +151,7 @@ export async function buildApp({
     region,
     currency,
     allowSandboxSettle: paymentConfig?.allowSandboxSettle !== false,
+    routerAdminConfig,
   };
   registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write });
   registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });

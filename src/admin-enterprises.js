@@ -44,7 +44,7 @@ export function registerAdminEnterprises(app, pool, auth, write, isPlatformOpera
     const { rows: [enterprise] } = await pool.query(`${summaryQuery} AND a.id = $1`, [id]);
     if (!enterprise) return reply.code(404).send({ error: 'enterprise_not_found' });
     const { rows } = await pool.query(`
-      SELECT u.id, u.name, u.email, m.role FROM enterprise_members m JOIN users u ON u.id = m.user_id
+      SELECT u.id, u.name, u.email, m.role, m.access_tier AS "accessTier" FROM enterprise_members m JOIN users u ON u.id = m.user_id
       WHERE m.account_id = $1 ORDER BY u.name, u.id LIMIT $2 OFFSET $3`, [id, pageSize + 1, (page - 1) * pageSize]);
     return { enterprise, members: rows.slice(0, pageSize), hasNext: rows.length > pageSize };
   });

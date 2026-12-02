@@ -71,7 +71,7 @@ function UserResults({ users, query, page, setPage, csrf, onNavigate }) {
       </tr></thead><tbody>{users.data.users.map(user => <React.Fragment key={user.id}>
         <tr>
           <td>{user.name || '—'}</td><td>{user.email || '—'}</td><td><code>{user.id}</code></td>
-          <td>{user.memberships.length ? <ul>{user.memberships.map(m => <li key={m.id}><Link className="ops-link" href={'/admin/enterprises/' + m.id} onNavigate={onNavigate}>{m.name}</Link> · {ROLE_LABELS[m.role]}</li>)}</ul> : '未加入企业'}</td>
+          <td>{user.memberships.length ? <ul>{user.memberships.map(m => <li key={m.id}><Link className="ops-link" href={'/admin/enterprises/' + m.id} onNavigate={onNavigate}>{m.name}</Link> · {ROLE_LABELS[m.role]} · {m.accessTier === 'free' ? '免费成员' : '付费成员'}</li>)}</ul> : '未加入企业'}</td>
           <td>{user.platformOperator && <div>全平台管理员</div>}
             {user.operatorApps > 0 ? user.operatorApps + ' 个应用运营授权' : !user.platformOperator && '普通用户'}</td>
           <td><button className="admin-action" aria-expanded={expanded === user.id} onClick={() => {

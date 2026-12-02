@@ -37,10 +37,11 @@ export async function assignEnterpriseSeat(pool, { accountId, appId, subscriptio
       WHERE id = $1 AND account_id = $2 AND app_id = $3 AND status = 'active'
       FOR UPDATE`, [subscriptionId, accountId, appId]);
     if (!subscription) throw new BillingError('subscription_not_found', 404);
-    const { rowCount: memberExists } = await connection.query(
-      'SELECT 1 FROM enterprise_members WHERE account_id = $1 AND user_id = $2', [accountId, userId],
+    const { rows: [member] } = await connection.query(
+      'SELECT access_tier FROM enterprise_members WHERE account_id = $1 AND user_id = $2', [accountId, userId],
     );
-    if (!memberExists) throw new BillingError('member_not_found', 404);
+    if (!member) throw new BillingError('member_not_found', 404);
+    if (member.access_tier === 'free') throw new BillingError('free_member_no_seat', 409);
     const { rows: [existing] } = await connection.query(`
       SELECT * FROM enterprise_app_seats
       WHERE account_id = $1 AND app_id = $2 AND subscription_id = $3 AND user_id = $4
@@ -81,9 +82,9 @@ export async function listEnterpriseSeats(pool, { accountId, appId, requestedBy 
 }
 
 export async function createEnterpriseInvite(pool, {
-  accountId, createdBy, region, expiresAt: rawExpiresAt, role = 'member',
+  accountId, createdBy, region, expiresAt: rawExpiresAt, role = 'member', accessTier = 'paid',
 }) {
-  if (!isUuid(accountId) || !isUuid(createdBy) || !['admin', 'member'].includes(role)) {
+  if (!isUuid(accountId) || !isUuid(createdBy) || !['admin', 'member'].includes(role) || !['free', 'paid'].includes(accessTier)) {
     throw new BillingError('invalid_invite', 400);
   }
   const expiresAt = new Date(rawExpiresAt);
@@ -94,10 +95,10 @@ export async function createEnterpriseInvite(pool, {
   await transaction(pool, async (connection) => {
     await managerAccount(connection, accountId, createdBy);
     await connection.query(`
-      INSERT INTO enterprise_invites (token_hash, account_id, region, role, created_by, expires_at)
-      VALUES ($1, $2, $3, $4, $5, $6)`, [hashToken(token), accountId, region, role, createdBy, expiresAt]);
+      INSERT INTO enterprise_invites (token_hash, account_id, region, role, created_by, expires_at, access_tier)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [hashToken(token), accountId, region, role, createdBy, expiresAt, accessTier]);
   });
-  return { token, accountId, region, role, expiresAt };
+  return { token, accountId, region, role, accessTier, expiresAt };
 }
 
 export async function claimEnterpriseInvite(pool, { token, userId, region }) {
@@ -111,11 +112,11 @@ export async function claimEnterpriseInvite(pool, { token, userId, region }) {
     if (invite.claimed_by) throw new BillingError('invite_already_claimed', 409);
     if (new Date(invite.expires_at) <= new Date()) throw new BillingError('invite_expired', 409);
     await connection.query(`
-      INSERT INTO enterprise_members (account_id, user_id, role, can_recharge, can_purchase, has_seat)
-      VALUES ($1, $2, $3, false, false, false)
+      INSERT INTO enterprise_members (account_id, user_id, role, can_recharge, can_purchase, has_seat, access_tier)
+      VALUES ($1, $2, $3, false, false, false, $4)
       ON CONFLICT (account_id, user_id) DO UPDATE SET role =
         CASE WHEN enterprise_members.role = 'owner' THEN enterprise_members.role ELSE EXCLUDED.role END`,
-    [invite.account_id, userId, invite.role]);
+    [invite.account_id, userId, invite.role, invite.access_tier]);
     await connection.query(`
       UPDATE enterprise_invites SET claimed_by = $1, claimed_at = statement_timestamp()
       WHERE token_hash = $2`, [userId, invite.token_hash]);

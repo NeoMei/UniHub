@@ -287,7 +287,8 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
       assert.deepEqual(users.map(u => u.id), [member.user.id]);
       assert.deepEqual(users[0].operatorAppIds, [appId]);
       assert.deepEqual(users[0].memberships.sort((a, b) => a.id.localeCompare(b.id)), [
-        { id: studio, name: '星河工作室', role: 'owner' }, { id: lab, name: '远山实验室', role: 'admin' },
+        { id: studio, name: '星河工作室', role: 'owner', accessTier: 'paid' },
+        { id: lab, name: '远山实验室', role: 'admin', accessTier: 'paid' },
       ].sort((a, b) => a.id.localeCompare(b.id)));
     }
     for (const q of [member.user.id.slice(0, 16), '%', '_']) {
@@ -359,7 +360,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   // All SPA routes return 200 HTML shell
   for (const spaUrl of ['/docs', '/about', '/brand', '/console', '/console/store', '/console/wallet?paymentOrderId=example', '/admin/commerce', '/invite/sample']) {
     const res = await app.inject({ url: spaUrl, cookies: member.cookies });
-    assert.equal(res.statusCode, 200, spaUrl);
+    assert.equal(res.statusCode, 200, spaUrl + ': ' + res.body.slice(0, 500));
     assert.match(res.body, /class="spa-rendered"/);
     assert.match(res.headers['content-type'], /text\/html/);
   }
