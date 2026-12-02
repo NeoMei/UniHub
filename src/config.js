@@ -95,6 +95,16 @@ function readPaymentConfig(env) {
   return paymentConfig;
 }
 
+function agentWikiSettings(env) {
+  if (env.AGENTWIKI_LOGIN_ENABLED !== 'true') return null;
+  const config = {
+    appId: env.AGENTWIKI_APP_ID, host: env.AGENTWIKI_PG_SOCKET ?? '127.0.0.1', port: Number(env.AGENTWIKI_PG_PORT ?? 5432),
+    database: env.AGENTWIKI_PG_DATABASE, user: env.AGENTWIKI_PG_USER, password: env.AGENTWIKI_PG_PASSWORD,
+  };
+  if (!isUuid(config.appId) || !(config.host.startsWith('/') || ['127.0.0.1', '::1'].includes(config.host)) || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 || !config.database || !config.user) throw new Error('Incomplete AgentWiki login configuration');
+  return config;
+}
+
 export function readConfig(env) {
   const origin = endpoint(env.UNIHUB_ORIGIN, 'UNIHUB_ORIGIN', true);
   const issuer = endpoint(env.LOGTO_ISSUER, 'LOGTO_ISSUER');
@@ -163,6 +173,7 @@ export function readConfig(env) {
       baseUrl: env.LLMROUTER_ADMIN_URL ?? '',
       token: env.LLMROUTER_ADMIN_TOKEN ?? '',
     },
+    agentWikiConfig: agentWikiSettings(env),
     paymentConfig: readPaymentConfig(env),
     workerConfig: {
       enabled: env.UNIHUB_WORKER_ENABLED !== 'false',

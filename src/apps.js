@@ -153,11 +153,12 @@ async function exchange(pool, credentials, body) {
 
     const codeHash = hash(code);
     const { rows: [session] } = await connection.query(`
-      SELECT s.id, i.user_id AS "userId"
+      SELECT s.id, i.user_id AS "userId", w.local_id AS "localUserId"
       FROM app_login_codes c
       JOIN apps a ON a.id = c.app_id
       JOIN portal_sessions s ON s.id = c.session_id
       JOIN oidc_identities i USING (issuer, subject)
+      LEFT JOIN agentwiki_login_bindings w ON w.app_id = c.app_id AND w.issuer = s.issuer AND w.subject = s.subject
       WHERE c.code_hash = $1 AND c.app_id = $2 AND c.redirect_uri = $3 AND $3 = ANY(a.redirect_uris)
         AND s.revoked_at IS NULL AND s.expires_at > statement_timestamp()
       FOR SHARE OF s`, [codeHash, credentials.id, redirectUri]);
@@ -166,7 +167,7 @@ async function exchange(pool, credentials, body) {
     const { rowCount } = await connection.query(`
       UPDATE app_login_codes SET used_at = statement_timestamp()
       WHERE code_hash = $1 AND used_at IS NULL AND expires_at > statement_timestamp()`, [codeHash]);
-    return rowCount === 1 ? { status: 200, userId: session.userId } : { status: 400 };
+    return rowCount === 1 ? { status: 200, userId: session.userId, localUserId: session.localUserId } : { status: 400 };
   });
 }
 
@@ -329,6 +330,6 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator) {
     const result = await exchange(pool, readCredentials(request.headers.authorization), request.body);
     if (result.status === 401) reply.header('www-authenticate', 'Basic realm="UniHub apps"');
     if (result.status !== 200) return reply.code(result.status).send(invalidLogin);
-    return { userId: result.userId };
+    return { userId: result.userId, ...(result.localUserId ? { localUserId: result.localUserId } : {}) };
   });
 }
