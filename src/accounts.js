@@ -29,15 +29,23 @@ async function getAccount(pool, userId, accountId) {
   return account ?? null;
 }
 
-async function createEnterprise(pool, userId, name) {
+export function enterpriseName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  return name && name.length <= 160 && !name.includes('\0') ? name : null;
+}
+
+export async function createEnterprise(pool, ownerId, name) {
   const id = randomUUID();
-  await transaction(pool, async (connection) => {
-    await connection.query(`INSERT INTO accounts (id, kind, name, owner_id) VALUES ($1, 'enterprise', $2, $3)`, [id, name, userId]);
+  return transaction(pool, async (connection) => {
+    const { rowCount } = await connection.query(`
+      INSERT INTO accounts (id, kind, name, owner_id)
+      SELECT $1, 'enterprise', $2, id FROM users WHERE id = $3`, [id, name, ownerId]);
+    if (!rowCount) return null;
     await connection.query(`
       INSERT INTO enterprise_members (account_id, user_id, role, can_recharge, can_purchase)
-      VALUES ($1, $2, 'owner', true, true)`, [id, userId]);
+      VALUES ($1, $2, 'owner', true, true)`, [id, ownerId]);
+    return id;
   });
-  return id;
 }
 
 function mayManageMembers(account) {
@@ -114,9 +122,10 @@ export function registerAccountRoutes(app, pool, auth, write, { isPlatformOperat
   });
 
   app.post('/api/accounts/enterprises', write, async (request, reply) => {
-    const name = typeof request.body?.name === 'string' ? request.body.name.trim() : '';
-    if (name.length < 1 || name.length > 160 || name.includes('\0')) return reply.code(400).send({ error: 'invalid_name' });
+    const name = enterpriseName(request.body?.name);
+    if (!name) return reply.code(400).send({ error: 'invalid_name' });
     const accountId = await createEnterprise(pool, request.auth.userId, name);
+    if (!accountId) return reply.code(404).send({ error: 'user_not_found' });
     if (formRequest(request)) return reply.redirect('/', 303);
     return reply.code(201).send({ accountId });
   });

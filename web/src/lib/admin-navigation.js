@@ -1,7 +1,10 @@
+import { enterpriseIdFromPath } from '../../../src/integrations/operator-paths.js';
+
 const platformPages = {
   '/admin': 'overview',
   '/admin/users': 'users',
   '/admin/apps': 'apps',
+  '/admin/enterprises': 'enterprises',
   '/admin/reconciliation': 'reconciliation',
   '/admin/operations': 'reconciliation',
   '/admin/integrations/subsystems': 'subsystems',
@@ -15,6 +18,8 @@ export function adminRoute(path, session) {
   const grants = session.operatorApps ?? [];
   if (!platform && !grants.length) return { page: 'forbidden' };
   if (path === '/admin' && !platform) return { page: 'products', appId: grants[0].id };
+  const enterpriseId = enterpriseIdFromPath(path);
+  if (enterpriseId) return platform ? { page: 'enterprises', enterpriseId } : { page: 'forbidden' };
   if (Object.hasOwn(platformPages, path)) return { page: platform ? platformPages[path] : 'forbidden' };
   if (path === '/admin/commerce') return { page: 'products' };
   if (path === '/admin/pricing') return { page: 'routes' };
@@ -39,7 +44,10 @@ export function adminGroups(session, appId, kind) {
   }
   return [
     { items: [{ page: 'overview', label: '运营总览', href: '/admin' }] },
-    { label: '组织与账号', items: [{ page: 'users', label: '用户管理', href: '/admin/users' }] },
+    { label: '组织与账号', items: [
+      { page: 'users', label: '用户管理', href: '/admin/users' },
+      { page: 'enterprises', label: '企业管理', href: '/admin/enterprises' },
+    ] },
     { label: '应用与商品', items: [{ page: 'apps', label: '接入应用管理', href: '/admin/apps' }, products, routes] },
     { label: '账务与对账', items: [{ page: 'reconciliation', label: '账务核对与巡检', href: '/admin/reconciliation' }] },
     { label: '系统与支付', items: [

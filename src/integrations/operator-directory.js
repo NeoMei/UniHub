@@ -1,13 +1,7 @@
 import { isUuid } from '../database.js';
 import { lagoApiRoot } from './runtime-controls.js';
 
-const pageSize = 25;
-
-function pageNumber(query) {
-  if (query.page === undefined) return 1;
-  if (typeof query.page !== 'string' || !/^[1-9]\d{0,6}$/.test(query.page)) return null;
-  return Number(query.page);
-}
+import { pageNumber, pageSize, searchTerm } from '../directory-query.js';
 
 // Each credential is used only at the deployment's fixed Lago REST origin.
 async function readLago(baseUrl, apiKey, path) {
@@ -44,11 +38,8 @@ export function registerOperatorDirectory(app, pool, auth, isPlatformOperator, c
     area.get('/users', async (request, reply) => {
       const page = pageNumber(request.query);
       if (!page) return reply.code(400).send({ error: 'invalid_page' });
-      const { q = '' } = request.query;
-      if (typeof q !== 'string' || q.length > 320 || q.includes('\0')) {
-        return reply.code(400).send({ error: 'invalid_user_search' });
-      }
-      const search = q.trim();
+      const search = searchTerm(request.query.q);
+      if (search === null) return reply.code(400).send({ error: 'invalid_user_search' });
       const { rows } = await pool.query(`
         SELECT u.id, u.name, u.email,
           EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id AND i.issuer = $1

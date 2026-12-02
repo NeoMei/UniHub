@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { apiRequest, ROLE_LABELS } from '../lib/api.js';
-import { AdminField, AdminSelect } from '../components/AdminControls.jsx';
+import { AdminField, AdminSelect, DirectoryPager } from '../components/AdminControls.jsx';
 import { Header, Link, Panel, PlatformPage, ReadState, useRead } from './AdminOperations.jsx';
 import './admin-apps-pricing.css';
 
@@ -13,14 +13,6 @@ const hasOrgs = data => Array.isArray(data.organizations) && Number.isInteger(da
 const hasInvoices = data => Array.isArray(data.invoices) && Number.isInteger(data.total) && typeof data.hasNext === 'boolean';
 const statusLabels = { draft: '草稿', finalized: '已定稿', generating: '生成中', voided: '已作废',
   pending: '待付款', succeeded: '已付款', failed: '付款失败' };
-
-function Pager({ page, setPage, hasNext }) {
-  return <div className="ops-actions ops-pad">
-    <button className="admin-action" disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</button>
-    <span>第 {page} 页</span>
-    <button className="admin-action" disabled={!hasNext} onClick={() => setPage(page + 1)}>下一页</button>
-  </div>;
-}
 
 function GrantEditor({ user, csrf, onSaved }) {
   const apps = useRead('/api/admin/apps', hasApps);
@@ -68,7 +60,7 @@ function GrantEditor({ user, csrf, onSaved }) {
   </div>;
 }
 
-function UserResults({ users, query, page, setPage, csrf }) {
+function UserResults({ users, query, page, setPage, csrf, onNavigate }) {
   const [expanded, setExpanded] = useState(null);
   const [notice, setNotice] = useState('');
   return <>
@@ -79,7 +71,7 @@ function UserResults({ users, query, page, setPage, csrf }) {
       </tr></thead><tbody>{users.data.users.map(user => <React.Fragment key={user.id}>
         <tr>
           <td>{user.name || '—'}</td><td>{user.email || '—'}</td><td><code>{user.id}</code></td>
-          <td>{user.memberships.length ? <ul>{user.memberships.map(m => <li key={m.id}>{m.name} · {ROLE_LABELS[m.role]}</li>)}</ul> : '未加入企业'}</td>
+          <td>{user.memberships.length ? <ul>{user.memberships.map(m => <li key={m.id}><Link className="ops-link" href={'/admin/enterprises/' + m.id} onNavigate={onNavigate}>{m.name}</Link> · {ROLE_LABELS[m.role]}</li>)}</ul> : '未加入企业'}</td>
           <td>{user.platformOperator && <div>全平台管理员</div>}
             {user.operatorApps > 0 ? user.operatorApps + ' 个应用运营授权' : !user.platformOperator && '普通用户'}</td>
           <td><button className="admin-action" aria-expanded={expanded === user.id} onClick={() => {
@@ -93,7 +85,7 @@ function UserResults({ users, query, page, setPage, csrf }) {
         }} /></td></tr>}
       </React.Fragment>)}</tbody></table></div>}
     </ReadState>
-    {(users.data?.hasNext || page > 1) && <Pager page={page} setPage={setPage} hasNext={users.data?.hasNext} />}
+    {(users.data?.hasNext || page > 1) && <DirectoryPager page={page} setPage={setPage} hasNext={users.data?.hasNext} />}
   </>;
 }
 
@@ -120,7 +112,7 @@ function Users({ session, onNavigate }) {
         <button className="admin-action primary">搜索</button>
         {(input || query) && <button type="button" className="admin-action" onClick={() => { setInput(''); search(''); }}>清除</button>}
       </form>
-      <UserResults key={params.toString()} users={users} query={query} page={page} setPage={setPage} csrf={session.csrf} />
+      <UserResults key={params.toString()} users={users} onNavigate={onNavigate} query={query} page={page} setPage={setPage} csrf={session.csrf} />
     </Panel>
   </div>;
 }
@@ -143,7 +135,7 @@ function Invoices({ org }) {
         <tbody>{resource.data.invoices.map(i => <tr key={i.id}><td>{i.number || '—'}</td><td>{i.issued || '—'}</td><td>{invoiceAmount(i)}</td>
           <td>{statusLabels[i.status] ?? i.status}</td><td>{statusLabels[i.payment] ?? i.payment}</td></tr>)}</tbody></table></div>}
     </ReadState>
-    {(resource.data || page > 1) && <Pager page={page} setPage={setPage} hasNext={resource.data?.hasNext} />}
+    {(resource.data || page > 1) && <DirectoryPager page={page} setPage={setPage} hasNext={resource.data?.hasNext} />}
   </Panel>;
 }
 

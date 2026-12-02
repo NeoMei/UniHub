@@ -16,6 +16,14 @@ export function AdminSelect({ children, icon: Icon, ...props }) {
   );
 }
 
+export function DirectoryPager({ page, setPage, hasNext }) {
+  return <div className="ops-actions ops-pad">
+    <button type="button" className="admin-action" disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</button>
+    <span>第 {page} 页</span>
+    <button type="button" className="admin-action" disabled={!hasNext} onClick={() => setPage(page + 1)}>下一页</button>
+  </div>;
+}
+
 export function AdminProductScope({ title, appId, kind, onAppChange, onKindChange, actions, children }) {
   const [apps, setApps] = useState([]);
   const [status, setStatus] = useState('loading');

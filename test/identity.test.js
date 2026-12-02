@@ -764,6 +764,92 @@ test('device session represents missing profile fields as strings, including leg
   }
 });
 
+test('平台企业管理以指定用户开户，跨企业查询与改名独立于付款账户和成员授权', async t => {
+  const context = await fixture(t);
+  const { app } = context;
+  const operator = await signIn(context, 'operator');
+  const owner = await signIn(context, 'company-owner');
+  const admin = await signIn(context, 'company-admin');
+  const member = await signIn(context, 'company-member');
+  const path = '/api/admin/enterprises';
+  const get = url => app.inject({ url, cookies: operator.cookies });
+  const create = payload => change(app, operator, 'POST', path, payload);
+  const payer = (await change(app, operator, 'POST', '/api/accounts/enterprises', { name: '当前付款企业' })).json().accountId;
+  assert.equal((await change(app, operator, 'POST', '/api/session/account', { accountId: payer })).statusCode, 200);
+
+  assert.equal((await app.inject({ method: 'POST', url: path, cookies: operator.cookies,
+    payload: { name: '测试', ownerId: owner.user.id } })).statusCode, 403);
+  for (const name of ['', '   ', 'a'.repeat(161), 'x\0y', 7]) {
+    assert.equal((await create({ name, ownerId: owner.user.id })).json().error, 'invalid_name');
+  }
+  for (const ownerId of [undefined, 'missing', randomUUID()]) {
+    const res = await create({ name: '不可创建', ownerId });
+    assert.ok([400, 404].includes(res.statusCode));
+  }
+  assert.deepEqual((await get(path + '?q=不可创建')).json().enterprises, []);
+  const created = await create({ name: ' 星河_研发% ', ownerId: owner.user.id });
+  assert.equal(created.statusCode, 201, created.body);
+  const id = created.json().accountId;
+  const detail = path + '/' + id;
+  assert.deepEqual((await get(path + '?q=%25')).json(), {
+    enterprises: [{ id, name: '星河_研发%', owner: owner.user, memberCount: 1 }], hasNext: false,
+  });
+  assert.deepEqual((await get(detail)).json().members, [{ ...owner.user, role: 'owner' }]);
+  for (const url of [path, detail, '/api/admin/operations/users?q=' + owner.user.id]) {
+    assert.equal((await get(url)).headers['cache-control'], 'private, no-store');
+  }
+  assert.equal((await get('/api/accounts/' + id + '/members')).statusCode, 403);
+
+  for (const [session, role] of [[admin, 'admin'], [member, 'member']]) {
+    const res = await change(app, owner, 'PUT', '/api/accounts/' + id + '/members/' + session.user.id,
+      { role, canPurchase: false, canRecharge: false, hasSeat: false });
+    assert.equal(res.statusCode, 204);
+  }
+  for (const [method, url, payload] of [['GET', path], ['GET', detail], ['POST', path, { name: '禁止', ownerId: admin.user.id }],
+    ['PATCH', detail, { name: '禁止' }]]) {
+    assert.equal((await app.inject({ method, url, payload })).statusCode, 401);
+    assert.equal((await change(app, owner, method, url, payload)).statusCode, 403);
+  }
+  const scoped = (await change(app, operator, 'POST', '/api/admin/apps', {
+    name: '授权测试', redirectUris: ['https://app.example.test/cb'],
+  })).json().app;
+  assert.equal((await change(app, operator, 'PUT', '/api/admin/apps/' + scoped.id + '/operators/' + member.user.id)).statusCode, 204);
+  assert.equal((await change(app, member, 'GET', detail)).statusCode, 403);
+  assert.equal((await change(app, member, 'PATCH', detail, { name: '禁止' })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'PATCH', url: detail, cookies: operator.cookies, payload: { name: '禁止' } })).statusCode, 403);
+  const rename = (accountId, name) => change(app, operator, 'PATCH', path + '/' + accountId, { name });
+  assert.equal((await rename(id, '  ')).statusCode, 400);
+  assert.equal((await rename(id, ' 星河上海 ')).statusCode, 204);
+  for (const other of [randomUUID(), owner.activeAccountId]) {
+    assert.equal((await get(path + '/' + other)).statusCode, 404);
+    assert.equal((await rename(other, '禁止改名')).statusCode, 404);
+  }
+  for (const url of [path + '?page=0', path + '?q=%00', detail + '?page=no', path + '/bad-id']) {
+    assert.equal((await get(url)).statusCode, 400);
+  }
+  const data = (await get(detail)).json();
+  assert.deepEqual(data.enterprise, { id, name: '星河上海', owner: owner.user, memberCount: 3 });
+  assert.deepEqual(data.members.map(m => m.role).sort(), ['admin', 'member', 'owner']);
+  const byId = (await get(path + '?q=' + id.toUpperCase())).json().enterprises;
+  assert.deepEqual(byId, [data.enterprise]);
+  assert.deepEqual((await get(path + '?q=星河_研发')).json().enterprises, []);
+  assert.equal((await get(path + '?q=SAME%40EXAMPLE.TEST')).json().enterprises.length, 2);
+  assert.equal((await get(path + '?q=' + owner.activeAccountId)).json().enterprises.length, 0);
+  const operatorContext = (await get('/api/session')).json();
+  assert.equal(operatorContext.activeAccountId, payer);
+  assert.ok(!operatorContext.accounts.some(a => a.id === id));
+  const ownerContext = (await app.inject({ url: '/api/session', cookies: owner.cookies })).json();
+  assert.equal(ownerContext.activeAccountId, owner.activeAccountId);
+  assert.deepEqual(ownerContext.accounts.find(a => a.id === id), { id, name: '星河上海', kind: 'enterprise',
+    role: 'owner', canPurchase: true, canRecharge: true, canIssueKey: false });
+
+  const self = await create({ name: '主动选择自己', ownerId: operator.user.id });
+  assert.equal(self.statusCode, 201);
+  const selfDetail = (await get(path + '/' + self.json().accountId)).json();
+  assert.deepEqual(selfDetail.members, [{ ...operator.user, role: 'owner' }]);
+  assert.equal((await get('/api/session')).json().activeAccountId, payer);
+});
+
 test('企业分组隔离成员归属、保留企业权限并随成员离开清理', async t => {
   const context = await fixture(t);
   const { app, pool } = context;
