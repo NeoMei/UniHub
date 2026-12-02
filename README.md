@@ -23,6 +23,10 @@
 
 服务端通过 `UNIHUB_DEVICE_APP_ID` 指定可使用设备授权的犇马应用。默认值为中国区应用 `909e1319-20f9-492c-a659-5d3d24bdcf9a`。其他账区及私有部署应设为本库已启用的犇马应用 UUID。设备客户端通过 `OPENCHAMBER_UNIHUB_APP_ID` 使用相同的 UUID，本地联调时将犇马的 `OPENCHAMBER_UNIHUB_API_URL` 指向本地 UniHub。此流程只需要公开的应用 ID。
 
+犇马设备登录、注册、两步验证、找回密码和授权确认使用犇马品牌。服务端根据设备请求记录、启用状态和配置的应用 UUID 识别此流程。用户核对实际应用、设备码和付款账户后才能授权。商品与结算页面由犇马客户端通过设备 API 渲染。
+
+设备登录的 OIDC `state` 含有服务端签发的用途标记。登录事务过期、Cookie 丢失或同一回调重复打开时，仍可据此显示犇马失败页。此标记仅用于选择页面；登录仍须通过原事务的状态、PKCE 和 nonce 校验。如果事务和有效标记同时缺失，回调沿用门户失败入口 `/?login=failed`。
+
 1. 设备向 `POST /api/device/start` 发送 JSON `{"appId":"<uuid>","intent":"login"}`，注册时将 `intent` 设为 `register`。响应包含 `verificationUrl`、`userCode`、`deviceCode`、`interval` 和 `expiresIn`。设备向用户显示 `userCode`，在浏览器打开 `verificationUrl`，并在设备端保管 `deviceCode`。轮询间隔 `interval` 和请求有效期 `expiresIn` 均以秒计，当前分别为 5 秒和 600 秒。
 2. 浏览器登录或注册后返回设备验证页。已有门户会话的用户可以继续使用当前账号，或点击“创建并使用其他 UniHub 账号”。用户输入犇马显示的设备码。有多个可用账户时，可在此页为设备选择个人或企业付款账户，默认选中门户当前账户。确认页列出付款账户名称和 UUID。用户核对应用、账号、付款账户、权限和设备码，再点击“确认授权”或“拒绝”。连续输错 5 次会终止该请求。门户的“授权安全中心”记录本次授权。
 3. 设备按 `interval` 向 `POST /api/device/token` 发送 `{"appId":"<uuid>","deviceCode":"<deviceCode>"}`。成功返回 `{"accessToken":"<token>","expiresAt":"<ISO 8601 UTC>"}`。同一设备请求只能兑换一次。错误响应的 `error` 字段为 `authorization_pending` 时继续等待，`slow_down` 时至少等待 HTTP `Retry-After` 指定的秒数，`expired_token` 或 `access_denied` 时终止轮询。
@@ -46,3 +50,9 @@
 [开源集成实施方案](docs/architecture.md) · [后台 API 评估](docs/integration-api-assessment.md) · [开发任务拆分](docs/superpowers/plans/2026-11-26-unihub-rebuild.md)
 
 运营后台的商品浏览器回归使用同一套独立 PostgreSQL 测试库。安装前端依赖后，在 `web` 目录运行 `npx playwright install chromium`，回到仓库根目录运行 `UNIHUB_TEST_DATABASE_URL=postgresql://… npm run test:admin-ui`。已有 Chromium 时，也可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定浏览器。该用例从后台编辑两张已上架商品，只发布其中一张，并从客户货架与不可变历史快照核对结果。
+
+### 企业内的多层分组
+
+在控制台的企业成员页，企业所有者和管理员可创建自定义名称的分组，选择企业根目录或任一已有分组作为上级。分组没有预设类型或层数限制，同级名称唯一。移动分组会连同下级一起移动，保留已有成员归属。删除有下级的分组前，需先移动或删除下级。企业成员可直接加入任意层级的多个分组；普通成员能看到自己加入的分组及其完整路径。移除企业成员时会清理其全部归属。付款账户、角色、席位和消费权限仍由企业管理。
+
+`GET /api/accounts/:accountId/groups` 返回可见的分组及各自的 `parentId`。向同一路径提交 `POST {name,parentId}` 创建分组；省略上级或传 `null` 表示企业根目录。对 `/:groupId` 使用 `PUT {name,parentId}` 更新，省略上级表示保留原位置，传 `null` 表示移到根目录。使用 `DELETE` 删除叶子分组。对 `/:groupId/members/:userId` 使用 `PUT` 加入或 `DELETE` 移出。平台运营使用相同操作，前缀为 `/api/admin/enterprises/:accountId/groups`，需要平台管理员身份。所有写操作均需门户会话和 CSRF。

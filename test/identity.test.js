@@ -763,3 +763,113 @@ test('device session represents missing profile fields as strings, including leg
     assert.deepEqual(response.json().user, { id: session.user.id, name: '', email: '' });
   }
 });
+
+test('企业分组隔离成员归属、保留企业权限并随成员离开清理', async t => {
+  const context = await fixture(t);
+  const { app, pool } = context;
+  const owner = await signIn(context, 'owner');
+  const admin = await signIn(context, 'admin');
+  const member = await signIn(context, 'member');
+  const platform = await signIn(context, 'operator');
+  const enterprise = async (who, name) => (await change(app, who, 'POST', '/api/accounts/enterprises', { name })).json().accountId;
+  const first = await enterprise(owner, '第一家企业');
+  const second = await enterprise(platform, '第二家企业');
+  const base = '/api/accounts/' + first;
+  const groups = base + '/groups';
+  const operations = '/api/admin/enterprises/' + first + '/groups';
+  const read = (actor, path) => app.inject({ url: path, cookies: actor.cookies });
+  async function addEnterpriseMember(actor, role) {
+    const result = await change(app, owner, 'PUT', base + '/members/' + actor.user.id,
+      { role, canRecharge: false, canPurchase: false, hasSeat: false });
+    assert.equal(result.statusCode, 204, result.body);
+  }
+  await addEnterpriseMember(admin, 'admin');
+  await addEnterpriseMember(member, 'member');
+  await change(app, member, 'POST', '/api/session/account', { accountId: first });
+  const before = (await read(member, '/api/session')).json();
+  const make = (actor, name, path = groups, parentId) => change(app, actor, 'POST', path, { name, parentId });
+  assert.equal((await read(admin, groups)).json().groups.length, 0);
+  assert.equal((await app.inject(groups)).statusCode, 401);
+  assert.equal((await read(platform, groups)).statusCode, 403);
+  assert.equal((await read(admin, operations)).statusCode, 403);
+  assert.equal((await make(member, '甲部')).statusCode, 403);
+  assert.equal((await app.inject({ method: 'POST', url: groups, cookies: owner.cookies, payload: { name: '甲' } })).statusCode, 403);
+  assert.equal((await make(owner, '   ')).statusCode, 400);
+  assert.equal((await make(owner, '新组', groups, 'invalid-parent')).statusCode, 400);
+  assert.equal((await make(owner, '个人', '/api/accounts/' + owner.activeAccountId + '/groups')).statusCode, 403);
+  assert.equal((await make(platform, '个人', '/api/admin/enterprises/' + owner.activeAccountId + '/groups')).statusCode, 404);
+  const department = await make(admin, '研发');
+  const team = await make(platform, 'Docs', operations);
+  assert.equal(department.statusCode, 201);
+  assert.equal(team.statusCode, 201);
+  const deptId = department.json().id, teamId = team.json().id;
+  assert.equal((await make(owner, ' docs ')).statusCode, 409);
+  const secondPath = '/api/accounts/' + second + '/groups';
+  const other = await make(platform, 'Docs', secondPath);
+  assert.equal(other.statusCode, 201);
+  const assign = (actor, groupId, userId, method = 'PUT') => change(app, actor, method, groups + '/' + groupId + '/members/' + userId);
+  assert.equal((await assign(owner, other.json().id, member.user.id)).statusCode, 404);
+  assert.equal((await assign(owner, deptId, platform.user.id)).statusCode, 404);
+  for (const id of [deptId, teamId, teamId]) assert.equal((await assign(admin, id, member.user.id)).statusCode, 204);
+  assert.deepEqual((await read(admin, groups)).json().groups.map(g => g.memberIds), [[member.user.id], [member.user.id]]);
+  assert.deepEqual((await read(member, groups)).json(), { canManage: false, groups: [team.json(), department.json()].map(g => ({ ...g, joined: true })) });
+  assert.deepEqual((await read(member, '/api/session')).json(), before);
+  assert.equal((await assign(member, deptId, member.user.id, 'DELETE')).statusCode, 403);
+  assert.equal((await assign(owner, deptId, member.user.id, 'DELETE')).statusCode, 204);
+  assert.equal((await read(member, groups)).json().groups.length, 1);
+  assert.equal((await change(app, platform, 'PUT', operations + '/' + teamId, { name: '文档组' })).statusCode, 204);
+  assert.equal((await read(member, groups)).json().groups[0].name, '文档组');
+  assert.equal((await change(app, owner, 'DELETE', groups + '/' + teamId)).statusCode, 204);
+  assert.deepEqual((await read(member, groups)).json().groups, []);
+  assert.equal((await assign(owner, deptId, member.user.id)).statusCode, 204);
+  assert.equal((await change(app, owner, 'DELETE', base + '/members/' + member.user.id)).statusCode, 204);
+  assert.equal((await read(member, groups)).statusCode, 403);
+  assert.deepEqual((await read(admin, groups)).json().groups[0].memberIds, []);
+
+  const chain = [deptId];
+  const depth = 32;
+  for (let level = 1; level < depth; level++) {
+    const child = await make(owner, '自定义组名', groups, chain.at(-1));
+    assert.equal(child.statusCode, 201);
+    chain.push(child.json().id);
+  }
+  assert.equal((await make(owner, '自定义组名', groups, chain[0])).statusCode, 409);
+  assert.equal((await make(owner, '跨企业上级', groups, other.json().id)).statusCode, 404);
+  const move = (id, parentId, name = '移动后的组名') => change(app, owner, 'PUT', groups + '/' + id, { name, parentId });
+  assert.equal((await move(chain[0], chain.at(-1))).statusCode, 409);
+  assert.equal((await move(chain[0], chain[0])).statusCode, 409);
+  assert.equal((await move(chain[1], other.json().id)).statusCode, 404);
+  assert.equal((await change(app, owner, 'DELETE', groups + '/' + chain[0])).statusCode, 409);
+  await addEnterpriseMember(member, 'member');
+  assert.equal((await assign(owner, chain.at(-1), member.user.id)).statusCode, 204);
+  const visible = (await read(member, groups)).json().groups;
+  assert.equal(visible.length, depth);
+  assert.deepEqual(visible.filter(g => g.joined).map(g => g.id), [chain.at(-1)]);
+  assert.ok(visible.every(g => !Object.hasOwn(g, 'memberIds')));
+  assert.equal((await move(chain[1], null)).statusCode, 204);
+  assert.equal((await read(member, groups)).json().groups.length, depth - 1);
+  const concurrent = await Promise.all([make(owner, ' 项目交付 ', groups, chain[0]), make(admin, '项目交付', groups, chain[0])]);
+  assert.deepEqual(concurrent.map(r => r.statusCode).sort(), [201, 409]);
+  const independent = await make(admin, '项目交付', groups, chain[1]);
+  assert.equal(independent.statusCode, 201);
+  assert.equal((await move(independent.json().id, chain[0], '项目交付')).json().error, 'group_name_taken');
+  const otherChild = (await make(owner, '业务组', groups, chain[0])).json();
+  assert.equal((await move(otherChild.id, chain[0], '项目交付')).json().error, 'group_name_taken');
+  const afterConflict = (await read(owner, groups)).json().groups;
+  assert.equal(afterConflict.find(g => g.id === independent.json().id).parentId, chain[1]);
+  assert.equal(afterConflict.find(g => g.id === otherChild.id).name, '业务组');
+  const siblings = await Promise.all([make(owner, '临时项目'), make(owner, '内部支持')]);
+  const [left, right] = siblings.map(r => r.json().id);
+  const moves = await Promise.all([move(left, right), move(right, left)]);
+  assert.deepEqual(moves.map(r => r.statusCode).sort(), [204, 409]);
+
+  const writer = await pool.connect();
+  try {
+    await writer.query('BEGIN');
+    await writer.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [first]);
+    await writer.query("UPDATE enterprise_members SET role='member' WHERE account_id=$1 AND user_id=$2", [first, admin.user.id]);
+    const queued = make(admin, '排队中的分组');
+    await writer.query('COMMIT');
+    assert.equal((await queued).statusCode, 403);
+  } finally { await writer.query('ROLLBACK'); writer.release(); }
+});

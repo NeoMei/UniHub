@@ -61,20 +61,22 @@ const identifierMeta = {
   },
 };
 
-function renderIdentityShell({ title, heading, subtitle = '', bodyHtml }) {
+export const deviceBrand = '犇马';
+
+function renderIdentityShell({ title, heading, subtitle = '', bodyHtml, brand = 'UniHub' }) {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escape(title)}</title><link rel="stylesheet" href="/portal.css"></head>
 <body class="identity-page"><main class="portal identity-card">
-<a class="identity-brand" aria-label="UniHub 首页" href="/"><img alt="UniHub" width="116" src="/assets/unihub-logo-v1.png"></a>
+${brand === deviceBrand ? '<p class="device-brand">犇马 SuperWagie</p>' : brand ? '<a class="identity-brand" aria-label="UniHub 首页" href="/"><img alt="UniHub" width="116" src="/assets/unihub-logo-v1.png"></a>' : ''}
 <h1>${escape(heading)}</h1>
 ${subtitle ? `<p class="identity-subtitle">${escape(subtitle)}</p>` : ''}
 ${bodyHtml}
 </main></body></html>`;
 }
 
-export function renderDeviceResult(message) {
-  return renderIdentityShell({ title: '设备授权', heading: '设备授权', bodyHtml: `<p role="status">${escape(message)}</p>` });
+export function renderDeviceResult(message, brand = deviceBrand) {
+  return renderIdentityShell({ brand, title: brand ? `设备授权 · ${brand}` : '设备授权', heading: '设备授权', bodyHtml: `<p role="status">${escape(message)}</p>` });
 }
 
 function payerLabel({ kind, name }) {
@@ -96,10 +98,10 @@ export function renderDeviceVerification({ challenge, csrf, message = '', userCo
   const form = `<form method="post" action="/device/verify/${escape(challenge.id)}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">`;
   const registerUrl = buildPageUrl('/register', { returnTo: '/device/verify/' + challenge.id });
-  const signupLink = `<p><a href="${escape(registerUrl)}">创建并使用其他 UniHub 账号</a></p>`;
+  const signupLink = `<p><a href="${escape(registerUrl)}">创建并使用其他犇马账号</a></p>`;
   if (!userCode) {
     return renderIdentityShell({
-      title: '核对设备码', heading: '核对设备码', subtitle: `请输入你正在使用的 ${challenge.appName} 显示的设备码。`,
+      brand: deviceBrand, title: '核对设备码 · 犇马', heading: '核对设备码', subtitle: `请输入你正在使用的 ${challenge.appName} 显示的设备码。`,
       bodyHtml: `${message ? `<p role="alert">${escape(message)}</p>` : ''}<p>当前用户 ${escape(user.name || user.email || user.id)}</p>${form}
 <label for="user-code">设备码</label>
 <input id="user-code" name="userCode" placeholder="XXXX-XXXX" autocomplete="off" spellcheck="false" maxlength="9" required>
@@ -108,7 +110,7 @@ ${accounts.length > 1 ? `<label for="payer">设备付款账户</label>${payerSel
     });
   }
   return renderIdentityShell({
-    title: '确认设备授权', heading: '确认设备授权',
+    brand: deviceBrand, title: '确认设备授权 · 犇马', heading: '确认设备授权',
     bodyHtml: `<dl>
 <dt>应用</dt><dd>${escape(challenge.appName)}</dd><dt>设备码</dt><dd><strong>${escape(userCode)}</strong></dd>
 <dt>登录用户</dt><dd>${escape(user.name || user.id)} ${escape(user.email)}</dd>
@@ -217,7 +219,8 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
     authMode = 'password',
     region = 'cn',
   } = form;
-  const title = registering ? '创建 UniHub 账号' : '登录 UniHub';
+  const brand = form.brand ?? 'UniHub';
+  const title = registering ? `创建 ${brand} 账号` : `登录 ${brand}`;
   const currentPath = registering ? '/register' : '/login';
   const otherPath = registering ? '/login' : '/register';
   const switchUrl = buildPageUrl(otherPath, form);
@@ -226,7 +229,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 
   if (registering && !capabilities.registrationEnabled) {
     return renderIdentityShell({
-      title,
+      brand, title,
       heading: title,
       bodyHtml: `<p role="alert">当前站点暂未开放自助注册，请直接登录或联系管理员。</p>
 <p>已有账号？ <a href="${escape(switchUrl)}">返回登录</a></p>`,
@@ -274,7 +277,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 <label for="identifier">${escape(meta.label)}</label>
 <input id="identifier" name="identifier" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
 <p class="field-hint">${escape(meta.hint)}</p>
-<small>继续即表示同意 UniHub 使用你的基本资料和邮箱识别账号。</small>
+<small>继续即表示同意 ${escape(brand)} 使用你的基本资料和邮箱识别账号。</small>
 <button type="submit">获取验证码</button></form>`;
   } else {
     formHtml = `<form method="post" action="${escape(authFormAction(currentPath, form))}">
@@ -285,7 +288,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 ${registering ? `<p class="field-hint">${escape(meta.hint)}</p>` : ''}
 ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.passwordPolicy, field === 'password' ? message : '') : `<label for="password">密码</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required>`}
-<small>继续即表示同意 UniHub 使用你的基本资料和邮箱识别账号。</small>
+<small>继续即表示同意 ${escape(brand)} 使用你的基本资料和邮箱识别账号。</small>
 <button type="submit">${registering ? '注册' : '登录'}</button></form>`;
   }
 
@@ -309,9 +312,9 @@ ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.p
     : '';
 
   return renderIdentityShell({
-    title,
+    brand, title,
     heading: title,
-    subtitle: registering ? '一个 UniHub 账号通行全系应用、钱包与模型 API Key。' : '',
+    subtitle: registering && brand !== deviceBrand ? '一个 UniHub 账号通行全系应用、钱包与模型 API Key。' : '',
     bodyHtml: `${tabsHtml}${alertsHtml}${formHtml}${recoveryForm}${auxHtml}${footerHtml}`,
   });
 }
@@ -330,7 +333,7 @@ export function renderForgotPasswordForm(form, message = '', { notice = '', iden
 
   if (!enabledTypes.length) {
     return renderIdentityShell({
-      title: '找回密码 · UniHub',
+      brand: form.brand, title: `找回密码 · ${form.brand ?? 'UniHub'}`,
       heading: '找回密码',
       subtitle: '通过已绑定的邮箱或手机号验证码重置登录密码。',
       bodyHtml: `<p role="alert">当前认证服务尚未开启邮箱或短信找回密码通道，请联系管理员协助重置密码。</p>
@@ -351,7 +354,7 @@ export function renderForgotPasswordForm(form, message = '', { notice = '', iden
     : '';
 
   return renderIdentityShell({
-    title: '找回密码 · UniHub',
+    brand: form.brand, title: `找回密码 · ${form.brand ?? 'UniHub'}`,
     heading: '找回密码',
     subtitle: '输入已注册的邮箱或手机号获取验证码，验证通过后即可设置新密码。',
     bodyHtml: `${tabsHtml}${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}
@@ -367,7 +370,7 @@ export function renderForgotPasswordForm(form, message = '', { notice = '', iden
   });
 }
 
-export function renderExpiredVerification(intent, returnPath) {
+export function renderExpiredVerification(intent, returnPath, brand = 'UniHub', returnTo = '/') {
   const restarts = new Map([
     ['register', ['/register', '重新开始注册']],
     ['forgot_password', ['/forgot-password', '重新找回密码']],
@@ -375,14 +378,15 @@ export function renderExpiredVerification(intent, returnPath) {
   ]);
   const links = restarts.has(intent) ? [restarts.get(intent)] : [...restarts.values()];
   return renderIdentityShell({
-    title: '验证已过期 · UniHub',
+    brand, title: `验证已过期 · ${brand}`,
     heading: '验证已过期',
     bodyHtml: `<p role="alert">当前页面的验证会话已失效，请重新获取验证码后继续。</p>
-<div class="identity-links">${links.map(([path, label]) => `<a href="${escape(returnPath ?? path)}">${label}</a>`).join('')}</div>`,
+<div class="identity-links">${links.map(([path, label]) => `<a href="${escape(returnPath ?? buildPageUrl(path, { returnTo }))}">${label}</a>`).join('')}</div>`,
   });
 }
 
 export function renderCodeVerifyForm({
+  brand = 'UniHub',
   csrf,
   intent,
   identifierType,
@@ -398,8 +402,8 @@ export function renderCodeVerifyForm({
 }, message = '', notice = '') {
   const isRegister = intent === 'register';
   const isForgot = intent === 'forgot_password';
-  const heading = registered ? '继续登录 UniHub' : isForgot ? '验证并重置密码' : isRegister ? '验证并完成注册' : '输入验证码登录';
-  const title = `${heading} · UniHub`;
+  const heading = registered ? `继续登录 ${brand}` : isForgot ? '验证并重置密码' : isRegister ? '验证并完成注册' : '输入验证码登录';
+  const title = `${heading} · ${brand}`;
   const targetLabel = identifierType === 'phone' ? '手机号' : '邮箱';
   const submitLabel = registered ? '继续登录' : isForgot ? '重置密码' : isRegister ? '完成注册' : '验证并登录';
 
@@ -414,7 +418,7 @@ export function renderCodeVerifyForm({
     : `<p class="verify-target">${targetText}：<strong>${escape(identifierValue)}</strong></p>`;
 
   return renderIdentityShell({
-    title,
+    brand, title,
     heading,
     bodyHtml: `${registered ? `<p role="status">账号已创建。${requirePassword ? '注册密码已保存。' : ''}</p>` : ''}
 ${verified && field === 'password' ? '<p>可以直接修改密码，无需重新获取验证码。</p>' : ''}
@@ -438,10 +442,10 @@ const mfaFactorLabels = new Map([
   ['BackupCode', '备用恢复码'],
 ]);
 
-export function renderMfaForm({ csrf, factors, loginUrl = '/login', action = '/login/mfa' }, message = '') {
+export function renderMfaForm({ csrf, factors, loginUrl = '/login', action = '/login/mfa', brand = 'UniHub' }, message = '') {
   const options = factors.map((factor) => `<option value="${escape(factor)}">${escape(mfaFactorLabels.get(factor) ?? factor)}</option>`).join('');
   return renderIdentityShell({
-    title: '两步验证 · UniHub',
+    brand, title: `两步验证 · ${brand}`,
     heading: '两步验证',
     bodyHtml: `${message ? `<p role="alert">${escape(message)}</p>` : ''}
 <form method="post" action="${escape(action)}">

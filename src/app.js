@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import secureSession from '@fastify/secure-session';
 import fastify from 'fastify';
 import * as oidc from 'openid-client';
+import { registerEnterpriseGroups } from './enterprise-groups.js';
 import { accountContext, listPublicApps, portalSession, registerAccountRoutes } from './accounts.js';
 import {
   appHandoffPath,
@@ -16,7 +17,10 @@ import {
   readAppLogin,
   registerAppRoutes,
 } from './apps.js';
-import { deviceVerificationReturnTo, registerDeviceAuth, requireDeviceGrant } from './device-auth.js';
+import {
+  deviceCallbackState, deviceVerificationReturnTo, isDeviceCallbackState, readDeviceChallenge,
+  registerDeviceAuth, requireDeviceGrant, unavailableDevicePage,
+} from './device-auth.js';
 import { registerDeviceCommerce } from './device-commerce.js';
 import { registerCommerceRoutes } from './commerce/index.js';
 import { registerBillingRoutes } from './billing/index.js';
@@ -43,6 +47,8 @@ import {
 import {
   authFormAction,
   buildPageUrl,
+  deviceBrand,
+  renderDeviceResult,
   renderCodeVerifyForm,
   renderForgotPasswordForm,
   renderExpiredVerification,
@@ -119,14 +125,19 @@ export async function buildApp({
   });
 
   const readUserSession = (request) => readSession(pool, request.session.get('sessionId'));
+  function rejectSession(request, reply, status, error) {
+    const renderError = request.routeOptions.config?.sessionError;
+    if (renderError && request.headers.accept?.includes('text/html')) return renderError(request, reply, status);
+    return reply.code(status).send({ error });
+  }
   async function requireSession(request, reply) {
     request.auth = await readUserSession(request);
-    if (!request.auth) return reply.code(401).send({ error: 'login_required' });
+    if (!request.auth) return rejectSession(request, reply, 401, 'login_required');
   }
 
   async function verifyCsrf(request, reply) {
     const token = request.headers['x-csrf-token'] ?? request.body?.csrf;
-    if (token !== request.auth.csrf) return reply.code(403).send({ error: 'invalid_request' });
+    if (token !== request.auth.csrf) return rejectSession(request, reply, 403, 'invalid_request');
   }
 
   app.decorateRequest('auth', null);
@@ -143,6 +154,7 @@ export async function buildApp({
   registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write });
   registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
+  registerEnterpriseGroups(app, pool, auth, write, isPlatformOperator);
   registerAppRoutes(app, pool, auth, write, isPlatformOperator);
   registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, routeCatalogUrl, routeCatalogToken });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });
@@ -230,6 +242,24 @@ export async function buildApp({
   app.get('/portal.css', async (_request, reply) => reply.type('text/css; charset=utf-8').send(stylesheet));
   app.get('/health', async () => ({ status: 'ok', region, currency }));
 
+  // Only a challenge for the enabled, pinned app can select device branding.
+  // Later steps read the return path from the sealed session or pending server-side flow.
+  async function identityBrand(reply, returnTo) {
+    const path = deviceVerificationReturnTo(returnTo);
+    if (!path) return 'UniHub';
+    const challenge = await readDeviceChallenge(pool, deviceAppId, path.slice('/device/verify/'.length));
+    if (challenge?.pending) return deviceBrand;
+    reply.code(410).type('text/html').send(unavailableDevicePage(challenge));
+    return null;
+  }
+
+  function invalidForm(reply, brand) {
+    if (brand === deviceBrand) {
+      return reply.code(403).type('text/html').send(renderDeviceResult('验证请求无效。请回到犇马重新发起登录。'));
+    }
+    return reply.code(403).send({ error: 'invalid_request' });
+  }
+
   async function resolveAuthContext(request, reply) {
     const appParameters = ['app_id', 'redirect_uri', 'state'].some((key) => Object.hasOwn(request.query, key));
     const hasReturnTo = Object.hasOwn(request.query, 'return_to');
@@ -249,7 +279,8 @@ export async function buildApp({
       reply.code(400).send({ error: 'invalid_app_login' });
       return null;
     }
-    return { handoff, returnTo };
+    const brand = await identityBrand(reply, returnTo);
+    return brand && { handoff, returnTo, brand };
   }
 
   // A stale POST can only start a new GET. It cannot authenticate or resume a
@@ -289,9 +320,10 @@ export async function buildApp({
     return { identifierType: chosen.identifier, authMode };
   }
 
-  async function buildOidcAttempt(capabilities) {
+  async function buildOidcAttempt(capabilities, brand) {
     const verifier = oidc.randomPKCECodeVerifier();
-    const state = oidc.randomState();
+    const randomState = oidc.randomState();
+    const state = brand === deviceBrand ? deviceCallbackState(sessionKey, deviceAppId, randomState) : randomState;
     const nonce = oidc.randomNonce();
     const phoneEnabled = capabilities.signUp.identifiers.includes('phone')
       || capabilities.signIn.methods.some((m) => m.identifier === 'phone')
@@ -334,7 +366,7 @@ export async function buildApp({
     reply.header('referrer-policy', 'strict-origin');
     const context = await resolveAuthContext(request, reply);
     if (!context) return;
-    const { handoff, returnTo } = context;
+    const { handoff, returnTo, brand } = context;
 
     const registering = request.routeOptions.url === '/register';
     const deviceReturn = deviceVerificationReturnTo(returnTo);
@@ -365,14 +397,14 @@ export async function buildApp({
         && capabilities.signIn.methods.some(method => method.identifier === 'email' && method.password)
         ? '首次使用原 AgentWiki 邮箱和密码登录时，还需验证一次邮箱。' : '';
     return reply.type('text/html; charset=utf-8')
-      .send(renderLoginForm({ ...form, capabilities, region }, '', { notice }));
+      .send(renderLoginForm({ ...form, capabilities, region, brand }, '', { notice }));
   }
 
   app.get('/forgot-password', async (request, reply) => {
     reply.header('referrer-policy', 'strict-origin');
     const context = await resolveAuthContext(request, reply);
     if (!context) return;
-    const { handoff, returnTo } = context;
+    const { handoff, returnTo, brand } = context;
 
     const capabilities = await fetchSignInExperience(issuer);
     const enabled = [];
@@ -393,19 +425,21 @@ export async function buildApp({
     request.session.regenerate();
     request.session.set('form', form);
     return reply.type('text/html; charset=utf-8')
-      .send(renderForgotPasswordForm({ ...form, capabilities, region }));
+      .send(renderForgotPasswordForm({ ...form, capabilities, region, brand }));
   });
 
   async function submitLogin(request, reply) {
     reply.header('referrer-policy', 'strict-origin');
     const form = request.session.get('form');
+    const brand = await identityBrand(reply, form?.returnTo);
+    if (!brand) return;
     const registering = request.routeOptions.url === '/register';
     if (!form || form.expiresAt <= Date.now()) {
       return restartForm(request, reply, registering ? '/register' : '/login', form);
     }
     if (form.registering !== registering || request.body?.csrf !== form.csrf ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
-      return reply.code(403).send({ error: 'invalid_request' });
+      return invalidForm(reply, brand);
     }
     const capabilities = await fetchSignInExperience(issuer);
     const requestedType = typeof request.body?.identifierType === 'string'
@@ -413,7 +447,7 @@ export async function buildApp({
       : (form.identifierType ?? 'username');
     const rawIdentifier = request.body?.identifier ?? request.body?.username;
     const password = request.body?.password;
-    const viewModel = { ...form, capabilities, identifierType: requestedType, authMode: 'password', region };
+    const viewModel = { ...form, brand, capabilities, identifierType: requestedType, authMode: 'password', region };
     const renderError = (status, message, field = '', invalidCredentials = false) => reply.code(status).type('text/html; charset=utf-8')
       .send(renderLoginForm(viewModel, message, { field, invalidCredentials, identifierValue: typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '' }));
 
@@ -450,7 +484,7 @@ export async function buildApp({
       return renderError(422, '两次输入的密码不一致，请重新输入。', 'password');
     }
 
-    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
+    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities, brand);
     let result;
     try {
       result = await authenticateWithLogto({
@@ -470,7 +504,7 @@ export async function buildApp({
           const sourceEmail = rawIdentifier.trim();
           const proof = await wikiLogin.verify(sourceEmail, password, request.ip);
           if (proof) return await sendVerification(request, reply, {
-            form, capabilities, intent: 'register', identifierType: 'email', value: normalized.value, display: sourceEmail,
+            form, brand, capabilities, intent: 'register', identifierType: 'email', value: normalized.value, display: sourceEmail,
             wikiProof: { ...proof, sourceEmail }, registrationPassword: password, renderError,
           });
         } catch (migrationError) {
@@ -493,8 +527,8 @@ export async function buildApp({
         handoff: form.handoff, returnTo: form.returnTo, factors, expiresAt,
       });
       request.session.regenerate();
-      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
-      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', form), action: authFormAction('/login/mfa', form) }));
+      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt, returnTo: deviceVerificationReturnTo(form.returnTo) });
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ brand, csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', form), action: authFormAction('/login/mfa', form) }));
     }
     request.session.regenerate();
     request.session.set('login', {
@@ -517,6 +551,8 @@ export async function buildApp({
   app.post('/auth/code/send', async (request, reply) => {
     reply.header('referrer-policy', 'strict-origin');
     const form = request.session.get('form');
+    const brand = await identityBrand(reply, form?.returnTo);
+    if (!brand) return;
     const intent = typeof request.body?.intent === 'string' ? request.body.intent : '';
     const fallbackPath = intent === 'register' ? '/register' : intent === 'forgot_password' ? '/forgot-password' : '/login';
     if (!form || form.expiresAt <= Date.now()) {
@@ -524,14 +560,14 @@ export async function buildApp({
     }
     if (request.body?.csrf !== form.csrf || form.intent !== intent || !intentToEvent.has(intent) ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
-      return reply.code(403).send({ error: 'invalid_request' });
+      return invalidForm(reply, brand);
     }
 
     const capabilities = await fetchSignInExperience(issuer);
     const identifierType = typeof request.body?.identifierType === 'string' ? request.body.identifierType : form.identifierType;
     const rawIdentifier = typeof request.body?.identifier === 'string' ? request.body.identifier.trim() : '';
     const renderSourceError = (status, message) => {
-      const view = { ...form, capabilities, identifierType, authMode: 'code', region };
+      const view = { ...form, brand, capabilities, identifierType, authMode: 'code', region };
       const html = intent === 'forgot_password'
         ? renderForgotPasswordForm(view, message, { identifierValue: rawIdentifier })
         : renderLoginForm(view, message, { identifierValue: rawIdentifier });
@@ -553,13 +589,13 @@ export async function buildApp({
     }
 
     return sendVerification(request, reply, {
-      form, capabilities, intent, identifierType, value: normalized.value, display: rawIdentifier, renderError: renderSourceError,
+      form, brand, capabilities, intent, identifierType, value: normalized.value, display: rawIdentifier, renderError: renderSourceError,
     });
   });
 
-  async function sendVerification(request, reply, { form, capabilities, intent, identifierType, value, display, wikiProof, registrationPassword, passwordNotice, renderError }) {
+  async function sendVerification(request, reply, { form, brand, capabilities, intent, identifierType, value, display, wikiProof, registrationPassword, passwordNotice, renderError }) {
     const interactionEvent = intentToEvent.get(intent);
-    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
+    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities, brand);
     let flow;
     try {
       flow = await startVerificationCodeFlow({
@@ -572,7 +608,7 @@ export async function buildApp({
     } catch (error) {
       if (wikiProof && registrationPassword !== undefined && error instanceof ExperienceError && error.field === 'password') {
         return sendVerification(request, reply, {
-          form, capabilities, intent, identifierType, value, display, wikiProof, renderError,
+          form, brand, capabilities, intent, identifierType, value, display, wikiProof, renderError,
           passwordNotice: '原密码不符合 UniHub 的密码规则。请验证邮箱并设置 UniHub 密码，AgentWiki 原密码继续有效。',
         });
       }
@@ -611,8 +647,9 @@ export async function buildApp({
       sentAt: Date.now(),
     });
     request.session.regenerate();
-    request.session.set('verify', { verifyId, csrf: verifyCsrf, expiresAt, intent });
+    request.session.set('verify', { verifyId, csrf: verifyCsrf, expiresAt, intent, returnTo: deviceVerificationReturnTo(form.returnTo) });
     return reply.type('text/html; charset=utf-8').send(renderCodeVerifyForm({
+      brand,
       csrf: verifyCsrf,
       ...verificationActions(form),
       intent,
@@ -632,20 +669,25 @@ export async function buildApp({
     reply.header('referrer-policy', 'strict-origin');
     const sessionVerify = request.session.get('verify');
     const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
+    const returnTo = pending?.returnTo ?? sessionVerify?.returnTo;
+    const brand = await identityBrand(reply, returnTo);
+    if (!brand) return;
     if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
       if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
       if (request.query.app_id || request.query.return_to || request.query.portal) {
         return restartForm(request, reply, '/login');
       }
       return reply.code(410).type('text/html; charset=utf-8')
-        .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent, pending?.returnPath));
+        .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent,
+          pending?.returnPath, brand, returnTo ?? undefined));
     }
     if (request.body?.csrf !== sessionVerify.csrf ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
-      return reply.code(403).send({ error: 'invalid_request' });
+      return invalidForm(reply, brand);
     }
     const renderVerify = (status, message = '', notice = '') => reply.code(status).type('text/html; charset=utf-8')
       .send(renderCodeVerifyForm({
+        brand,
         csrf: sessionVerify.csrf,
         ...verificationActions(pending),
         verified: Boolean(pending.progress.verifiedId),
@@ -686,20 +728,25 @@ export async function buildApp({
     reply.header('referrer-policy', 'strict-origin');
     const sessionVerify = request.session.get('verify');
     const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
+    const returnTo = pending?.returnTo ?? sessionVerify?.returnTo;
+    const brand = await identityBrand(reply, returnTo);
+    if (!brand) return;
     if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
       if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
       if (request.query.app_id || request.query.return_to || request.query.portal) {
         return restartForm(request, reply, '/login');
       }
       return reply.code(410).type('text/html; charset=utf-8')
-        .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent, pending?.returnPath));
+        .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent,
+          pending?.returnPath, brand, returnTo ?? undefined));
     }
     if (request.body?.csrf !== sessionVerify.csrf ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
-      return reply.code(403).send({ error: 'invalid_request' });
+      return invalidForm(reply, brand);
     }
     const renderError = (status, message, field = '') => reply.code(status).type('text/html; charset=utf-8')
       .send(renderCodeVerifyForm({
+        brand,
         csrf: sessionVerify.csrf,
         ...verificationActions(pending),
         field: pending.requirePassword ? field : '',
@@ -780,8 +827,8 @@ export async function buildApp({
         handoff: pending.handoff, returnTo: pending.returnTo, factors, expiresAt,
       });
       request.session.regenerate();
-      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
-      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', pending), action: authFormAction('/login/mfa', pending) }));
+      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt, returnTo: deviceVerificationReturnTo(pending.returnTo) });
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ brand, csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', pending), action: authFormAction('/login/mfa', pending) }));
     }
     request.session.regenerate();
     request.session.set('login', {
@@ -795,20 +842,23 @@ export async function buildApp({
     reply.header('referrer-policy', 'strict-origin');
     const sessionMfa = request.session.get('mfa');
     const pending = sessionMfa?.mfaId ? pendingMfa.get(sessionMfa.mfaId) : null;
+    const returnTo = pending?.returnTo ?? sessionMfa?.returnTo;
+    const brand = await identityBrand(reply, returnTo);
+    if (!brand) return;
     if (!sessionMfa || !pending || pending.expiresAt <= Date.now()) {
       if (sessionMfa?.mfaId) pendingMfa.delete(sessionMfa.mfaId);
-      return restartForm(request, reply, '/login', pending);
+      return restartForm(request, reply, '/login', pending ?? { returnTo: returnTo ?? '/' });
     }
     if (request.body?.csrf !== sessionMfa.csrf ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
-      return reply.code(403).send({ error: 'invalid_request' });
+      return invalidForm(reply, brand);
     }
     const { factor, code } = request.body;
     if (!pending.factors.includes(factor)) {
-      return reply.code(403).send({ error: 'invalid_request' });
+      return invalidForm(reply, brand);
     }
     const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
-      .send(renderMfaForm({ csrf: sessionMfa.csrf, factors: pending.factors, loginUrl: buildPageUrl('/login', pending), action: authFormAction('/login/mfa', pending) }, message));
+      .send(renderMfaForm({ brand, csrf: sessionMfa.csrf, factors: pending.factors, loginUrl: buildPageUrl('/login', pending), action: authFormAction('/login/mfa', pending) }, message));
     if (typeof code !== 'string' || !code.trim()) {
       return renderError(422, '请输入两步验证码。');
     }
@@ -833,15 +883,22 @@ export async function buildApp({
 
   app.get('/auth/callback', async (request, reply) => {
     const attempt = request.session.get('login');
+    const brand = await identityBrand(reply, attempt?.returnTo);
+    if (!brand) return;
     const responseUrl = new URL(callback);
     responseUrl.search = new URL(request.url, origin).search;
     const states = responseUrl.searchParams.getAll('state');
-    if (!attempt || states.length !== 1 || states[0] !== attempt.state) {
-      return reply.redirect('/?login=failed', 303);
+    const failed = () => {
+      if (brand === deviceBrand || (states.length === 1 && isDeviceCallbackState(sessionKey, deviceAppId, states[0]))) {
+        return reply.code(400).type('text/html').send(renderDeviceResult('此登录回调已失效。请返回犇马查看登录状态，需要时重新登录。'));
+      }
+      const matchesApp = attempt?.handoff && states.length === 1 && states[0] === attempt.state;
+      return reply.redirect(matchesApp ? buildPageUrl('/login', attempt) : '/?login=failed', 303);
+    };
+    if (!attempt || Date.now() >= attempt.expiresAt || states.length !== 1 || states[0] !== attempt.state) {
+      return failed();
     }
 
-    const failedLogin = attempt.handoff ? buildPageUrl('/login', attempt) : '/?login=failed';
-    if (Date.now() >= attempt.expiresAt) return reply.redirect(failedLogin, 303);
     request.session.regenerate();
     let claims;
     let verifiedEmail;
@@ -857,16 +914,16 @@ export async function buildApp({
         if (profile.email_verified === true && typeof profile.email === 'string') verifiedEmail = profile.email.toLowerCase();
       }
     } catch {
-      return reply.redirect(failedLogin, 303);
+      return failed();
     }
 
     if (!claims || claims.iss !== issuer.href || typeof claims.sub !== 'string' || !claims.sub || claims.sub.includes('\0')) {
-      return reply.redirect(failedLogin, 303);
+      return failed();
     }
     const proof = attempt.wikiProof;
     if (proof && (!wikiLogin || attempt.handoff?.appId !== wikiLogin.appId ||
         verifiedEmail !== proof.sourceEmail.toLowerCase() || !await wikiLogin.stillEligible(proof))) {
-      return reply.redirect(failedLogin, 303);
+      return failed();
     }
     const rawName = [claims.name, claims.username, claims.preferred_username].find(v => typeof v === 'string' && v.trim());
     const sessionId = await createSession(pool, {
