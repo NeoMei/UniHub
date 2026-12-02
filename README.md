@@ -27,7 +27,7 @@
 
 设备登录的 OIDC `state` 含有服务端签发的用途标记。登录事务过期、Cookie 丢失或同一回调重复打开时，仍可据此显示犇马失败页。此标记仅用于选择页面；登录仍须通过原事务的状态、PKCE 和 nonce 校验。如果事务和有效标记同时缺失，回调沿用门户失败入口 `/?login=failed`。
 
-授权确认可额外允许犇马读取和修改统一用户的头像和显示名。拒绝该项不影响设备登录和购买。`GET /api/device/profile` 返回当前用户的资料，`PATCH` 只接受 `displayName`。`PUT /api/device/profile/avatar` 接受 `contentType` 和 `dataBase64`，PNG/JPEG 输入最多 512 KiB，服务端解码、限制尺寸并规范化为 256×256 PNG。`GET /api/device/profile/avatar` 仅向当前已授权用户返回图片。写入必须有此应用的资料授权；姓名在统一用户账户保存，其他已授权应用读回同一资料，后续登录不会用旧身份来源名称覆盖它。原有设备的登录和购买不受新资料授权影响。
+授权确认可额外允许犇马读取和修改统一用户的头像和显示名。每个设备的写入权限独立，后续授权不会提升旧设备。拒绝该项不影响设备登录和购买。`GET /api/device/profile` 返回当前用户的资料，`PATCH` 只接受 `displayName`。`PUT /api/device/profile/avatar` 接受 `contentType` 和 `dataBase64`，PNG/JPEG 输入最多 512 KiB，服务端解码、限制尺寸并规范化为 256×256 PNG。`GET /api/device/profile/avatar` 仅向当前已授权用户返回图片。写入必须有此应用的资料授权；姓名在统一用户账户保存，其他已授权应用读回同一资料，后续登录不会用旧身份来源名称覆盖它。原有设备的登录和购买不受新资料授权影响。
 
 `GET /api/device/keys`、`POST /api/device/keys`、`POST /api/device/keys/:id/rotate` 和 `DELETE /api/device/keys/:id` 管理当前设备应用、用户和付款方下的 API 密钥。完整密钥只在创建或轮换响应返回。`GET /api/device/activity` 返回相同授权范围内的真实调用、结算和现金汇总，不把其他用户或其他应用的数据混入。设备写操作会重新校验原授权仍然有效。
 
