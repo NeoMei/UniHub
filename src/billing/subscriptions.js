@@ -290,15 +290,16 @@ export async function cancelScheduledChange(pool, { accountId, userId, subscript
 }
 
 export async function setAutoRenew(pool, {
-  accountId, userId, subscriptionId, autoRenew, authorizedPriceMinor = null,
+  accountId, userId, subscriptionId, autoRenew, authorizedPriceMinor = null, appId = null, lockForWrite = null,
 }) {
-  if (!isUuid(accountId) || !isUuid(subscriptionId) || typeof autoRenew !== 'boolean') {
+  if (!isUuid(accountId) || !isUuid(subscriptionId) || typeof autoRenew !== 'boolean' || (appId !== null && !isUuid(appId))) {
     throw new BillingError('invalid_auto_renew', 400);
   }
   return transaction(pool, async (connection) => {
+    if (lockForWrite) await lockForWrite(connection);
     const { rows: [sub] } = await connection.query(
-      "SELECT * FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND status = 'active' FOR UPDATE",
-      [subscriptionId, accountId],
+      "SELECT * FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND ($3::uuid IS NULL OR app_id = $3) AND status = 'active' FOR UPDATE",
+      [subscriptionId, accountId, appId],
     );
     if (!sub) throw new BillingError('subscription_not_found', 404);
     const { rows: [account] } = await connection.query('SELECT kind FROM accounts WHERE id = $1', [accountId]);

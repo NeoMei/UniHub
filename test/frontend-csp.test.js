@@ -362,12 +362,78 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.equal((await recharge('wechat')).statusCode, 201);
 
   // All SPA routes return 200 HTML shell
-  for (const spaUrl of ['/docs', '/about', '/brand', '/console', '/console/store', '/console/wallet?paymentOrderId=example', '/admin/commerce', '/invite/sample']) {
+  for (const spaUrl of ['/docs', '/about', '/brand', '/console', '/console/profile', '/console/store', '/console/wallet?paymentOrderId=example', '/admin/commerce', '/invite/sample']) {
     const res = await app.inject({ url: spaUrl, cookies: member.cookies });
     assert.equal(res.statusCode, 200, spaUrl + ': ' + res.body.slice(0, 500));
     assert.match(res.body, /class="spa-rendered"/);
     assert.match(res.headers['content-type'], /text\/html/);
   }
+
+  // Portal self-profile & avatar editing
+  const profileRead = await app.inject({ url: '/api/me/profile', cookies: member.cookies });
+  assert.equal(profileRead.statusCode, 200, profileRead.body);
+  const profileRenamed = await app.inject({
+    method: 'PATCH', url: '/api/me/profile',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf }, payload: { displayName: '林远' },
+  });
+  assert.equal(profileRenamed.statusCode, 200, profileRenamed.body);
+  assert.equal(profileRenamed.json().displayName, '林远');
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const avatarSaved = await app.inject({
+    method: 'PUT', url: '/api/me/avatar',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf },
+    payload: { contentType: 'image/png', dataBase64: tinyPng.toString('base64') },
+  });
+  assert.equal(avatarSaved.statusCode, 200, avatarSaved.body);
+  assert.equal(avatarSaved.json().avatarAvailable, true);
+  assert.equal((await app.inject({ url: '/api/me/avatar', cookies: member.cookies })).statusCode, 200);
+
+  // Enterprise invite preview SSR + inviter avatar + login return_to context
+  const inviteEnt = await app.inject({
+    method: 'POST', url: '/api/accounts/enterprises',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf }, payload: { name: '信任测试企业' },
+  });
+  assert.equal(inviteEnt.statusCode, 201, inviteEnt.body);
+  const inviteEntId = inviteEnt.json().accountId;
+  await app.inject({
+    method: 'POST', url: '/api/session/account',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf }, payload: { accountId: inviteEntId },
+  });
+  const inviteCreated = await app.inject({
+    method: 'POST', url: `/api/accounts/${inviteEntId}/invites`,
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf },
+    payload: { role: 'member', accessTier: 'paid', expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+  });
+  assert.equal(inviteCreated.statusCode, 201, inviteCreated.body);
+  const invitePath = `/invite/${inviteCreated.json().token}`;
+  const inviteHtml = await app.inject({ url: invitePath });
+  assert.equal(inviteHtml.statusCode, 200);
+  assert.match(inviteHtml.body, /邀请你加入「信任测试企业」/);
+  assert.match(inviteHtml.body, /林远/);
+  assert.equal((await app.inject({ url: `/api/invites/${inviteCreated.json().token}/inviter-avatar` })).statusCode, 200);
+  assert.ok(inviteHtml.body.includes(`href="/login?return_to=${encodeURIComponent(invitePath)}"`));
+  const inviteLogin = await app.inject({ url: `/login?return_to=${encodeURIComponent(invitePath)}` });
+  assert.equal(inviteLogin.statusCode, 200);
+  assert.match(inviteLogin.body, /正在接受「信任测试企业」的企业邀请/);
+  assert.ok(inviteLogin.body.includes(`href="/register?return_to=${encodeURIComponent(invitePath)}"`));
+  assert.equal((await app.inject({ url: '/login?return_to=/invite/too-short' })).statusCode, 400);
+  // Restore member profile & active account before optional browser workflow tests
+  assert.equal((await app.inject({
+    method: 'DELETE', url: '/api/me/avatar',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf },
+  })).statusCode, 200);
+  assert.equal((await app.inject({ url: '/api/me/avatar', cookies: member.cookies })).statusCode, 404);
+  await app.inject({
+    method: 'PATCH', url: '/api/me/profile',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf }, payload: { displayName: member.user.name },
+  });
+  await app.inject({
+    method: 'POST', url: '/api/session/account',
+    cookies: member.cookies, headers: { 'x-csrf-token': member.csrf }, payload: { accountId: member.activeAccountId },
+  });
 
   if (process.env.UNIHUB_BROWSER_TEST === '1') {
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });

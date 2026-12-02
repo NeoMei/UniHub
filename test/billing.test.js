@@ -1267,7 +1267,7 @@ test('Stage 2b (2b-3 & 2b-4): 企业2席并发5人防超配、跨应用撤权隔
   const entId = entRes.json().accountId;
   await ctx.req(owner, 'POST', '/api/session/account', { accountId: entId });
 
-  // 2b-4: One-time invite links: u1 claims valid invite, replay fails (409), wrong-region & expired fail
+  // 2b-4: One-time invite links: preview exposes enterprise & inviter trust context, u1 claims valid invite, replay fails (409), wrong-region & expired fail
   const futureExpiry = new Date(Date.now() + 86_400_000).toISOString();
   const inv1 = await ctx.req(owner, 'POST', `/api/accounts/${entId}/invites`, {
     role: 'member', expiresAt: futureExpiry,
@@ -1275,9 +1275,25 @@ test('Stage 2b (2b-3 & 2b-4): 企业2席并发5人防超配、跨应用撤权隔
   assert.equal(inv1.statusCode, 201);
   const invToken = inv1.json().token;
 
+  const previewOk = await ctx.app.inject(`/api/invites/${invToken}`);
+  assert.equal(previewOk.statusCode, 200, previewOk.body);
+  const previewInvite = previewOk.json().invite;
+  assert.equal(previewInvite.status, 'valid');
+  assert.equal(previewInvite.enterpriseName, 'Acme Corp');
+  assert.equal(previewInvite.inviter.role, 'owner');
+  assert.ok(previewInvite.inviter.name.length > 0);
+  assert.equal(previewInvite.role, 'member');
+  assert.equal(previewInvite.accessTier, 'paid');
+
   const claimOk = await ctx.req(u1, 'POST', `/api/invites/${invToken}/claim`, {});
   assert.equal(claimOk.statusCode, 201);
   assert.equal(claimOk.json().claimed, true);
+  assert.equal(claimOk.json().enterpriseName, 'Acme Corp');
+
+  const previewClaimed = await ctx.app.inject(`/api/invites/${invToken}`);
+  assert.equal(previewClaimed.statusCode, 409);
+  assert.equal(previewClaimed.json().error, 'invite_already_claimed');
+  assert.equal(previewClaimed.json().invite, undefined);
 
   const claimReplay = await ctx.req(u2, 'POST', `/api/invites/${invToken}/claim`, {});
   assert.equal(claimReplay.statusCode, 409);
@@ -1291,6 +1307,7 @@ test('Stage 2b (2b-3 & 2b-4): 企业2席并发5人防超配、跨应用撤权隔
     "UPDATE enterprise_invites SET expires_at = statement_timestamp() - interval '1 hour' WHERE token_hash = $1",
     [invExpHash],
   );
+  assert.equal((await ctx.app.inject(`/api/invites/${invExp}`)).statusCode, 409);
   const claimExp = await ctx.req(u2, 'POST', `/api/invites/${invExp}/claim`, {});
   assert.equal(claimExp.statusCode, 409);
 
@@ -1299,6 +1316,7 @@ test('Stage 2b (2b-3 & 2b-4): 企业2席并发5人防超配、跨应用撤权隔
   })).json().token;
   const invCrossHash = createHash('sha256').update(invCross).digest();
   await ctx.pool.query('UPDATE enterprise_invites SET region = $1 WHERE token_hash = $2', ['us', invCrossHash]);
+  assert.equal((await ctx.app.inject(`/api/invites/${invCross}`)).statusCode, 400);
   const claimCross = await ctx.req(u2, 'POST', `/api/invites/${invCross}/claim`, {});
   assert.equal(claimCross.statusCode, 400);
 

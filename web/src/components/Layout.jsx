@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   Sparkles,
   Store,
+  UserCircle2,
   Wallet,
 } from 'lucide-react';
 import { ROLE_LABELS } from '../lib/api.js';
@@ -98,12 +99,18 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
     { href: '/console/keys', label: 'API Key', icon: KeyRound },
     { href: '/console/orders', label: '订单与订阅', icon: CreditCard },
     { href: '/console/enterprise', label: '企业席位', icon: Building2 },
+    { href: '/console/profile', label: '个人资料', icon: UserCircle2 },
     { href: '/console/security', label: '授权安全', icon: ShieldCheck },
   ];
   const activeAccount = session?.activeAccount;
   const roleLabel = activeAccount?.kind === 'enterprise'
     ? ROLE_LABELS[activeAccount.role] ?? '企业成员'
     : '个人账户所有者';
+  const userLabel = session.user?.name || session.user?.email || 'UniHub 用户';
+  const userInitial = Array.from(userLabel.trim())[0] || 'U';
+  const userAvatarSrc = session.profile?.avatarAvailable
+    ? `/api/me/avatar?v=${encodeURIComponent(session.profile.version || '1')}`
+    : null;
 
   return (
     <div className="min-h-screen bg-[#F3F8FA] text-[#142B35]">
@@ -148,9 +155,21 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
               </NavLink>
             )}
 
-            <span className="text-xs font-medium text-[#142B35]/75">
-              {session.user?.name || session.user?.email}
-            </span>
+            <NavLink
+              href="/console/profile"
+              onNavigate={onNavigate}
+              className="inline-flex items-center gap-2 rounded-lg border border-transparent px-2 py-1 text-xs font-medium text-[#142B35]/85 transition hover:border-[#DEE8EC] hover:bg-[#F3F8FA]"
+              aria-label="编辑个人资料"
+            >
+              {userAvatarSrc ? (
+                <img src={userAvatarSrc} alt="" className="h-6 w-6 rounded-full border border-[#DEE8EC] object-cover" />
+              ) : (
+                <span aria-hidden="true" className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#087F8C]/12 text-[11px] font-bold text-[#087F8C]">
+                  {userInitial}
+                </span>
+              )}
+              <span>{userLabel}</span>
+            </NavLink>
             <form method="post" action="/logout" className="inline">
               <input type="hidden" name="csrf" value={session.csrf ?? ''} />
               <button

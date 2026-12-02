@@ -24,6 +24,8 @@ import {
   claimEnterpriseInvite,
   createEnterpriseInvite,
   listEnterpriseSeats,
+  previewEnterpriseInvite,
+  readInviteSenderAvatar,
   revokeEnterpriseSeat,
   setMemberLimit,
 } from './seats.js';
@@ -265,6 +267,27 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         accountId: account.id, createdBy: request.auth.userId, region,
         expiresAt: body.expiresAt, role: body.role, accessTier: body.accessTier,
       }), 201);
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+  app.get('/api/invites/:token', async (request, reply) => {
+    try {
+      return {
+        invite: await previewEnterpriseInvite(pool, { token: request.params.token, region }),
+      };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+  app.get('/api/invites/:token/inviter-avatar', async (request, reply) => {
+    try {
+      const avatar = await readInviteSenderAvatar(pool, { token: request.params.token, region });
+      return reply
+        .type(avatar.contentType)
+        .header('content-disposition', 'inline')
+        .header('cache-control', 'no-store')
+        .send(avatar.bytes);
     } catch (error) {
       return sendBillingError(reply, error);
     }

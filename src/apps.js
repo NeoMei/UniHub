@@ -269,6 +269,10 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator) {
         USING portal_sessions s, oidc_identities i
         WHERE c.session_id = s.id AND s.issuer = i.issuer AND s.subject = i.subject
           AND i.user_id = $1 AND c.app_id = $2 AND c.used_at IS NULL`, [request.auth.userId, appId]);
+      await connection.query(
+        'DELETE FROM device_profile_grants WHERE user_id = $1 AND app_id = $2',
+        [request.auth.userId, appId],
+      );
     });
     return reply.code(204).send();
   });

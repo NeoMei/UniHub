@@ -1251,7 +1251,7 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold">一次性企业成员邀请链接</div>
-                <div className="text-xs text-[#142B35]/65">受邀人登录后打开链接即可加入企业（单次有效，限本区）</div>
+                <div className="text-xs text-[#142B35]/65">受邀人打开链接即可查看企业与邀请人信息，登录或注册后确认加入（单次有效，限本区）</div>
               </div>
               <div className="flex flex-wrap items-end gap-2">
                 <label className="grid gap-1 text-xs">成员类型<select aria-label="邀请成员类型" value={inviteTier} onChange={e => setInviteTier(e.target.value)} className="rounded-lg border border-[#DEE8EC] px-2 py-1.5"><option value="paid">付费成员</option><option value="free">免费成员</option></select></label>

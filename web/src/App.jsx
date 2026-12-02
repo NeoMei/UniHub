@@ -22,6 +22,7 @@ import { OperatorUsersPage, OperatorBillingPage } from './pages/OperatorDirector
 import { operatorLoginQuery } from '../../src/integrations/operator-paths.js';
 import { AdminOverviewPage, AdminReconciliationPage, AdminSubsystemsPage, AdminPaymentsPage } from './pages/AdminOperations.jsx';
 import { InviteClaimPage } from './pages/FocusPages.jsx';
+import { ProfilePage } from './pages/ProfilePage.jsx';
 
 export default function App({ initialPage, location = window.location }) {
   const [route, setRoute] = useState(() => location.pathname || '/');
@@ -119,8 +120,23 @@ export default function App({ initialPage, location = window.location }) {
   }
 
   if (route.startsWith('/invite/')) {
-    const token = route.slice('/invite/'.length);
-    return <InviteClaimPage token={token} session={session} onNavigate={navigate} onRefreshSession={refreshSession} />;
+    const rawToken = route.slice('/invite/'.length);
+    let token = rawToken;
+    try {
+      token = decodeURIComponent(rawToken);
+    } catch {
+      token = rawToken;
+    }
+    return (
+      <InviteClaimPage
+        token={token}
+        initialPreview={initialPage?.invitePreview ?? null}
+        session={session}
+        onNavigate={navigate}
+        onRefreshSession={refreshSession}
+        onSwitchAccount={switchAccount}
+      />
+    );
   }
 
   const isConsoleOrAdmin = route.startsWith('/console') || route.startsWith('/admin');
@@ -153,6 +169,7 @@ export default function App({ initialPage, location = window.location }) {
       if (route === '/console/keys') return <KeysPage session={session} publicApps={publicApps} handoff={handoff} />;
       if (route === '/console/orders') return <OrdersPage session={session} publicApps={publicApps} />;
       if (route === '/console/enterprise') return <EnterprisePage session={session} publicApps={publicApps} onRefreshSession={refreshSession} />;
+      if (route === '/console/profile') return <ProfilePage session={session} onNavigate={navigate} onRefreshSession={refreshSession} />;
       if (route === '/console/security') return <SecurityPage session={session} />;
       return <ConsoleOverview key={session.activeAccountId} session={session} onNavigate={navigate} />;
     })();

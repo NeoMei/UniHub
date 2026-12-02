@@ -2,6 +2,7 @@ import { accountContext } from './accounts.js';
 import { resolveCommerceVersion } from './commerce/versions.js';
 import { isUuid } from './database.js';
 import { quotePersonalUpgrade, executePersonalUpgrade } from './billing/upgrade.js';
+import { setAutoRenew } from './billing/subscriptions.js';
 import { createCheckout, readPurchaseAccount } from './billing/orders.js';
 import { createPaymentOrder, readWallet, serializeWallet } from './billing/wallet.js';
 import { parseAmountMinor } from './billing/validation.js';
@@ -34,7 +35,7 @@ async function readStore(pool, { accountId, userId, appId }, { region, currency,
     memberships: async () => (await pool.query(`
       SELECT s.id, s.tier_id AS "tierId", COALESCE(o.snapshot_json #>> '{card,display,name}', s.tier_id) AS name,
              s.tier_rank AS "tierRank", s.seat_count AS "seatCount", s.status, (s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()) AS current,
-             s.period_end AS "periodEnd", s.billing_cycle AS "billingCycle"
+             s.auto_renew AS "autoRenew", s.period_end AS "periodEnd", s.billing_cycle AS "billingCycle"
       FROM app_subscriptions s JOIN commerce_orders o ON o.id = s.source_order_id
       WHERE s.account_id = $1 AND s.app_id = $2 ORDER BY s.period_end DESC LIMIT 100`, [accountId, appId])).rows,
     orders: async () => (await pool.query(`
@@ -123,6 +124,24 @@ export function registerDeviceCommerce(app, pool, requireDeviceGrant, { region, 
         device: { appId, key: body.idempotencyKey, lockForWrite: req.deviceGrant.lockForWrite },
       });
       return await prepareDeviceTopup(pool, req.deviceGrant, payment.id, paymentConfig);
+    } catch (error) { return sendBillingError(reply, error); }
+  });
+  app.put('/api/device/subscriptions/:subscriptionId/auto-renew', write, async (req, reply) => {
+    const body = req.body ?? {};
+    if (!Object.keys(body).every(k => ['autoRenew', 'authorizedPriceMinor'].includes(k)) || typeof body.autoRenew !== 'boolean') {
+      return reply.code(400).send({ error: 'invalid_auto_renew' });
+    }
+    const { accountId, userId, appId, lockForWrite } = req.deviceGrant;
+    try {
+      return await setAutoRenew(pool, {
+        accountId,
+        userId,
+        appId,
+        subscriptionId: req.params.subscriptionId,
+        autoRenew: body.autoRenew,
+        authorizedPriceMinor: body.authorizedPriceMinor ?? null,
+        lockForWrite,
+      });
     } catch (error) { return sendBillingError(reply, error); }
   });
 }
