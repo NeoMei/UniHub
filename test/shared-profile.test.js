@@ -86,4 +86,3 @@ test('existing users and insufficient grants preserve working commerce credentia
   assert.equal((await req('PATCH', '', { displayName: 'Still not authorized' }, 'other-user')).json().error, 'profile_sharing_required');
   assert.equal((await pool.query('SELECT profile_version FROM users WHERE id = $1', [userId])).rows[0].profile_version.toString(), '2');
 });
-
