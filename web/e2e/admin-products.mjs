@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { verifyEnterpriseGroups } from './enterprise-groups.mjs';
 import { withAdminPage } from './admin-browser.mjs';
 import { seedSuperWagie } from '../../src/seed/superwagie.js';
 import { seedDocFlow } from '../../src/seed/docflow.js';
@@ -110,6 +111,7 @@ export async function verifyProductWorkflow({ origin, pool, operator }) {
     const payload = (await request).postDataJSON();
     assert.equal(payload.tierId, 'ultra_yearly');
     assert.equal(payload.autoRenew, true);
+    await verifyEnterpriseGroups(page, origin, operator);
   });
 }
 

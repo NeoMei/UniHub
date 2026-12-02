@@ -1,3 +1,4 @@
+import { EnterpriseGroups } from '../components/EnterpriseGroups.jsx';
 import { GatewayEndpoint } from '../components/GatewayEndpoint.jsx';
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -1226,6 +1227,8 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
           <Plus className="h-4 w-4" /> 创建并切换
         </button>
       </form>
+
+      {isEnt && <EnterpriseGroups key={entId + session.activeAccount.role} accountId={entId} csrf={session.csrf} />}
 
       {isEnt && !canManageEnt && (
         <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2 text-sm text-[#142B35]/80">
