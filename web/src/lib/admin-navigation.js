@@ -1,5 +1,6 @@
 const platformPages = {
   '/admin': 'overview',
+  '/admin/users': 'users',
   '/admin/apps': 'apps',
   '/admin/reconciliation': 'reconciliation',
   '/admin/operations': 'reconciliation',
@@ -38,6 +39,7 @@ export function adminGroups(session, appId, kind) {
   }
   return [
     { items: [{ page: 'overview', label: '运营总览', href: '/admin' }] },
+    { label: '组织与账号', items: [{ page: 'users', label: '用户管理', href: '/admin/users' }] },
     { label: '应用与商品', items: [{ page: 'apps', label: '接入应用管理', href: '/admin/apps' }, products, routes] },
     { label: '账务与对账', items: [{ page: 'reconciliation', label: '账务核对与巡检', href: '/admin/reconciliation' }] },
     { label: '系统与支付', items: [
