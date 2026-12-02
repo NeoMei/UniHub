@@ -23,6 +23,10 @@
 
 服务端通过 `UNIHUB_DEVICE_APP_ID` 指定可使用设备授权的犇马应用。默认值为中国区应用 `909e1319-20f9-492c-a659-5d3d24bdcf9a`。其他账区及私有部署应设为本库已启用的犇马应用 UUID。设备客户端通过 `OPENCHAMBER_UNIHUB_APP_ID` 使用相同的 UUID，本地联调时将犇马的 `OPENCHAMBER_UNIHUB_API_URL` 指向本地 UniHub。此流程只需要公开的应用 ID。
 
+犇马设备登录、注册、两步验证、找回密码和授权确认使用犇马品牌。服务端根据设备请求记录、启用状态和配置的应用 UUID 识别此流程。用户核对实际应用、设备码和付款账户后才能授权。商品与结算页面由犇马客户端通过设备 API 渲染。
+
+设备登录的 OIDC `state` 含有服务端签发的用途标记。登录事务过期、Cookie 丢失或同一回调重复打开时，仍可据此显示犇马失败页。此标记仅用于选择页面；登录仍须通过原事务的状态、PKCE 和 nonce 校验。如果事务和有效标记同时缺失，回调沿用门户失败入口 `/?login=failed`。
+
 1. 设备向 `POST /api/device/start` 发送 JSON `{"appId":"<uuid>","intent":"login"}`，注册时将 `intent` 设为 `register`。响应包含 `verificationUrl`、`userCode`、`deviceCode`、`interval` 和 `expiresIn`。设备向用户显示 `userCode`，在浏览器打开 `verificationUrl`，并在设备端保管 `deviceCode`。轮询间隔 `interval` 和请求有效期 `expiresIn` 均以秒计，当前分别为 5 秒和 600 秒。
 2. 浏览器登录或注册后返回设备验证页。已有门户会话的用户可以继续使用当前账号，或点击“创建并使用其他 UniHub 账号”。用户输入犇马显示的设备码。有多个可用账户时，可在此页为设备选择个人或企业付款账户，默认选中门户当前账户。确认页列出付款账户名称和 UUID。用户核对应用、账号、付款账户、权限和设备码，再点击“确认授权”或“拒绝”。连续输错 5 次会终止该请求。门户的“授权安全中心”记录本次授权。
 3. 设备按 `interval` 向 `POST /api/device/token` 发送 `{"appId":"<uuid>","deviceCode":"<deviceCode>"}`。成功返回 `{"accessToken":"<token>","expiresAt":"<ISO 8601 UTC>"}`。同一设备请求只能兑换一次。错误响应的 `error` 字段为 `authorization_pending` 时继续等待，`slow_down` 时至少等待 HTTP `Retry-After` 指定的秒数，`expired_token` 或 `access_denied` 时终止轮询。

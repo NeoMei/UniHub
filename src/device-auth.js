@@ -17,6 +17,17 @@ export function deviceVerificationReturnTo(value) {
   return isUuid(value.slice(verifyPrefix.length)) ? value : null;
 }
 
+// Only selects the terminal error page when the sealed OIDC attempt is gone.
+export function deviceCallbackState(sessionKey, appId, nonce) {
+  const tag = createHmac('sha256', sessionKey).update('device-callback:' + appId + ':' + nonce).digest('base64url');
+  return nonce + '.' + tag;
+}
+
+export function isDeviceCallbackState(sessionKey, appId, state) {
+  const parts = /^([A-Za-z0-9_-]{43})\.[A-Za-z0-9_-]{43}$/.exec(state);
+  return Boolean(parts && timingSafeEqual(Buffer.from(state), Buffer.from(deviceCallbackState(sessionKey, appId, parts[1]))));
+}
+
 function formatUserCode(code) {
   return code.slice(0, 4) + '-' + code.slice(4);
 }
@@ -47,26 +58,30 @@ async function startDevice(pool, deviceAppId, sourceHash, intent, origin) {
   });
 }
 
-async function pendingChallenge(db, deviceAppId, id, lock = false) {
+export async function readDeviceChallenge(db, deviceAppId, id, lock = false) {
   if (!isUuid(id)) return null;
   const { rows: [challenge] } = await db.query(`
-    SELECT d.id, d.intent, d.user_code_hash, a.name AS "appName"
+    SELECT d.id, d.intent, d.user_code_hash, a.name AS "appName",
+      (d.state = 'pending' AND d.expires_at > statement_timestamp()) AS pending
     FROM device_authorizations d JOIN apps a ON a.id = d.app_id
-    WHERE d.id = $1 AND a.id = $2 AND a.enabled AND d.state = 'pending'
-      AND d.expires_at > statement_timestamp()
+    WHERE d.id = $1 AND a.id = $2 AND a.enabled
     ${lock ? 'FOR UPDATE OF d FOR SHARE OF a' : ''}`, [id, deviceAppId]);
   return challenge;
 }
 
 const unavailable = '此设备请求已结束。请回到犇马重新发起登录。';
 
+export function unavailableDevicePage(challenge) {
+  return challenge ? renderDeviceResult(unavailable) : renderDeviceResult('设备请求无效或已过期，请从应用重新开始。', null);
+}
+
 const payerMembership = `((p.kind = 'personal' AND p.owner_id = i.user_id) OR
   (p.kind = 'enterprise' AND EXISTS (
     SELECT 1 FROM enterprise_members m WHERE m.account_id = p.id AND m.user_id = i.user_id)))`;
 
 async function confirmDevice(db, request, sessionKey) {
-  const challenge = await pendingChallenge(db, request.server.deviceAppId, request.params.id, true);
-  if (!challenge) return { status: 410, html: renderDeviceResult(unavailable) };
+  const challenge = await readDeviceChallenge(db, request.server.deviceAppId, request.params.id, true);
+  if (!challenge?.pending) return { status: 410, html: unavailableDevicePage(challenge) };
   const { decision, userCode, accountId, payerConfirmation } = request.body ?? {};
   if (!['review', 'approve', 'deny'].includes(decision)) {
     return { status: 400, html: renderDeviceResult('请选择设备授权操作。') };
@@ -208,8 +223,8 @@ export function registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey,
     // Chromium sends an opaque Origin for form POSTs from a no-referrer page.
     // Keep the origin available for consent without disclosing the challenge path.
     reply.header('referrer-policy', 'strict-origin');
-    const challenge = await pendingChallenge(pool, deviceAppId, request.params.id);
-    if (!challenge) return reply.code(410).type('text/html').send(renderDeviceResult(unavailable));
+    const challenge = await readDeviceChallenge(pool, deviceAppId, request.params.id);
+    if (!challenge?.pending) return reply.code(410).type('text/html').send(unavailableDevicePage(challenge));
     const session = await readUserSession(request);
     if (!session) {
       const params = new URLSearchParams({ return_to: verifyPrefix + challenge.id });
@@ -219,9 +234,18 @@ export function registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey,
     return reply.type('text/html').send(renderDeviceVerification({ challenge, ...context }));
   });
 
-  app.post(verifyPrefix + ':id', write, async (request, reply) => {
+  async function sessionError(request, reply, status) {
+    const challenge = await readDeviceChallenge(pool, deviceAppId, request.params.id);
+    const html = challenge?.pending
+      ? renderDeviceResult(status === 401 ? '登录已过期。请回到犇马重新登录。' : '验证请求无效。请重新打开设备核对页。')
+      : unavailableDevicePage(challenge);
+    return reply.header('referrer-policy', 'strict-origin').code(status).type('text/html').send(html);
+  }
+
+  app.post(verifyPrefix + ':id', { ...write, config: { sessionError } }, async (request, reply) => {
     reply.header('referrer-policy', 'strict-origin');
     if (request.headers.origin && request.headers.origin !== origin.origin) {
+      if (request.headers.accept?.includes('text/html')) return sessionError(request, reply, 403);
       return reply.code(403).send({ error: 'invalid_request' });
     }
     const { status, html } = await transaction(pool, db => confirmDevice(db, request, sessionKey));
