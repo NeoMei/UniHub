@@ -23,6 +23,25 @@
 
 服务端通过 `UNIHUB_DEVICE_APP_ID` 指定可使用设备授权的犇马应用。默认值为中国区应用 `909e1319-20f9-492c-a659-5d3d24bdcf9a`。其他账区及私有部署应设为本库已启用的犇马应用 UUID。设备客户端通过 `OPENCHAMBER_UNIHUB_APP_ID` 使用相同的 UUID，本地联调时将犇马的 `OPENCHAMBER_UNIHUB_API_URL` 指向本地 UniHub。此流程只需要公开的应用 ID。
 
+新版犇马在自己的登录窗口中调用原生 JSON API。每个请求都提交并校验上述 pinned `appId`，认证仍在服务端完成 Logto Experience、OIDC 授权码、PKCE、state、nonce 和 ID Token 校验。响应不设置门户 Cookie，原生授权也不需要 CSRF。
+
+1. `POST /api/device/native/login` 接受 `{appId,username,password}`。只有一个可用付款账户时返回 `{status:"issued",accessToken,expiresAt}`，并允许该设备按现有资料接口共享头像和显示名。多账户时返回 `{status:"account_required",authorizationId,user,accounts}`，`accounts` 仅含可选账户的 `id`、`name`、`kind`。需要两步验证时返回 `{status:"mfa_required",authorizationId,factors}`。
+2. `POST /api/device/native/authorize` 接受 `{appId,authorizationId,accountId,shareProfile}`。服务端重新检查会话、用户、应用和付款账户成员资格，然后返回 `issued`。`shareProfile` 只影响本次设备的写入权限，不撤销其他设备已有的资料授权。
+3. `POST /api/device/native/mfa` 接受 `{appId,authorizationId,factor,code}`，支持 `Totp` 和 `BackupCode`。成功后按付款账户数量返回 `issued` 或 `account_required`。验证码错误可重试，成功、过期或已经消费的交互必须重新登录。
+4. `POST /api/device/native/register` 接受 `{appId,username,password,email?,displayName?,idempotencyKey}`。`email` 和 `displayName` 分别写入 Logto 的 `primaryEmail` 和 `name` 资料。成功返回 HTTP 201 和 `{registrationId,status:"CREATED",loginRequired:true}`，客户端随后调用原生登录。结果无法确定时返回 HTTP 202 和 `{registrationId,status:"UNKNOWN",loginRequired:false}`。
+
+`authorizationId` 是 10 分钟有效的一次性随机值，服务端只保存其散列。MFA 的 Logto 交互状态使用部署会话密钥加密保存。设备 bearer 最长有效 8 小时，同时受服务端门户会话期限约束，可调用现有 `session`、`store`、`checkout`、`profile`、`activity`、`keys` 和 `logout` 设备接口。
+
+密码登录和注册按真实 socket 来源与应用进行每分钟 30 次限额，来源只以会话密钥 HMAC 保存到 `native_device_requests`。限额检查同时清理过期的短期授权记录。注册幂等记录继续保留，不随短期授权过期删除。
+
+注册幂等键按应用隔离，数据库 advisory lock 串行处理同一键。`native_device_registrations` 保存注册 ID、请求 HMAC、HTTP 状态和最终 JSON 响应，密码仅参与 keyed HMAC 计算。相同键和相同请求返回原状态及响应，相同键和不同请求返回 HTTP 409 `{error:"idempotency_conflict"}`。进程中断留下的未完成记录按 `UNKNOWN` 终结，后续重放不会再次创建账号。
+
+资料与密码分别计算 HMAC。已有幂等记录可用原键免密查询结果，资料不一致时仍返回冲突，新注册则必须提供密码。
+
+原生错误统一使用 JSON `error`。密码策略失败返回 HTTP 422 `{error:"invalid_password",password_issues:[...]}`，登录或 MFA 凭据错误为 `invalid_credentials`，账号冲突为 `registration_conflict`。其他错误包括 `invalid_request`、`platform_registration_password_required`、`idempotency_conflict`、`interaction_required` 和 `rate_limited`。限流响应包含正整数 `retry_after` 秒数及匹配的 `Retry-After` 响应头。
+
+旧客户端继续使用以下设备码网页流程，原有 `/api/device/start`、`/api/device/token` 和网页授权行为保持不变。
+
 犇马设备登录、注册、两步验证、找回密码和授权确认使用犇马品牌。服务端根据设备请求记录、启用状态和配置的应用 UUID 识别此流程。用户核对实际应用、设备码和付款账户后才能授权。商品与结算页面由犇马客户端通过设备 API 渲染。
 
 设备登录的 OIDC `state` 含有服务端签发的用途标记。登录事务过期、Cookie 丢失或同一回调重复打开时，仍可据此显示犇马失败页。此标记仅用于选择页面；登录仍须通过原事务的状态、PKCE 和 nonce 校验。如果事务和有效标记同时缺失，回调沿用门户失败入口 `/?login=failed`。

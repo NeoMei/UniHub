@@ -23,6 +23,18 @@ flowchart LR
 | 新 LLMRouter | 模型数据面和第一层定价。为接入应用提供统一 Key、协议与路由，采集渠道实际用量，按官方计量规则和渠道或模型倍率换算基础金额。管理控制台和内部接口走运维网络。 |
 | Lago OSS | 保留现有部署用于评估。企业确实需要标准 PDF、复杂计价或周期后付费时，先用开源版样张验证，再由 UniHub 异步同步已确认交易或单独的后付费用量。 |
 
+### 原生设备认证
+
+SuperWagie 原生登录窗口通过 `/api/device/native/*` 调用 UniHub JSON API。UniHub 服务端发起 Logto Experience 交互，完成 OIDC 授权码、PKCE、state、nonce 和 ID Token 校验，再创建 `portal_sessions` 记录。客户端接收设备 bearer，不接收门户 Cookie 或 CSRF 凭据。
+
+单账户登录直接签发 bearer。多账户登录和 MFA 使用 `native_device_authorizations` 中的短期一次性授权记录。随机 `authorizationId` 只以 SHA-256 散列保存，MFA 交互 CookieJar 和 PKCE 数据以部署会话密钥经 AES-256-GCM 加密。授权确认与 bearer 签发处于同一事务，重新校验应用、会话、用户和付款账户成员资格。签发的 `device_authorizations` 沿用现有 bearer 检查、应用撤权触发器、企业成员锁和 `device_profile_grants` 不变量。
+
+原生注册通过 `native_device_registrations` 持久化幂等记录。数据库 advisory lock 串行处理同一应用和幂等键，唯一约束防止跨进程重复执行。资料与密码分别计算 HMAC，数据库不保存密码或 OIDC code。已完成的创建、确定失败和未知结果均按原 HTTP 状态及 JSON 响应重放，原键可免密查询但资料必须一致。进程中断留下的未完成记录只能转为 `UNKNOWN`，避免自动重试造成重复账号。
+
+密码登录和注册通过 `native_device_requests` 实施每来源每分钟 30 次限额，来源使用真实 socket 地址的 keyed HMAC。限额事务同时清理过期的 `native_device_authorizations`，注册幂等记录不受影响。
+
+迁移 `014_native_device_auth.sql` 只增加原生授权、注册幂等及来源限额记录。旧设备码 API 和已签发设备继续使用原表及原校验路径。
+
 品牌反代独立运行，把 `/v1/models`、推理、流式 SSE、媒体、向量、重排序、OCR 及异步任务路由到 LLMRouter。门户与账户、商品、钱包和 Key 管理走 UniHub 业务进程。**门户与 `/v1/models` 共用 UniHub 的目录解析**。网关验 Key 后，用绑定的应用、付款账户与账区向 UniHub 请求已过滤目录。UniHub 将按应用、账户类型、地区发布的模型和用户当前权益，与 LLMRouter 实际启用且可计量的路由求交集。新预扣执行相同的资格检查。UniHub 重启期间，网关继续传输已授权预算内的在途响应并持久化待结算消息。新目录请求与预扣需要 UniHub 可用，故障时返回可重试错误。
 
 ```mermaid

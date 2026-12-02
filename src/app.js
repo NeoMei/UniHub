@@ -25,6 +25,7 @@ import {
   registerDeviceAuth, requireDeviceGrant, unavailableDevicePage,
 } from './device-auth.js';
 import { registerDeviceCommerce } from './device-commerce.js';
+import { registerNativeDeviceAuth } from './native-device-auth.js';
 import { registerCommerceRoutes } from './commerce/index.js';
 import { registerBillingRoutes } from './billing/index.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
@@ -156,6 +157,22 @@ export async function buildApp({
     routerAdminConfig,
   };
   registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write });
+  registerNativeDeviceAuth(app, pool, {
+    deviceAppId, issuer, callback, sessionKey, region,
+    createAttempt: async () => {
+      const capabilities = await fetchSignInExperience(issuer);
+      return { capabilities, ...await buildOidcAttempt(capabilities, deviceBrand) };
+    },
+    exchangeAuthorization: async ({ target, attempt }) => {
+      const response = await oidc.authorizationCodeGrant(client, new URL(target, origin), {
+        pkceCodeVerifier: attempt.verifier,
+        expectedState: attempt.state,
+        expectedNonce: attempt.nonce,
+      });
+      return response.claims();
+    },
+    createPortalSession: input => createSession(pool, input),
+  });
   registerSharedProfile(app, pool, { preHandler: requireDeviceGrant(pool) }, write);
   registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
