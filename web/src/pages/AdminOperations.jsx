@@ -407,7 +407,7 @@ function Subsystems({ session, onNavigate }) {
         result.checkedAt && formatDateTime(result.checkedAt)].filter(Boolean).join(' · ')])} />}</ReadState>
     </Panel>
     <div className="ops-grid">
-      <Panel title="Logto OSS" note="身份认证与 OIDC 发现" action={<Link href="/admin/integrations/subsystems/users" onNavigate={onNavigate}>统一用户目录</Link>}>
+      <Panel title="Logto OSS" note="身份认证与 OIDC 发现" action={<Link href="/admin/users" onNavigate={onNavigate}>统一用户目录</Link>}>
         <Fields entries={[
           ['LOGTO_ISSUER', data?.logto.issuer], ['LOGTO_CLIENT_ID', data?.logto.clientId],
           ['客户端密钥', mount(data?.logto.secretMounted)], ['登录回调', data?.origin && new URL('/auth/callback', data.origin).href],

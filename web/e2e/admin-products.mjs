@@ -1,19 +1,12 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { chromium } from 'playwright';
+import { withAdminPage } from './admin-browser.mjs';
 import { seedSuperWagie } from '../../src/seed/superwagie.js';
 import { seedDocFlow } from '../../src/seed/docflow.js';
 
-export async function verifyProductWorkflow({ app, pool, operator }) {
+export async function verifyProductWorkflow({ origin, pool, operator }) {
   await seedDocFlow(pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
-  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
-  try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await context.addCookies(Object.entries(operator.cookies).map(([name, value]) => ({ name, value: encodeURIComponent(value), domain: '127.0.0.1', path: '/' })));
-    const page = await context.newPage();
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+  await withAdminPage(operator, async page => {
     await page.goto(origin + '/admin/commerce');
     const appSelect = page.getByRole('combobox', { name: '应用', exact: true });
     await appSelect.selectOption({ label: 'DocFlow AI' });
@@ -21,7 +14,7 @@ export async function verifyProductWorkflow({ app, pool, operator }) {
     const button = (name, root = page) => root.getByRole('button', { name, exact: typeof name === 'string' });
     const card = name => page.locator('article').filter({ has: button('编辑 ' + name) });
     async function storefront() {
-      const res = await context.request.get(origin + '/api/storefront/products?appId=' + appId);
+      const res = await page.request.get(origin + '/api/storefront/products?appId=' + appId);
       assert.equal(res.status(), 200);
       return (await res.json()).storefronts[0];
     }
@@ -117,10 +110,7 @@ export async function verifyProductWorkflow({ app, pool, operator }) {
     const payload = (await request).postDataJSON();
     assert.equal(payload.tierId, 'ultra_yearly');
     assert.equal(payload.autoRenew, true);
-    assert.deepEqual(errors, []);
-  } finally {
-    await browser.close();
-  }
+  });
 }
 
 async function verifyPricingWorkflow(page, origin, appId, fixtureCsrf) {

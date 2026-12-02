@@ -76,7 +76,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
       const now = Math.floor(Date.now() / 1000);
       const payload = {
         iss: issuer, aud: clientId, sub: subject, iat: now, exp: now + 600,
-        nonce: attempt.searchParams.get('nonce'), name: subject, email: `${subject}@example.test`,
+        nonce: attempt.searchParams.get('nonce'), name: subject === 'end-user' ? '林舟' : subject, email: `${subject}@example.test`,
       };
       const parts = [{ alg: 'ES384', kid: 'fixture' }, payload].map((item) => Buffer.from(JSON.stringify(item)).toString('base64url'));
       const unsigned = parts.join('.');
@@ -222,22 +222,27 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     ['/admin', '运营总览'], ['/admin/apps', '接入应用管理'],
     [`/admin/apps/${appId}/products`, '商品卡配置'], [`/admin/apps/${appId}/routes`, '模型路由与售价'],
     ['/admin/reconciliation', '账务核对与巡检'], ['/admin/integrations/subsystems', '子系统对接'],
-    [billPath, 'Lago 组织账单'], ['/admin/integrations/subsystems/users', '统一用户目录'],
+    [billPath, 'Lago 组织账单'], ['/admin/users', '用户管理'], ['/admin/integrations/subsystems/users', '用户管理'],
     ['/admin/integrations/payments', '支付渠道配置'],
   ]);
   for (const [url, title] of operatorPages) {
     const page = await markup(url, op.cookies);
     assert.match(page, new RegExp('<h1[^>]*>' + title + '</h1>'), url);
-    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 7);
+    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 8);
+    if (title === '用户管理') {
+      assert.match(page, /<h2>组织与账号<\/h2><a href="\/admin\/users"[^>]*aria-current="page"/);
+    }
     assert.doesNotMatch(page, /切换付款账户/);
   }
   assert.match(await markup('/admin', member.cookies), /无运营管理权限/);
+  const userApi = '/api/admin/operations/users';
+  assert.match(await markup('/admin/users', member.cookies), /无运营管理权限/);
+  assert.equal((await app.inject({ url: userApi, cookies: member.cookies })).statusCode, 403);
   const grant = await app.inject({
     method: 'PUT', url: `/api/admin/apps/${appId}/operators/${member.user.id}`,
     cookies: op.cookies, headers: { 'x-csrf-token': op.csrf },
   });
   assert.ok(grant.statusCode < 300, grant.body);
-  const userApi = '/api/admin/operations/users';
   const orgApi = '/api/admin/operations/lago/organizations';
   const invoices = orgApi + '/' + secondOrg + '/invoices';
   for (const url of [userApi, orgApi, invoices]) {
@@ -248,6 +253,66 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   const directory = (await get(userApi)).json().users;
   assert.equal(directory.find(u => u.id === op.user.id).platformOperator, true);
   assert.equal(directory.find(u => u.id === member.user.id).operatorApps, 1);
+  const organization = async (owner, name) => {
+    const res = await app.inject({ method: 'POST', url: '/api/accounts/enterprises', cookies: owner.cookies,
+      headers: { 'x-csrf-token': owner.csrf }, payload: { name } });
+    assert.equal(res.statusCode, 201);
+    return res.json().accountId;
+  };
+  const studio = await organization(member, '星河工作室');
+  const lab = await organization(op, '远山实验室');
+  const membership = await app.inject({ method: 'PUT', url: `/api/accounts/${lab}/members/${member.user.id}`,
+    cookies: op.cookies, headers: { 'x-csrf-token': op.csrf },
+    payload: { role: 'admin', canRecharge: false, canPurchase: false, hasSeat: false } });
+  assert.equal(membership.statusCode, 204);
+
+  await t.test('用户目录按姓名、邮箱和完整 ID 搜索，返回企业角色与应用授权', async () => {
+    const search = (q, page = 1) => get(userApi + '?' + new URLSearchParams({ q, page }));
+    for (const q of [' 舟 ', 'END-USER@', member.user.id.toUpperCase()]) {
+      const response = await search(q);
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['cache-control'], 'private, no-store');
+      const { users, hasNext } = response.json();
+      assert.equal(hasNext, false);
+      assert.deepEqual(users.map(u => u.id), [member.user.id]);
+      assert.deepEqual(users[0].operatorAppIds, [appId]);
+      assert.deepEqual(users[0].memberships.sort((a, b) => a.id.localeCompare(b.id)), [
+        { id: studio, name: '星河工作室', role: 'owner' }, { id: lab, name: '远山实验室', role: 'admin' },
+      ].sort((a, b) => a.id.localeCompare(b.id)));
+    }
+    for (const q of [member.user.id.slice(0, 16), '%', '_']) {
+      assert.deepEqual((await search(q)).json(), { users: [], hasNext: false });
+    }
+    for (const query of ['q=a&q=b', 'q=%00', 'q=' + 'a'.repeat(321), 'page=0']) {
+      assert.equal((await get(userApi + '?' + query)).statusCode, 400);
+    }
+    const fixtures = await pool.query(`INSERT INTO users (id, name, email)
+      SELECT gen_random_uuid(), '分页用户' || n, '' FROM generate_series(1, 26) n RETURNING id`);
+    try {
+      const first = (await search('分页用户')).json();
+      const next = (await search('分页用户', 2)).json();
+      assert.equal(first.users.length, 25);
+      assert.equal(first.hasNext, true);
+      assert.equal(next.hasNext, false);
+      assert.deepEqual([...first.users, ...next.users].map(u => u.id), fixtures.rows.map(u => u.id).sort());
+    } finally {
+      await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [fixtures.rows.map(u => u.id)]);
+    }
+  });
+
+  await t.test('用户管理保留登录返回地址并强制校验授权写入权限', async () => {
+    const page = await markup('/admin/users');
+    assert.match(page, /href="\/login\?portal=admin%2Fusers"/);
+    assert.match(page, /href="\/register\?portal=admin%2Fusers"/);
+    assert.equal((await signIn('operator', 'admin/users')).returnTo, '/admin/users');
+    for (const method of ['PUT', 'DELETE']) {
+      const url = `/api/admin/apps/${appId}/operators/${member.user.id}`;
+      assert.equal((await app.inject({ method, url })).statusCode, 401);
+      assert.equal((await app.inject({ method, url, cookies: op.cookies })).statusCode, 403);
+      assert.equal((await app.inject({ method, url, cookies: member.cookies, headers: { 'x-csrf-token': member.csrf } })).statusCode, 403);
+    }
+    assert.deepEqual((await get(userApi + '?q=' + member.user.id)).json().users[0].operatorAppIds, [appId]);
+  });
   const connected = await get(orgApi);
   assert.equal(connected.headers['cache-control'], 'private, no-store');
   assert.deepEqual(connected.json(), { organizations: [{ id: firstOrg, name: '甲组织' }, { id: secondOrg, name: '乙组织' }], unavailableCount: 1 });
@@ -262,8 +327,8 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   const scopedPage = await markup('/admin', member.cookies);
   assert.match(scopedPage, /<h1[^>]*>商品卡配置<\/h1>/);
   assert.equal((scopedPage.match(/class="operator-nav-item"/g) ?? []).length, 2);
-  assert.doesNotMatch(scopedPage, /接入应用管理|切换付款账户|运营总览/);
-  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', billPath, '/admin/integrations/subsystems/users']) {
+  assert.doesNotMatch(scopedPage, /接入应用管理|切换付款账户|运营总览|组织与账号|用户管理/);
+  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', billPath, '/admin/users', '/admin/integrations/subsystems/users']) {
     assert.match(await markup(url, member.cookies), /无运营管理权限/);
   }
   assert.match(await markup('/admin/not-a-page', op.cookies), /未找到后台页面/);
@@ -290,8 +355,15 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   }
 
   if (process.env.UNIHUB_BROWSER_TEST === '1') {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const { withAdminPage } = await import('../web/e2e/admin-browser.mjs');
+    const { verifyUserWorkflow, verifyUserAccess } = await import('../web/e2e/admin-users.mjs');
+    await t.test('Chrome 用户管理搜索、授权回读和旧入口', () =>
+      withAdminPage(op, page => verifyUserWorkflow({ page, origin, member, appId })));
+    await t.test('Chrome 限制应用运营访问用户目录，并保留匿名登录入口', () =>
+      withAdminPage(member, page => verifyUserAccess(page, origin)));
     const { verifyProductWorkflow } = await import('../web/e2e/admin-products.mjs');
     await t.test('桌面后台商品发布、历史快照、深链和手机用户门户', () =>
-      verifyProductWorkflow({ app, pool, operator: op }));
+      verifyProductWorkflow({ origin, pool, operator: op }));
   }
 });
