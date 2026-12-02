@@ -30,6 +30,10 @@ export function buildPageUrl(basePath, form, extra = {}) {
   return basePath + (params.size ? `?${params}` : '');
 }
 
+export function authFormAction(path, form) {
+  return form.handoff ? buildPageUrl(path, form) : path;
+}
+
 const identifierMeta = {
   username: {
     tabLabel: '用户名',
@@ -263,7 +267,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 
   let formHtml;
   if (useCodeFlow) {
-    formHtml = `<form method="post" action="/auth/code/send">
+    formHtml = `<form method="post" action="${escape(authFormAction('/auth/code/send', form))}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <input type="hidden" name="intent" value="${registering ? 'register' : 'login'}">
 <input type="hidden" name="identifierType" value="${escape(identifierType)}">
@@ -273,7 +277,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 <small>继续即表示同意 UniHub 使用你的基本资料和邮箱识别账号。</small>
 <button type="submit">获取验证码</button></form>`;
   } else {
-    formHtml = `<form method="post" action="${currentPath}">
+    formHtml = `<form method="post" action="${escape(authFormAction(currentPath, form))}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <input type="hidden" name="identifierType" value="${escape(identifierType)}">
 <label for="${escape(inputName)}">${escape(meta.label)}</label>
@@ -286,7 +290,7 @@ ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.p
   }
 
   const recoveryForm = invalidCredentials && canSwitchAuthMode && !useCodeFlow && identifierValue
-    ? `<form method="post" action="/auth/code/send">
+    ? `<form method="post" action="${escape(authFormAction('/auth/code/send', form))}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <input type="hidden" name="intent" value="login">
 <input type="hidden" name="identifierType" value="${escape(identifierType)}">
@@ -351,7 +355,7 @@ export function renderForgotPasswordForm(form, message = '', { notice = '', iden
     heading: '找回密码',
     subtitle: '输入已注册的邮箱或手机号获取验证码，验证通过后即可设置新密码。',
     bodyHtml: `${tabsHtml}${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}
-<form method="post" action="/auth/code/send">
+<form method="post" action="${escape(authFormAction('/auth/code/send', form))}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <input type="hidden" name="intent" value="forgot_password">
 <input type="hidden" name="identifierType" value="${escape(activeType)}">
@@ -389,6 +393,8 @@ export function renderCodeVerifyForm({
   requirePassword = false,
   passwordPolicy,
   returnPath = '/login',
+  verifyAction = '/auth/code/verify',
+  resendAction = '/auth/code/resend',
 }, message = '', notice = '') {
   const isRegister = intent === 'register';
   const isForgot = intent === 'forgot_password';
@@ -413,14 +419,14 @@ export function renderCodeVerifyForm({
     bodyHtml: `${registered ? `<p role="status">账号已创建。${requirePassword ? '注册密码已保存。' : ''}</p>` : ''}
 ${verified && field === 'password' ? '<p>可以直接修改密码，无需重新获取验证码。</p>' : ''}
 ${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message && field !== 'password' ? `<p role="alert">${escape(message)}</p>` : ''}
-<form method="post" action="/auth/code/verify">
+<form method="post" action="${escape(verifyAction)}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 ${account}
 ${verified ? '' : `<label for="verify-code">验证码</label>
 <input id="verify-code" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>`}
 ${passwordFields}
 <button type="submit">${submitLabel}</button></form>
-${verified ? '' : `<form method="post" action="/auth/code/resend">
+${verified ? '' : `<form method="post" action="${escape(resendAction)}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <button type="submit" class="button-secondary">重新发送验证码</button></form>`}
 <p><a href="${escape(returnPath)}">${registered ? '前往登录页' : '返回修改账号'}</a></p>`,
@@ -432,13 +438,13 @@ const mfaFactorLabels = new Map([
   ['BackupCode', '备用恢复码'],
 ]);
 
-export function renderMfaForm({ csrf, factors, loginUrl = '/login' }, message = '') {
+export function renderMfaForm({ csrf, factors, loginUrl = '/login', action = '/login/mfa' }, message = '') {
   const options = factors.map((factor) => `<option value="${escape(factor)}">${escape(mfaFactorLabels.get(factor) ?? factor)}</option>`).join('');
   return renderIdentityShell({
     title: '两步验证 · UniHub',
     heading: '两步验证',
     bodyHtml: `${message ? `<p role="alert">${escape(message)}</p>` : ''}
-<form method="post" action="/login/mfa">
+<form method="post" action="${escape(action)}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 ${factors.length > 1
       ? `<label for="mfa-factor">验证方式</label><select id="mfa-factor" name="factor">${options}</select>`

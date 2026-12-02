@@ -41,6 +41,7 @@ import {
   verifyMfaWithLogto,
 } from './logto-experience.js';
 import {
+  authFormAction,
   buildPageUrl,
   renderCodeVerifyForm,
   renderForgotPasswordForm,
@@ -251,6 +252,24 @@ export async function buildApp({
     return { handoff, returnTo };
   }
 
+  // A stale POST can only start a new GET. It cannot authenticate or resume a
+  // verification. Revalidate the registered application and callback first.
+  async function restartForm(request, reply, path, original) {
+    if (request.headers.origin && request.headers.origin !== origin.origin) {
+      return reply.code(403).send({ error: 'invalid_request' });
+    }
+    const context = Object.keys(request.query).length
+      ? await resolveAuthContext(request, reply) : original ?? {};
+    if (context) return reply.redirect(buildPageUrl(path, context), 303);
+  }
+
+  function verificationActions(context) {
+    return {
+      verifyAction: authFormAction('/auth/code/verify', context),
+      resendAction: authFormAction('/auth/code/resend', context),
+    };
+  }
+
   function pickAuthSelection({ registering, capabilities, query }) {
     const requestedMethod = typeof query?.method === 'string' ? query.method : '';
     const requestedMode = typeof query?.mode === 'string' ? query.mode : '';
@@ -322,7 +341,7 @@ export async function buildApp({
     const session = await readSession(pool, request.session.get('sessionId'));
     if (session && !deviceReturn) {
       if (!handoff) return reply.redirect(returnTo);
-      const target = await issueAppLogin(pool, session.id, handoff);
+      const target = await issueAppLogin(pool, session.id, handoff, request.session.get('wikiRegistration'));
       return target ? reply.redirect(target, 303) : reply.code(400).send({ error: 'invalid_app_login' });
     }
 
@@ -382,7 +401,7 @@ export async function buildApp({
     const form = request.session.get('form');
     const registering = request.routeOptions.url === '/register';
     if (!form || form.expiresAt <= Date.now()) {
-      return reply.redirect(registering ? '/register' : '/login', 303);
+      return restartForm(request, reply, registering ? '/register' : '/login', form);
     }
     if (form.registering !== registering || request.body?.csrf !== form.csrf ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
@@ -475,7 +494,7 @@ export async function buildApp({
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
-      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', form) }));
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', form), action: authFormAction('/login/mfa', form) }));
     }
     request.session.regenerate();
     request.session.set('login', {
@@ -501,7 +520,7 @@ export async function buildApp({
     const intent = typeof request.body?.intent === 'string' ? request.body.intent : '';
     const fallbackPath = intent === 'register' ? '/register' : intent === 'forgot_password' ? '/forgot-password' : '/login';
     if (!form || form.expiresAt <= Date.now()) {
-      return reply.redirect(fallbackPath, 303);
+      return restartForm(request, reply, fallbackPath, form);
     }
     if (request.body?.csrf !== form.csrf || form.intent !== intent || !intentToEvent.has(intent) ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
@@ -595,6 +614,7 @@ export async function buildApp({
     request.session.set('verify', { verifyId, csrf: verifyCsrf, expiresAt, intent });
     return reply.type('text/html; charset=utf-8').send(renderCodeVerifyForm({
       csrf: verifyCsrf,
+      ...verificationActions(form),
       intent,
       identifierType,
       identifierValue: display,
@@ -614,6 +634,9 @@ export async function buildApp({
     const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
     if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
       if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
+      if (request.query.app_id || request.query.return_to || request.query.portal) {
+        return restartForm(request, reply, '/login');
+      }
       return reply.code(410).type('text/html; charset=utf-8')
         .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent, pending?.returnPath));
     }
@@ -624,6 +647,7 @@ export async function buildApp({
     const renderVerify = (status, message = '', notice = '') => reply.code(status).type('text/html; charset=utf-8')
       .send(renderCodeVerifyForm({
         csrf: sessionVerify.csrf,
+        ...verificationActions(pending),
         verified: Boolean(pending.progress.verifiedId),
         registered: isCreatedRegistration(pending),
         intent: pending.intent,
@@ -664,6 +688,9 @@ export async function buildApp({
     const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
     if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
       if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
+      if (request.query.app_id || request.query.return_to || request.query.portal) {
+        return restartForm(request, reply, '/login');
+      }
       return reply.code(410).type('text/html; charset=utf-8')
         .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent, pending?.returnPath));
     }
@@ -674,6 +701,7 @@ export async function buildApp({
     const renderError = (status, message, field = '') => reply.code(status).type('text/html; charset=utf-8')
       .send(renderCodeVerifyForm({
         csrf: sessionVerify.csrf,
+        ...verificationActions(pending),
         field: pending.requirePassword ? field : '',
         verified: Boolean(pending.progress.verifiedId),
         registered: isCreatedRegistration(pending),
@@ -730,6 +758,10 @@ export async function buildApp({
       pending.busy = false;
     }
 
+    // Only the completed email registration from this app can provision a
+    // fresh local profile. Confirm the subject's email again at the callback.
+    const wikiRegistrationEmail = wikiLogin && pending.handoff?.appId === wikiLogin.appId &&
+      pending.intent === 'register' && pending.identifierType === 'email' ? pending.identifierValue : undefined;
     pendingVerification.delete(sessionVerify.verifyId);
     if (result.resetComplete) {
       request.session.delete();
@@ -743,18 +775,18 @@ export async function buildApp({
       const expiresAt = Date.now() + loginLifetime;
       const mfaCsrf = oidc.randomState();
       const mfaId = saveBoundedEntry(pendingMfa, {
-        jar: result.mfaRequired.jar, authorization: pending.authorization,
+        jar: result.mfaRequired.jar, authorization: pending.authorization, wikiRegistrationEmail, wikiProof: pending.wikiProof,
         verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
         handoff: pending.handoff, returnTo: pending.returnTo, factors, expiresAt,
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
-      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', pending) }));
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', pending), action: authFormAction('/login/mfa', pending) }));
     }
     request.session.regenerate();
     request.session.set('login', {
       verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
-      wikiProof: pending.wikiProof, handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
+      wikiRegistrationEmail, wikiProof: pending.wikiProof, handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
   });
@@ -765,7 +797,7 @@ export async function buildApp({
     const pending = sessionMfa?.mfaId ? pendingMfa.get(sessionMfa.mfaId) : null;
     if (!sessionMfa || !pending || pending.expiresAt <= Date.now()) {
       if (sessionMfa?.mfaId) pendingMfa.delete(sessionMfa.mfaId);
-      return reply.redirect('/login', 303);
+      return restartForm(request, reply, '/login', pending);
     }
     if (request.body?.csrf !== sessionMfa.csrf ||
         (request.headers.origin && request.headers.origin !== origin.origin)) {
@@ -776,7 +808,7 @@ export async function buildApp({
       return reply.code(403).send({ error: 'invalid_request' });
     }
     const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
-      .send(renderMfaForm({ csrf: sessionMfa.csrf, factors: pending.factors, loginUrl: buildPageUrl('/login', pending) }, message));
+      .send(renderMfaForm({ csrf: sessionMfa.csrf, factors: pending.factors, loginUrl: buildPageUrl('/login', pending), action: authFormAction('/login/mfa', pending) }, message));
     if (typeof code !== 'string' || !code.trim()) {
       return renderError(422, '请输入两步验证码。');
     }
@@ -793,6 +825,7 @@ export async function buildApp({
     request.session.regenerate();
     request.session.set('login', {
       verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
+      wikiRegistrationEmail: pending.wikiRegistrationEmail, wikiProof: pending.wikiProof,
       handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
@@ -803,10 +836,12 @@ export async function buildApp({
     const responseUrl = new URL(callback);
     responseUrl.search = new URL(request.url, origin).search;
     const states = responseUrl.searchParams.getAll('state');
-    if (!attempt || Date.now() >= attempt.expiresAt || states.length !== 1 || states[0] !== attempt.state) {
+    if (!attempt || states.length !== 1 || states[0] !== attempt.state) {
       return reply.redirect('/?login=failed', 303);
     }
 
+    const failedLogin = attempt.handoff ? buildPageUrl('/login', attempt) : '/?login=failed';
+    if (Date.now() >= attempt.expiresAt) return reply.redirect(failedLogin, 303);
     request.session.regenerate();
     let claims;
     let verifiedEmail;
@@ -817,21 +852,21 @@ export async function buildApp({
         expectedNonce: attempt.nonce,
       });
       claims = response.claims();
-      if (attempt.wikiProof && claims?.sub) {
+      if ((attempt.wikiProof || attempt.wikiRegistrationEmail) && claims?.sub) {
         const profile = await oidc.fetchUserInfo(client, response.access_token, claims.sub);
         if (profile.email_verified === true && typeof profile.email === 'string') verifiedEmail = profile.email.toLowerCase();
       }
     } catch {
-      return reply.redirect('/?login=failed', 303);
+      return reply.redirect(failedLogin, 303);
     }
 
     if (!claims || claims.iss !== issuer.href || typeof claims.sub !== 'string' || !claims.sub || claims.sub.includes('\0')) {
-      return reply.redirect('/?login=failed', 303);
+      return reply.redirect(failedLogin, 303);
     }
     const proof = attempt.wikiProof;
     if (proof && (!wikiLogin || attempt.handoff?.appId !== wikiLogin.appId ||
         verifiedEmail !== proof.sourceEmail.toLowerCase() || !await wikiLogin.stillEligible(proof))) {
-      return reply.redirect('/?login=failed', 303);
+      return reply.redirect(failedLogin, 303);
     }
     const rawName = [claims.name, claims.username, claims.preferred_username].find(v => typeof v === 'string' && v.trim());
     const sessionId = await createSession(pool, {
@@ -840,9 +875,13 @@ export async function buildApp({
       csrf: oidc.randomState(), lifetime: sessionLifetime,
     });
     request.session.set('sessionId', sessionId);
+    if (wikiLogin && attempt.handoff?.appId === wikiLogin.appId && verifiedEmail &&
+        verifiedEmail === attempt.wikiRegistrationEmail?.toLowerCase()) {
+      request.session.set('wikiRegistration', { appId: wikiLogin.appId, email: verifiedEmail });
+    }
     if (!attempt.handoff) return reply.redirect(attempt.returnTo ?? '/', 303);
-    const target = await issueAppLogin(pool, sessionId, attempt.handoff);
-    return target ? reply.redirect(target, 303) : reply.redirect('/?login=failed', 303);
+    const target = await issueAppLogin(pool, sessionId, attempt.handoff, request.session.get('wikiRegistration'));
+    return target ? reply.redirect(target, 303) : reply.code(400).send({ error: 'invalid_app_login' });
   });
 
   app.post('/logout', async (request, reply) => {

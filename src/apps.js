@@ -103,16 +103,16 @@ export function appHandoffReturnUrl(handoff) {
   return `${handoff.redirectUri}${separator}${new URLSearchParams({ state: handoff.state })}`;
 }
 
-export async function issueAppLogin(pool, sessionId, { appId, redirectUri, state }) {
+export async function issueAppLogin(pool, sessionId, { appId, redirectUri, state }, registration) {
   const code = randomBytes(32).toString('base64url');
   const issued = await transaction(pool, async (connection) => {
     const { rowCount } = await connection.query(`
-      INSERT INTO app_login_codes (code_hash, app_id, session_id, redirect_uri, expires_at)
-      SELECT $1, a.id, s.id, $4, statement_timestamp() + interval '2 minutes'
+      INSERT INTO app_login_codes (code_hash, app_id, session_id, redirect_uri, registration_email, expires_at)
+      SELECT $1, a.id, s.id, $4, $5, statement_timestamp() + interval '2 minutes'
       FROM apps a CROSS JOIN portal_sessions s
       WHERE a.id = $2 AND a.enabled AND $4 = ANY(a.redirect_uris)
         AND s.id = $3 AND s.revoked_at IS NULL AND s.expires_at > statement_timestamp()
-      FOR SHARE OF a, s`, [hash(code), appId, sessionId, redirectUri]);
+      FOR SHARE OF a, s`, [hash(code), appId, sessionId, redirectUri, registration?.appId === appId ? registration.email : null]);
     if (rowCount !== 1) return false;
     await connection.query(`
       INSERT INTO user_app_authorizations (user_id, app_id, first_authorized_at, last_authorized_at, revoked_at)
@@ -153,7 +153,7 @@ async function exchange(pool, credentials, body) {
 
     const codeHash = hash(code);
     const { rows: [session] } = await connection.query(`
-      SELECT s.id, i.user_id AS "userId", w.local_id AS "localUserId"
+      SELECT s.id, i.user_id AS "userId", w.local_id AS "localUserId", c.registration_email AS "registrationEmail"
       FROM app_login_codes c
       JOIN apps a ON a.id = c.app_id
       JOIN portal_sessions s ON s.id = c.session_id
@@ -167,7 +167,7 @@ async function exchange(pool, credentials, body) {
     const { rowCount } = await connection.query(`
       UPDATE app_login_codes SET used_at = statement_timestamp()
       WHERE code_hash = $1 AND used_at IS NULL AND expires_at > statement_timestamp()`, [codeHash]);
-    return rowCount === 1 ? { status: 200, userId: session.userId, localUserId: session.localUserId } : { status: 400 };
+    return rowCount === 1 ? { status: 200, userId: session.userId, localUserId: session.localUserId, registrationEmail: session.registrationEmail } : { status: 400 };
   });
 }
 
@@ -330,6 +330,7 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator) {
     const result = await exchange(pool, readCredentials(request.headers.authorization), request.body);
     if (result.status === 401) reply.header('www-authenticate', 'Basic realm="UniHub apps"');
     if (result.status !== 200) return reply.code(result.status).send(invalidLogin);
-    return { userId: result.userId, ...(result.localUserId ? { localUserId: result.localUserId } : {}) };
+    return { userId: result.userId, ...(result.localUserId ? { localUserId: result.localUserId } : {}),
+      ...(result.registrationEmail ? { registrationEmail: result.registrationEmail } : {}) };
   });
 }
