@@ -135,8 +135,6 @@ async function confirmDevice(db, request, sessionKey) {
   [session.userId, request.server.deviceAppId]);
   if (shareProfile === 'true') {
     await db.query('INSERT INTO device_profile_grants (user_id, app_id) VALUES ($1, $2) ON CONFLICT (user_id, app_id) DO UPDATE SET authorized_at = statement_timestamp()', [session.userId, request.server.deviceAppId]);
-  } else {
-    await db.query('DELETE FROM device_profile_grants WHERE user_id = $1 AND app_id = $2', [session.userId, request.server.deviceAppId]);
   }
   return { status: 200, html: renderDeviceResult('已授权。请回到犇马继续。') };
 }

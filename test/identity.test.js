@@ -525,6 +525,8 @@ test('shared profile writes use the live device grant without revoking its sessi
   assert.equal(refused.json().error, 'profile_sharing_required');
   const oldRead = await app.inject({ url: '/api/device/profile', headers: { authorization: 'Bearer ' + accessToken } });
   assert.equal(oldRead.statusCode, 200);
+  const stillAllowed = await app.inject({ method: 'PATCH', url: '/api/device/profile', payload: { displayName: 'Original device still allowed' }, headers: { authorization: 'Bearer ' + accessToken } });
+  assert.equal(stillAllowed.statusCode, 200, stillAllowed.body);
 });
 
 test('fresh portal session selects an eligible enterprise on the device form and receives its catalog', async t => {

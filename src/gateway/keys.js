@@ -155,6 +155,7 @@ export function createDeviceKeyHandlers(pool, { region, currency, routerAdminCon
       const material = generateKeyMaterial();
       const created = await transaction(pool, async connection => {
         await lock(request.deviceGrant, connection);
+        await connection.query('SELECT id FROM accounts WHERE id = $1 FOR SHARE', [accountId]);
         const { rows: [existing] } = await connection.query('SELECT * FROM model_api_keys WHERE id = $1 AND account_id = $2 AND user_id = $3 AND app_id = $4 AND status = $5 FOR UPDATE', [request.params.keyId, accountId, userId, appId, 'active']);
         if (!existing) throw new BillingError('key_not_found', 404);
         await verifyKeySubjectAccess(connection, { accountId, appId, userId });
