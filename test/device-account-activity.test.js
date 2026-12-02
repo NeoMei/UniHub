@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import pg from 'pg';
 import { migrateDatabase } from '../src/database.js';
 import { registerDeviceAccountActivity } from '../src/device-account-activity.js';
+import { applyDeclarativeSeed } from '../src/seed/apply-seed.js';
 import { randomBytes, createHash } from 'node:crypto';
 
 test('device keys are scoped to the authorized app and payer; usage comes only from the current subject ledger', async t => {
@@ -32,11 +33,6 @@ test('device keys are scoped to the authorized app and payer; usage comes only f
   app.decorateRequest('auth', null);
   app.decorate('deviceAppId', appId);
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_request, body, done) => done(null, Object.fromEntries(new URLSearchParams(body))));
-  app.addHook('preHandler', async (request, reply) => {
-    if (request.headers.authorization !== 'Bearer ' + token) return reply.code(401).send({ error: 'invalid_token' });
-    request.deviceGrant = { accountId, appId, userId, lockForWrite: async () => {} };
-    request.auth = { activeAccountId: accountId, userId };
-  });
   registerDeviceAccountActivity(app, pool, { region: 'cn', currency: 'CNY', routerAdminConfig: {} });
   t.after(() => app.close());
   const req = (method, path, payload) => app.inject({ method, url: '/api/device/' + path, ...(payload === undefined ? {} : { payload }), headers: { authorization: 'Bearer ' + token } });
@@ -69,5 +65,21 @@ test('device keys are scoped to the authorized app and payer; usage comes only f
   assert.equal(ledger.summary.settled, 1);
   assert.equal(ledger.entries[0].usage.modelId, 'fixture-model');
   assert.equal((await req('GET', 'activity')).json().accountId, accountId);
+  const seeded = await applyDeclarativeSeed(pool, {
+    appName: 'Commerce fixture', appDescription: 'Fixture', redirectUris: ['https://example.test/callback'],
+    operatorUserId: userId, region: 'cn', currency: 'CNY',
+    personalCards: [{ tierId: 'pack', tierRank: 1, productType: 'credit_pack', display: { name: 'Pack', benefits: [] }, rule: { priceMinor: 50, packCredits: 2, validDays: 30, packEligibility: 'any_user' } }],
+  });
+  const versionId = (await pool.query('SELECT id FROM commerce_versions WHERE app_id = $1', [seeded.app.id])).rows[0].id;
+  const ownOrder = randomUUID(), otherOrder = randomUUID();
+  for (const [id, buyer, paid] of [[ownOrder, userId, 7000], [otherOrder, otherUserId, 9900]]) {
+    await pool.query('INSERT INTO commerce_orders (id,order_no,account_id,buyer_user_id,app_id,order_type,commerce_version_id,card_tier_id,region,currency,paid_minor,snapshot_json,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)', [id, id, accountId, buyer, appId, 'credit_pack', versionId, 'pack', 'cn', 'CNY', paid, {}, 'confirmed']);
+    await pool.query('INSERT INTO cash_ledger_entries (id,account_id,region,currency,entry_type,delta_minor,balance_after_minor,arrears_after_minor,ref_type,ref_id,idempotency_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [randomUUID(), accountId, 'cn', 'CNY', 'purchase', -paid, 20000, 0, 'commerce_order', id, id]);
+  }
+  const recharge = randomUUID();
+  await pool.query('INSERT INTO payment_orders (id,account_id,initiator_user_id,region,currency,provider,merchant_id,amount_minor,device_app_id,device_topup_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [recharge, accountId, userId, 'cn', 'CNY', 'wechat', 'fixture', 20000, appId, randomUUID()]);
+  await pool.query('INSERT INTO cash_ledger_entries (id,account_id,region,currency,entry_type,delta_minor,balance_after_minor,arrears_after_minor,ref_type,ref_id,idempotency_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [randomUUID(), accountId, 'cn', 'CNY', 'recharge', 20000, 20000, 0, 'payment_order', recharge, randomUUID()]);
+  const scoped = (await req('GET', 'activity')).json().summary;
+  assert.deepEqual([scoped.spent, scoped.toppedUp], ['7000', '20000']);
   assert.ok(grantedApps.has(appId));
 });

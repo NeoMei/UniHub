@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { BillingError } from './billing/errors.js';
 import { sendBillingError } from './billing/errors.js';
+import { transaction } from './database.js';
 
 const MAX_AVATAR_BYTES = 512 * 1024;
 const denied = (code, status = 400) => { throw new BillingError(code, status); };
@@ -21,6 +22,12 @@ async function hasSharingGrant(db, userId, appId) {
   return Boolean(grant);
 }
 
+async function requireProfileWrite(db, grant) {
+  await grant.lockForWrite(db);
+  if (!grant.profileSharing || !grant.appAuthorized) denied('profile_sharing_required', 403);
+  if (!await hasSharingGrant(db, grant.userId, grant.appId)) denied('profile_sharing_required', 403);
+}
+
 export function registerSharedProfile(app, pool, auth, write) {
   const profileWrite = auth;
   const writeRoute = async (request, reply, operation) => {
@@ -32,9 +39,10 @@ export function registerSharedProfile(app, pool, auth, write) {
     const grant = request.deviceGrant;
     if (Object.keys(request.body ?? {}).some(key => key !== 'displayName')) denied('invalid_request');
     const name = displayName(request.body?.displayName);
-    await grant.lockForWrite(pool);
-    if (!await hasSharingGrant(pool, grant.userId, grant.appId)) denied('profile_sharing_required', 403);
-    await pool.query('UPDATE users SET name = $2, display_name_customized = true, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1', [grant.userId, name]);
+    await transaction(pool, async db => {
+      await requireProfileWrite(db, grant);
+      await db.query('UPDATE users SET name = $2, display_name_customized = true, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1', [grant.userId, name]);
+    });
     return serialize(pool, grant.userId);
   }));
   app.put('/api/device/profile/avatar', { ...profileWrite, bodyLimit: 1024 * 1024 }, (request, reply) => writeRoute(request, reply, async () => {
@@ -49,9 +57,10 @@ export function registerSharedProfile(app, pool, auth, write) {
         .rotate().resize({ width: 256, height: 256, fit: 'cover' })
         .toColorspace('srgb').png({ compressionLevel: 9 }).toBuffer();
     } catch { denied('invalid_avatar'); }
-    await grant.lockForWrite(pool);
-    if (!await hasSharingGrant(pool, grant.userId, grant.appId)) denied('profile_sharing_required', 403);
-    await pool.query('UPDATE users SET avatar_bytes = $2, avatar_content_type = $3, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1', [grant.userId, avatar, 'image/png']);
+    await transaction(pool, async db => {
+      await requireProfileWrite(db, grant);
+      await db.query('UPDATE users SET avatar_bytes = $2, avatar_content_type = $3, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1', [grant.userId, avatar, 'image/png']);
+    });
     return serialize(pool, grant.userId);
   }));
   app.get('/api/device/profile/avatar', auth, async (request, reply) => {

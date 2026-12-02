@@ -23,7 +23,12 @@ export function registerDeviceAccountActivity(app, pool, { region, currency, rou
     const { rows: entries } = ids.length ? await pool.query(`SELECT ref_id AS "holdId", entry_type AS "entryType", delta_available_units AS "deltaAvailable",
       delta_settled_units AS "deltaSettled", delta_held_units AS "deltaHeld", delta_expired_units AS "deltaExpired", created_at AS "createdAt"
       FROM credit_ledger_entries WHERE account_id = $1 AND app_id = $2 AND ref_id = ANY($3::text[]) ORDER BY created_at ASC`, [accountId, appId, ids]) : { rows: [] };
-    const { rows: cash } = await pool.query('SELECT entry_type AS type, sum(delta_minor)::text AS "deltaMinor" FROM cash_ledger_entries WHERE account_id = $1 GROUP BY entry_type', [accountId]);
+    const { rows: cash } = await pool.query(`SELECT l.entry_type AS type, sum(l.delta_minor)::text AS "deltaMinor"
+      FROM cash_ledger_entries l
+      LEFT JOIN commerce_orders o ON l.ref_type = 'commerce_order' AND l.ref_id = o.id
+      LEFT JOIN payment_orders p ON l.ref_type = 'payment_order' AND l.ref_id = p.id
+      WHERE l.account_id = $1 AND ((o.buyer_user_id = $2 AND o.app_id = $3) OR (p.initiator_user_id = $2 AND p.device_app_id = $3))
+      GROUP BY l.entry_type`, [accountId, userId, appId]);
     const ledgerEntries = entries.map(row => ({ ...row, deltaAvailable: row.deltaAvailable.toString(), deltaSettled: row.deltaSettled.toString(), deltaHeld: row.deltaHeld.toString(), deltaExpired: row.deltaExpired.toString() }));
     const usage = holds.map(row => ({ ...row, authorizedUnits: row.authorizedUnits.toString(), settledUnits: row.settledUnits.toString(), entries: ledgerEntries.filter(entry => entry.holdId === row.id) }));
     const charged = cash.filter(row => row.type !== 'recharge' && !row.deltaMinor.startsWith('-')).reduce((sum, row) => sum + BigInt(row.deltaMinor), 0n);

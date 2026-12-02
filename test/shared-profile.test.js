@@ -35,7 +35,7 @@ async function fixture(t) {
   registerSharedProfile(app, pool, { preHandler: async (request, reply) => {
     const token = request.headers.authorization;
     if (token !== 'first-app' && token !== 'second-app' && token !== 'other-user') return reply.code(401).send({ error: 'invalid_token' });
-    request.deviceGrant = { userId: token === 'other-user' ? otherUserId : userId, appId: token === 'second-app' ? otherAppId : appId, lockForWrite: async () => {} };
+    request.deviceGrant = { userId: token === 'other-user' ? otherUserId : userId, appId: token === 'second-app' ? otherAppId : appId, profileSharing: true, appAuthorized: true, lockForWrite: async () => {} };
   } }, { preHandler: [async (request, reply) => {
     if (request.headers['x-csrf'] !== 'valid') return reply.code(403).send({ error: 'invalid_csrf' });
   }] });
@@ -86,3 +86,4 @@ test('existing users and insufficient grants preserve working commerce credentia
   assert.equal((await req('PATCH', '', { displayName: 'Still not authorized' }, 'other-user')).json().error, 'profile_sharing_required');
   assert.equal((await pool.query('SELECT profile_version FROM users WHERE id = $1', [userId])).rows[0].profile_version.toString(), '2');
 });
+

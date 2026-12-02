@@ -506,6 +506,16 @@ test('shared profile writes use the live device grant without revoking its sessi
   assert.equal((await bearer(accessToken)).statusCode, 200);
   const { rows: [grant] } = await pool.query('SELECT user_id,app_id FROM device_profile_grants');
   assert.ok(grant);
+  const olderToken = accessToken;
+  const declined = await begin();
+  const declinedReview = await decide(declined, 'review');
+  await decide(declined, 'approve', { payerConfirmation: payerConfirmation(declinedReview) });
+  const declinedToken = (await poll(declined)).json().accessToken;
+  const refused = await app.inject({ method: 'PATCH', url: '/api/device/profile', payload: { displayName: 'Must not write' }, headers: { authorization: 'Bearer ' + declinedToken } });
+  assert.equal(refused.statusCode, 403);
+  assert.equal(refused.json().error, 'profile_sharing_required');
+  const oldRead = await app.inject({ url: '/api/device/profile', headers: { authorization: 'Bearer ' + accessToken } });
+  assert.equal(oldRead.statusCode, 200);
 });
 
 test('fresh portal session selects an eligible enterprise on the device form and receives its catalog', async t => {

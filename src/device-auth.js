@@ -195,13 +195,14 @@ export function requireDeviceGrant(pool) {
     if (token) {
       const { rows: [grant] } = await pool.query(`
         SELECT d.id AS "grantId", d.app_id AS "appId", d.account_id AS "accountId", d.user_id AS "userId",
-          COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, LEAST(s.expires_at, d.expires_at) AS "expiresAt"
+          COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, LEAST(s.expires_at, d.expires_at) AS "expiresAt",
+          COALESCE(d.profile_sharing, false) AS "profileSharing", ua.revoked_at IS NULL AS "appAuthorized"
         ${liveGrantFrom}
         WHERE d.access_token_hash = $1 AND d.app_id = $2 AND d.state = 'issued' AND d.expires_at > statement_timestamp()`,
       [hash(token), request.server.deviceAppId]);
       if (grant) {
         request.deviceGrant = { ...grant, expiresAt: grant.expiresAt.toISOString(),
-          lockForWrite: db => lockDeviceGrant(db, grant.grantId) };
+          lockForWrite: db => lockDeviceGrant(db, grant.grantId), appAuthorized: grant.appAuthorized };
         return;
       }
     }
