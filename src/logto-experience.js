@@ -6,11 +6,12 @@ const SIGN_IN_EXP_TTL_MS = 30_000;
 const signInExpCache = new Map();
 
 export class ExperienceError extends Error {
-  constructor(status, message, code = '', field = '') {
+  constructor(status, message, code = '', field = '', issues = []) {
     super(message);
     this.status = status;
     this.code = code;
     this.field = field;
+    this.issues = issues;
   }
 }
 
@@ -238,7 +239,7 @@ function mapExperienceError(status, payload, { event = 'SignIn', identifierType 
     const issues = code === 'password.rejected' && Array.isArray(data) ? data : [{ code, interpolation: data }];
     const messages = new Set(issues.map(passwordIssueMessage).filter(Boolean));
     if (!messages.size) messages.add('密码未通过安全检查，请尝试使用密码管理器生成的新密码。');
-    return new ExperienceError(422, [...messages].join('\n'), code, 'password');
+    return new ExperienceError(422, [...messages].join('\n'), code, 'password', issues);
   }
   if (code === 'verification_code.expired' || code === 'verification_code.not_found') {
     return new ExperienceError(422, '验证码已过期或不存在，请重新获取。', code);
@@ -344,6 +345,8 @@ export async function authenticateWithLogto({
   username,
   identifier,
   password,
+  email,
+  displayName,
 }) {
   const event = registering ? 'Register' : 'SignIn';
   const value = identifier ?? username;
@@ -361,6 +364,12 @@ export async function authenticateWithLogto({
   const { verificationId } = await verification.json();
   if (!verificationId || typeof verificationId !== 'string') throw upstreamError();
   await api('POST', '/identification', { verificationId }, context);
+  if (registering && displayName !== undefined) {
+    await api('POST', '/profile', { type: 'name', value: displayName }, context);
+  }
+  if (registering && email !== undefined) {
+    await api('POST', '/profile', { type: 'primaryEmail', value: email }, context);
+  }
   const submitted = await send(new URL(endpoint.href + '/submit'), 'POST');
   if (submitted.status === 403 && !registering) {
     const body = await submitted.json().catch(() => null);
