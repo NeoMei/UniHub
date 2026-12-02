@@ -16,7 +16,10 @@ import {
   readAppLogin,
   registerAppRoutes,
 } from './apps.js';
-import { deviceVerificationReturnTo, readDeviceChallenge, registerDeviceAuth, requireDeviceGrant, unavailableDevicePage } from './device-auth.js';
+import {
+  deviceCallbackState, deviceVerificationReturnTo, isDeviceCallbackState, readDeviceChallenge,
+  registerDeviceAuth, requireDeviceGrant, unavailableDevicePage,
+} from './device-auth.js';
 import { registerDeviceCommerce } from './device-commerce.js';
 import { registerCommerceRoutes } from './commerce/index.js';
 import { registerBillingRoutes } from './billing/index.js';
@@ -296,9 +299,10 @@ export async function buildApp({
     return { identifierType: chosen.identifier, authMode };
   }
 
-  async function buildOidcAttempt(capabilities) {
+  async function buildOidcAttempt(capabilities, brand) {
     const verifier = oidc.randomPKCECodeVerifier();
-    const state = oidc.randomState();
+    const randomState = oidc.randomState();
+    const state = brand === deviceBrand ? deviceCallbackState(sessionKey, deviceAppId, randomState) : randomState;
     const nonce = oidc.randomNonce();
     const phoneEnabled = capabilities.signUp.identifiers.includes('phone')
       || capabilities.signIn.methods.some((m) => m.identifier === 'phone')
@@ -460,7 +464,7 @@ export async function buildApp({
       return renderError(422, '两次输入的密码不一致，请重新输入。', 'password');
     }
 
-    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
+    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities, brand);
     let result;
     try {
       result = await authenticateWithLogto({
@@ -571,7 +575,7 @@ export async function buildApp({
 
   async function sendVerification(request, reply, { form, brand, capabilities, intent, identifierType, value, display, wikiProof, registrationPassword, passwordNotice, renderError }) {
     const interactionEvent = intentToEvent.get(intent);
-    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
+    const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities, brand);
     let flow;
     try {
       flow = await startVerificationCodeFlow({
@@ -847,12 +851,15 @@ export async function buildApp({
     const attempt = request.session.get('login');
     const brand = await identityBrand(reply, attempt?.returnTo);
     if (!brand) return;
-    const failed = () => brand === deviceBrand
-      ? reply.code(400).type('text/html').send(renderDeviceResult('登录未完成。请回到犇马重新登录。'))
-      : reply.redirect('/?login=failed', 303);
     const responseUrl = new URL(callback);
     responseUrl.search = new URL(request.url, origin).search;
     const states = responseUrl.searchParams.getAll('state');
+    const failed = () => {
+      if (brand === deviceBrand || (states.length === 1 && isDeviceCallbackState(sessionKey, deviceAppId, states[0]))) {
+        return reply.code(400).type('text/html').send(renderDeviceResult('此登录回调已失效。请返回犇马查看登录状态，需要时重新登录。'));
+      }
+      return reply.redirect('/?login=failed', 303);
+    };
     if (!attempt || Date.now() >= attempt.expiresAt || states.length !== 1 || states[0] !== attempt.state) {
       return failed();
     }

@@ -17,6 +17,17 @@ export function deviceVerificationReturnTo(value) {
   return isUuid(value.slice(verifyPrefix.length)) ? value : null;
 }
 
+// Only selects the terminal error page when the sealed OIDC attempt is gone.
+export function deviceCallbackState(sessionKey, appId, nonce) {
+  const tag = createHmac('sha256', sessionKey).update('device-callback:' + appId + ':' + nonce).digest('base64url');
+  return nonce + '.' + tag;
+}
+
+export function isDeviceCallbackState(sessionKey, appId, state) {
+  const parts = /^([A-Za-z0-9_-]{43})\.[A-Za-z0-9_-]{43}$/.exec(state);
+  return Boolean(parts && timingSafeEqual(Buffer.from(state), Buffer.from(deviceCallbackState(sessionKey, appId, parts[1]))));
+}
+
 function formatUserCode(code) {
   return code.slice(0, 4) + '-' + code.slice(4);
 }

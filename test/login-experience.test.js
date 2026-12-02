@@ -818,7 +818,6 @@ test('device signup with an existing SSO cookie can create a different account a
   assert.deepEqual(signedIn.json().user, session.user);
 });
 
-
 test('device branding requires the pinned challenge and survives MFA and failed callbacks', async t => {
   const env = await createExperienceEnv(t, { mfaRequired: true, mfaFactors: ['Totp'] });
   const { app, pool } = env;
@@ -872,4 +871,49 @@ test('device branding requires the pinned challenge and survives MFA and failed 
     assert.equal(invalid.statusCode, 410);
     assert.doesNotMatch(invalid.body, /犇马|SuperWagie|<form/i);
   }
+});
+
+test('lost, expired and consumed device login attempts render a terminal page without exchanging the code', async t => {
+  const env = await createExperienceEnv(t);
+  const { app, pool } = env;
+  const appId = app.deviceAppId;
+  await pool.query("INSERT INTO apps (id,name,client_secret_hash,redirect_uris) VALUES ($1,'SuperWagie',$2,$3)",
+    [appId, randomBytes(32), ['https://native.example.test/callback']]);
+  const start = await app.inject({ method: 'POST', url: '/api/device/start', payload: { appId, intent: 'login' } });
+  const path = new URL(start.json().verificationUrl).pathname;
+  const form = await app.inject('/login?' + new URLSearchParams({ return_to: path }));
+  const submit = await app.inject({ method: 'POST', url: '/login', cookies: cookiePair(form),
+    payload: { csrf: extractCsrf(form.body), username: 'tester', password: 'correct-password' } });
+  const url = submit.headers.location;
+  const cookies = cookiePair(submit);
+  const expired = app.decodeSecureSession(cookies.unihub_session);
+  expired.set('login', { ...expired.get('login'), expiresAt: Date.now() - 1000 });
+  for (const jar of [{}, { unihub_session: app.encodeSecureSession(expired) }]) {
+    const failed = await app.inject({ url, cookies: jar });
+    assert.equal(failed.statusCode, 400);
+    assert.equal(failed.headers.location, undefined);
+    assertDevicePage(failed);
+    assert.doesNotMatch(failed.body, /<form/i);
+  }
+  assert.equal(env.tokenExchanges, 0);
+  const success = await app.inject({ url, cookies });
+  assert.equal(success.headers.location, path);
+  const duplicate = await app.inject({ url, cookies: cookiePair(success) });
+  assert.equal(duplicate.statusCode, 400);
+  assertDevicePage(duplicate);
+  assert.equal(env.tokenExchanges, 1);
+  assert.equal((await pool.query('SELECT state FROM device_authorizations')).rows[0].state, 'pending');
+
+  const tampered = new URL(url, env.origin);
+  const state = tampered.searchParams.get('state');
+  tampered.searchParams.set('state', (state.startsWith('A') ? 'B' : 'A') + state.slice(1));
+  const portal = await app.inject('/login');
+  const portalAttempt = await app.inject({ method: 'POST', url: '/login', cookies: cookiePair(portal),
+    payload: { csrf: extractCsrf(portal.body), username: 'tester', password: 'correct-password' } });
+  for (const target of ['/auth/callback', tampered.pathname + tampered.search, portalAttempt.headers.location]) {
+    const ordinary = await app.inject(target);
+    assert.equal(ordinary.statusCode, 303);
+    assert.equal(ordinary.headers.location, '/?login=failed');
+  }
+  assert.equal(env.tokenExchanges, 1);
 });
