@@ -183,7 +183,7 @@ export default function App({ initialPage, location = window.location }) {
     };
     const Page = pages[page];
     return (
-      <AdminShell page={['users', 'billing'].includes(page) ? 'subsystems' : page} session={session} appId={appId || defaultId} kind={kind} onNavigate={navigate}>
+      <AdminShell page={page === 'billing' ? 'subsystems' : page} session={session} appId={appId || defaultId} kind={kind} onNavigate={navigate}>
         {Page ? <Page {...props} /> : (
           <section className="admin-empty">
             <h1 className="admin-title">{page === 'forbidden' ? '无运营管理权限' : '未找到后台页面'}</h1>

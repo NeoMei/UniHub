@@ -1,31 +1,118 @@
 import React, { useState } from 'react';
+import { apiRequest, ROLE_LABELS } from '../lib/api.js';
 import { AdminField, AdminSelect, DirectoryPager } from '../components/AdminControls.jsx';
 import { Header, Link, Panel, PlatformPage, ReadState, useRead } from './AdminOperations.jsx';
 import './admin-apps-pricing.css';
 
 const base = '/api/admin/operations';
 const parent = '/admin/integrations/subsystems';
-const hasUsers = data => Array.isArray(data.users) && typeof data.hasNext === 'boolean';
+const hasUsers = data => typeof data.hasNext === 'boolean' && Array.isArray(data.users)
+  && data.users.every(user => Array.isArray(user?.memberships) && Array.isArray(user.operatorAppIds));
+const hasApps = data => Array.isArray(data.apps);
 const hasOrgs = data => Array.isArray(data.organizations) && Number.isInteger(data.unavailableCount);
 const hasInvoices = data => Array.isArray(data.invoices) && Number.isInteger(data.total) && typeof data.hasNext === 'boolean';
 const statusLabels = { draft: '草稿', finalized: '已定稿', generating: '生成中', voided: '已作废',
   pending: '待付款', succeeded: '已付款', failed: '付款失败' };
 
-function Users({ onNavigate }) {
+function GrantEditor({ user, csrf, onSaved }) {
+  const apps = useRead('/api/admin/apps', hasApps);
+  const [appId, setAppId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const granted = new Set(user.operatorAppIds);
+  const available = apps.data?.apps.filter(app => !granted.has(app.id)) ?? [];
+  async function change(app, method) {
+    setBusy(true);
+    setError('');
+    try {
+      await apiRequest(`/api/admin/apps/${app.id}/operators/${user.id}`, { method, csrf });
+      onSaved(method === 'PUT' ? `已授予「${app.name}」运营权限。` : `已撤销「${app.name}」运营权限。`);
+    } catch {
+      setError('授权更新失败，请刷新页面后重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="ap-inset ap-stack-small">
+    <h3>{user.name || user.email || user.id}的应用运营授权</h3>
+    <ReadState resource={apps} title="应用">
+      {apps.data && <>
+        {granted.size ? <ul className="ap-operators">
+          {apps.data.apps.filter(app => granted.has(app.id)).map(app => <li key={app.id} className="ap-row">
+            <span>{app.name} <code>{app.id}</code></span>
+            <button className="admin-action danger" disabled={busy} onClick={() => change(app, 'DELETE')}>撤销授权<span className="sr-only"> {app.name}</span></button>
+          </li>)}
+        </ul> : <p>尚无应用运营授权。</p>}
+        {available.length > 0 && <form className="ap-actions" onSubmit={e => {
+          e.preventDefault();
+          const app = available.find(item => item.id === appId);
+          if (app && !busy) change(app, 'PUT');
+        }}>
+          <AdminField label="待授权应用"><AdminSelect value={appId} onChange={e => setAppId(e.target.value)} disabled={busy}>
+            <option value="">选择应用</option>
+            {available.map(app => <option key={app.id} value={app.id}>{app.name} · {app.id}</option>)}
+          </AdminSelect></AdminField>
+          <button className="admin-action primary" disabled={busy || !appId}>授予运营权限</button>
+        </form>}
+      </>}
+    </ReadState>
+    {error && <p className="ap-error" role="alert">{error}</p>}
+  </div>;
+}
+
+function UserResults({ users, query, page, setPage, csrf, onNavigate }) {
+  const [expanded, setExpanded] = useState(null);
+  const [notice, setNotice] = useState('');
+  return <>
+    {notice && <p className="ops-feedback" role="status">{notice}</p>}
+    <ReadState resource={users} title={query ? '匹配的用户' : '平台用户'} empty={users.data?.users.length === 0}>
+      {users.data && <div className="ap-table-scroll"><table><thead><tr>
+        {['用户', '邮箱', 'UniHub 用户 ID', '所属企业与角色', '运营权限', '操作'].map(h => <th key={h}>{h}</th>)}
+      </tr></thead><tbody>{users.data.users.map(user => <React.Fragment key={user.id}>
+        <tr>
+          <td>{user.name || '—'}</td><td>{user.email || '—'}</td><td><code>{user.id}</code></td>
+          <td>{user.memberships.length ? <ul>{user.memberships.map(m => <li key={m.id}><Link className="ops-link" href={'/admin/enterprises/' + m.id} onNavigate={onNavigate}>{m.name}</Link> · {ROLE_LABELS[m.role]}</li>)}</ul> : '未加入企业'}</td>
+          <td>{user.platformOperator && <div>全平台管理员</div>}
+            {user.operatorApps > 0 ? user.operatorApps + ' 个应用运营授权' : !user.platformOperator && '普通用户'}</td>
+          <td><button className="admin-action" aria-expanded={expanded === user.id} onClick={() => {
+            setExpanded(expanded === user.id ? null : user.id);
+            setNotice('');
+          }}>{expanded === user.id ? '收起授权' : '管理授权'}</button></td>
+        </tr>
+        {expanded === user.id && <tr><td colSpan={6}><GrantEditor user={user} csrf={csrf} onSaved={message => {
+          setNotice((user.name || user.email || user.id) + '：' + message);
+          users.reload();
+        }} /></td></tr>}
+      </React.Fragment>)}</tbody></table></div>}
+    </ReadState>
+    {(users.data?.hasNext || page > 1) && <DirectoryPager page={page} setPage={setPage} hasNext={users.data?.hasNext} />}
+  </>;
+}
+
+function Users({ session, onNavigate }) {
+  const [input, setInput] = useState('');
+  const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
-  const users = useRead(base + '/users?page=' + page, hasUsers);
+  const params = new URLSearchParams({ page, q: query });
+  const users = useRead(base + '/users?' + params, hasUsers);
+  function search(value) {
+    setQuery(value.trim());
+    setPage(1);
+  }
   return <div className="admin-page ops-page admin-ap">
-    <Header title="统一用户目录" description="已登录 UniHub 的用户及其运营权限。">
+    <Header title="用户管理" description="查看用户的企业身份，并授予或撤销应用运营权限。">
       <Link href={parent} onNavigate={onNavigate}>返回子系统对接</Link>
       <Link href="/admin/apps" onNavigate={onNavigate}>管理应用授权</Link>
     </Header>
     <Panel title="平台用户">
-      <ReadState resource={users} title="平台用户" empty={users.data?.users.length === 0}>
-        {users.data && <div className="ap-table-scroll"><table><thead><tr>{['用户', '邮箱', 'UniHub 用户 ID', '运营权限'].map(h => <th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{users.data.users.map(u => <tr key={u.id}><td>{u.name || '—'}</td><td>{u.email || '—'}</td><td>{u.id}</td>
-            <td>{u.platformOperator ? '全平台管理员' : u.operatorApps ? u.operatorApps + ' 个应用运营授权' : '普通用户'}</td></tr>)}</tbody></table></div>}
-      </ReadState>
-      {(users.data || page > 1) && <DirectoryPager page={page} setPage={setPage} hasNext={users.data?.hasNext} />}
+      <form role="search" className="ops-pad ap-actions" onSubmit={e => { e.preventDefault(); search(input); }}>
+        <label className="admin-field ap-grow"><span>搜索用户</span>
+          <input type="search" placeholder="姓名、邮箱或完整 UniHub 用户 ID" maxLength={320} value={input} onChange={e => setInput(e.target.value)} />
+        </label>
+        <button className="admin-action primary">搜索</button>
+        {(input || query) && <button type="button" className="admin-action" onClick={() => { setInput(''); search(''); }}>清除</button>}
+      </form>
+      <UserResults key={params.toString()} users={users} onNavigate={onNavigate} query={query} page={page} setPage={setPage} csrf={session.csrf} />
     </Panel>
   </div>;
 }

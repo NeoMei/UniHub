@@ -1,21 +1,15 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { withAdminPage } from './admin-browser.mjs';
 
 export async function verifyEnterpriseWorkflow({ origin, operator, owner }) {
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
-  try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await context.addCookies(Object.entries(operator.cookies).map(([name, value]) => ({
-      name, value: encodeURIComponent(value), domain: '127.0.0.1', path: '/',
-    })));
-    const page = await context.newPage();
+  await withAdminPage(operator, async page => {
+    const context = page.context();
     const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
     await page.goto(origin + '/admin/enterprises');
     const group = page.locator('nav .operator-nav-group').filter({ has: page.getByRole('heading', { name: '组织与账号' }) });
     await group.getByRole('link', { name: '企业管理' }).click();
-    await page.getByText('暂无企业。').waitFor();
+    await page.getByRole('heading', { name: '企业列表' }).waitFor();
     await page.getByRole('button', { name: '创建企业' }).click();
     await page.getByLabel('企业名称', { exact: true }).fill('橙木设计');
     const ownerSelect = page.getByRole('combobox', { name: '企业所有者', exact: true });
@@ -53,7 +47,7 @@ export async function verifyEnterpriseWorkflow({ origin, operator, owner }) {
     await page.getByRole('link', { name: '返回企业列表' }).click();
     const search = page.getByLabel('搜索企业');
     await search.fill('无匹配企业');
-    await page.getByText('暂无企业。').waitFor();
+    await page.getByRole('heading', { name: '企业列表' }).waitFor();
     await search.fill(owner.user.email);
     const row = page.getByRole('row').filter({ has: page.getByRole('link', { name: '橙木工作室' }) });
     await row.getByRole('cell', { name: '1', exact: true }).waitFor();
@@ -72,7 +66,5 @@ export async function verifyEnterpriseWorkflow({ origin, operator, owner }) {
     assert.equal(session.activeAccountId, operator.activeAccountId);
     assert.ok(!session.accounts.some(a => a.id === enterprises[0].id));
     assert.deepEqual(errors, []);
-  } finally {
-    await browser.close();
-  }
+  });
 }

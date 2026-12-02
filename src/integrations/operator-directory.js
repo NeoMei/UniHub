@@ -1,6 +1,7 @@
-import { pageNumber, pageSize, searchTerm } from '../directory-query.js';
 import { isUuid } from '../database.js';
 import { lagoApiRoot } from './runtime-controls.js';
+
+import { pageNumber, pageSize, searchTerm } from '../directory-query.js';
 
 // Each credential is used only at the deployment's fixed Lago REST origin.
 async function readLago(baseUrl, apiKey, path) {
@@ -37,18 +38,25 @@ export function registerOperatorDirectory(app, pool, auth, isPlatformOperator, c
     area.get('/users', async (request, reply) => {
       const page = pageNumber(request.query);
       if (!page) return reply.code(400).send({ error: 'invalid_page' });
-      const q = searchTerm(request.query.q);
-      if (q === null) return reply.code(400).send({ error: 'invalid_search' });
+      const search = searchTerm(request.query.q);
+      if (search === null) return reply.code(400).send({ error: 'invalid_user_search' });
       const { rows } = await pool.query(`
         SELECT u.id, u.name, u.email,
           EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id AND i.issuer = $1
             AND i.subject = ANY($2::text[])) AS "platformOperator",
-          (SELECT COUNT(*)::int FROM app_operators a WHERE a.user_id = u.id) AS "operatorApps"
-        FROM users u WHERE $5 = '' OR u.id::text = lower($5)
-          OR strpos(lower(u.name), lower($5)) > 0 OR strpos(lower(u.email), lower($5)) > 0
-        ORDER BY u.id LIMIT $3 OFFSET $4`,
-      [issuer?.href, [...(operatorSubjects ?? [])], pageSize + 1, (page - 1) * pageSize, q]);
-      return { users: rows.slice(0, pageSize), hasNext: rows.length > pageSize };
+          ARRAY(SELECT o.app_id FROM app_operators o WHERE o.user_id = u.id ORDER BY o.app_id) AS "operatorAppIds",
+          ARRAY(SELECT json_build_object('id', a.id, 'name', a.name, 'role', m.role)
+            FROM enterprise_members m JOIN accounts a ON a.id = m.account_id
+            WHERE m.user_id = u.id AND a.kind = 'enterprise' ORDER BY a.name, a.id) AS memberships
+        FROM (
+          SELECT id, name, email FROM users
+          WHERE id = $4::uuid OR ($4 IS NULL AND
+            ($3 = '' OR strpos(lower(name), lower($3)) > 0 OR strpos(lower(email), lower($3)) > 0))
+          ORDER BY id LIMIT $5 OFFSET $6
+        ) u ORDER BY u.id`,
+      [issuer?.href, [...(operatorSubjects ?? [])], search, isUuid(search) ? search : null, pageSize + 1, (page - 1) * pageSize]);
+      const users = rows.slice(0, pageSize).map(user => ({ ...user, operatorApps: user.operatorAppIds.length }));
+      return { users, hasNext: rows.length > pageSize };
     });
 
     area.get('/lago/organizations', async () => {

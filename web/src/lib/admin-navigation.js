@@ -2,6 +2,7 @@ import { enterpriseIdFromPath } from '../../../src/integrations/operator-paths.j
 
 const platformPages = {
   '/admin': 'overview',
+  '/admin/users': 'users',
   '/admin/apps': 'apps',
   '/admin/enterprises': 'enterprises',
   '/admin/reconciliation': 'reconciliation',
@@ -43,8 +44,11 @@ export function adminGroups(session, appId, kind) {
   }
   return [
     { items: [{ page: 'overview', label: '运营总览', href: '/admin' }] },
+    { label: '组织与账号', items: [
+      { page: 'users', label: '用户管理', href: '/admin/users' },
+      { page: 'enterprises', label: '企业管理', href: '/admin/enterprises' },
+    ] },
     { label: '应用与商品', items: [{ page: 'apps', label: '接入应用管理', href: '/admin/apps' }, products, routes] },
-    { label: '组织与账号', items: [{ page: 'enterprises', label: '企业管理', href: '/admin/enterprises' }] },
     { label: '账务与对账', items: [{ page: 'reconciliation', label: '账务核对与巡检', href: '/admin/reconciliation' }] },
     { label: '系统与支付', items: [
       { page: 'subsystems', label: '子系统对接', href: '/admin/integrations/subsystems' },
