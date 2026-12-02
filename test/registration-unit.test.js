@@ -352,7 +352,10 @@ test('服务端渲染注册/找回密码/验证码页面与前端构建产物严
   ];
 
   for (const html of pages) {
-    assert.doesNotMatch(html, /<script/i);
+    const scripts = html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) ?? [];
+    for (const tag of scripts) {
+      assert.equal(tag, '<script src="/portal-password.js" defer></script>');
+    }
     assert.doesNotMatch(html, /\sstyle=/i);
     assert.doesNotMatch(html, /\son[a-z]+=/i);
     assert.doesNotMatch(html, /https?:\/\//i);
@@ -361,6 +364,11 @@ test('服务端渲染注册/找回密码/验证码页面与前端构建产物严
   assert.match(pages[0], /name="confirmPassword"/);
   assert.match(pages[0], /value="alice_01"/);
   assert.match(pages[0], /至少 10 位/);
+  assert.match(pages[0], /data-password-policy=/);
+  assert.match(pages[0], /data-rule="charTypes"/);
+  assert.match(pages[0], /data-rule="sequence"/);
+  assert.match(pages[0], /data-rule="userInfo"/);
+  assert.match(pages[0], /id="confirm-password-feedback"/);
   assert.match(pages[1], /action="\/auth\/code\/send"/);
   assert.match(pages[2], /href="\/forgot-password"/);
   assert.match(pages[2], /密码已重置/);
@@ -368,6 +376,7 @@ test('服务端渲染注册/找回密码/验证码页面与前端构建产物严
   assert.match(pages[4], /action="\/auth\/code\/verify"/);
   assert.match(pages[4], /action="\/auth\/code\/resend"/);
   assert.match(pages[4], /name="confirmPassword"/);
+  assert.match(pages[4], /data-password-user-info="alice@example\.com"/);
 
   const portalFallback = renderPortalMain(null, false);
   assert.match(portalFallback, /href="\/login"/);

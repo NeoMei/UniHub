@@ -64,9 +64,10 @@ const identifierMeta = {
 export const deviceBrand = '犇马';
 
 function renderIdentityShell({ title, heading, subtitle = '', bodyHtml, brand = 'UniHub' }) {
+  const includePasswordScript = bodyHtml.includes('data-password-policy') || bodyHtml.includes('data-password-toggle');
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escape(title)}</title><link rel="stylesheet" href="/portal.css"><link rel="stylesheet" href="/assets/account-controls.css"></head>
+<title>${escape(title)}</title><link rel="stylesheet" href="/portal.css"><link rel="stylesheet" href="/assets/account-controls.css">${includePasswordScript ? '<script src="/portal-password.js" defer></script>' : ''}</head>
 <body class="identity-page"><main class="portal identity-card">
 ${brand === deviceBrand ? '<p class="device-brand">犇马 SuperWagie</p>' : brand ? '<a class="identity-brand" aria-label="UniHub 首页" href="/"><img alt="UniHub" width="116" src="/assets/unihub-logo-v1.png"></a>' : ''}
 <h1>${escape(heading)}</h1>
@@ -188,27 +189,64 @@ export function renderPortal(context, failed) {
 </html>`;
 }
 
-function passwordHintText(policy) {
-  const minLen = policy?.minLength ?? 8;
-  const charTypes = policy?.characterTypesMin ?? 1;
-  const lengthHint = `至少 ${minLen} 位字符。`;
-  const typeHint = charTypes > 1 ? `大写字母、小写字母、数字和符号中至少使用 ${charTypes} 类。` : '';
-  const sequenceHint = policy?.rejectSequences !== false ? '避开连续或重复的字符组合。' : '';
-  const pwnedHint = policy?.rejectPwned !== false ? '已泄露的密码无法使用。' : '';
-  return lengthHint + typeHint + sequenceHint + pwnedHint;
+function passwordPolicySummary(policy) {
+  return {
+    minLength: Number.isInteger(policy?.minLength) && policy.minLength > 0 ? policy.minLength : 8,
+    maxLength: Number.isInteger(policy?.maxLength) && policy.maxLength > 0 ? policy.maxLength : 256,
+    characterTypesMin: Number.isInteger(policy?.characterTypesMin) && policy.characterTypesMin > 0 ? policy.characterTypesMin : 1,
+    rejectSequences: policy?.rejectSequences !== false,
+    rejectPwned: policy?.rejectPwned !== false,
+    rejectUserInfo: policy?.rejectUserInfo !== false,
+  };
 }
 
-function newPasswordFields(label, confirmLabel, policy, error) {
-  const minLength = policy?.minLength ?? 8;
+function passwordRuleItems(policy) {
+  const normalized = passwordPolicySummary(policy);
+  const items = [
+    { rule: 'length', state: 'idle', text: `至少 ${normalized.minLength} 位字符（最多 ${normalized.maxLength} 位）` },
+    { rule: 'ascii', state: 'idle', text: '仅使用半角英文字母、数字、空格或标点' },
+  ];
+  if (normalized.characterTypesMin > 1) {
+    items.push({
+      rule: 'charTypes',
+      state: 'idle',
+      text: `大写字母、小写字母、数字和符号中至少使用 ${normalized.characterTypesMin} 类`,
+    });
+  }
+  if (normalized.rejectSequences) {
+    items.push({ rule: 'sequence', state: 'idle', text: '不包含连续或重复的字符组合（如 123、abc、aaa、qwerty）' });
+  }
+  if (normalized.rejectUserInfo) {
+    items.push({ rule: 'userInfo', state: 'idle', text: '不包含账号或邮箱前缀信息' });
+  }
+  if (normalized.rejectPwned) {
+    items.push({ rule: 'pwned', state: 'info', text: '不能使用常见已泄露密码（提交时自动校验）' });
+  }
+  return items;
+}
+
+function newPasswordFields(label, confirmLabel, policy, error, { identifierValue = '' } = {}) {
+  const normalized = passwordPolicySummary(policy);
+  const items = passwordRuleItems(normalized);
   const feedback = error ? `<div id="password-error" role="alert">
 <strong>请修改密码</strong>
 <ul>${error.split('\n').map((reason) => `<li>${escape(reason)}</li>`).join('')}</ul></div>` : '';
   return `<label for="password">${label}</label>
 ${feedback}
-<input id="password" name="password" type="password" minlength="${minLength}" autocomplete="new-password" required aria-describedby="password-hint${error ? ' password-error' : ''}"${error ? ' aria-invalid="true" autofocus' : ''}>
-<p id="password-hint" class="field-hint">${escape(passwordHintText(policy))}</p>
+<div class="password-input-wrap">
+<input id="password" name="password" type="password" minlength="${normalized.minLength}" maxlength="${normalized.maxLength}" autocomplete="new-password" required aria-describedby="password-hint${error ? ' password-error' : ''}"${error ? ' aria-invalid="true" autofocus' : ''}>
+<button type="button" class="password-toggle" data-password-toggle="password" aria-pressed="false">显示</button>
+</div>
+<div id="password-hint" class="password-rules" data-password-policy="${escape(JSON.stringify(normalized))}" data-password-user-info="${escape(identifierValue)}">
+<p class="password-rules-title">密码要求</p>
+<ul>${items.map((item) => `<li data-rule="${item.rule}" data-state="${item.state}">${escape(item.text)}</li>`).join('')}</ul>
+</div>
 <label for="confirm-password">${confirmLabel}</label>
-<input id="confirm-password" name="confirmPassword" type="password" minlength="${minLength}" autocomplete="new-password" required>`;
+<div class="password-input-wrap">
+<input id="confirm-password" name="confirmPassword" type="password" minlength="${normalized.minLength}" maxlength="${normalized.maxLength}" autocomplete="new-password" required aria-describedby="confirm-password-feedback">
+<button type="button" class="password-toggle" data-password-toggle="confirm-password" aria-pressed="false">显示</button>
+</div>
+<p id="confirm-password-feedback" class="field-hint password-match" aria-live="polite"></p>`;
 }
 
 export function renderLoginForm(form, message = '', { notice = '', identifierValue = '', field = '', invalidCredentials = false } = {}) {
@@ -287,8 +325,11 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 <label for="${escape(inputName)}">${escape(meta.label)}</label>
 <input id="${escape(inputName)}" name="${escape(inputName)}" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
 ${registering ? `<p class="field-hint">${escape(meta.hint)}</p>` : ''}
-${registering ? newPasswordFields('设置密码', '确认密码', capabilities.passwordPolicy, field === 'password' ? message : '') : `<label for="password">密码</label>
-<input id="password" name="password" type="password" autocomplete="current-password" required>`}
+${registering ? newPasswordFields('设置密码', '确认密码', capabilities.passwordPolicy, field === 'password' ? message : '', { identifierValue }) : `<label for="password">密码</label>
+<div class="password-input-wrap">
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button type="button" class="password-toggle" data-password-toggle="password" aria-pressed="false">显示</button>
+</div>`}
 <small>继续即表示同意 ${escape(brand)} 使用你的基本资料和邮箱识别账号。</small>
 <button type="submit">${registering ? '注册' : '登录'}</button></form>`;
   }
@@ -409,7 +450,7 @@ export function renderCodeVerifyForm({
   const submitLabel = registered ? '继续登录' : isForgot ? '重置密码' : isRegister ? '完成注册' : '验证并登录';
 
   const passwordFields = requirePassword && !registered
-    ? newPasswordFields(isForgot ? '新密码' : '设置密码', isForgot ? '确认新密码' : '确认密码', passwordPolicy, field === 'password' ? message : '')
+    ? newPasswordFields(isForgot ? '新密码' : '设置密码', isForgot ? '确认新密码' : '确认密码', passwordPolicy, field === 'password' ? message : '', { identifierValue })
     : '';
 
   const targetText = verified ? `已验证${targetLabel}` : `验证码已发送至${targetLabel}`;

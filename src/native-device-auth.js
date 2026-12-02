@@ -6,11 +6,13 @@ import { accountContext } from './accounts.js';
 import { isUuid, transaction } from './database.js';
 import { readSession } from './identity.js';
 import {
-  authenticateWithLogto, ExperienceError, normalizeIdentifier, verifyMfaWithLogto,
+  authenticateWithLogto, completeVerificationCodeFlow, ExperienceError, fetchSignInExperience,
+  normalizeIdentifier, resendVerificationCode, startVerificationCodeFlow, verifyMfaWithLogto,
 } from './logto-experience.js';
 
 const sessionLifetime = 8 * 60 * 60;
 const supportedFactors = ['Totp', 'BackupCode'];
+const codeResendCooldownMs = 60_000;
 const hash = value => createHash('sha256').update(value).digest();
 const secret = () => randomBytes(32).toString('base64url');
 const validSecret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
@@ -135,24 +137,39 @@ function passwordIssues(error) {
       case 'password_rejected.character_types': return 'letter_case_and_digit_required';
       case 'password_rejected.unsupported_characters': return 'control_character';
       case 'password_rejected.restricted.repetition': return 'repeated_character';
+      case 'password_rejected.restricted.sequence': return 'sequential_character';
+      case 'password_rejected.pwned': return 'pwned';
+      case 'password_rejected.restricted.user_info':
+      case 'password_rejected.user_info': return 'contains_user_info';
+      case 'password_rejected.restricted.words': return 'restricted_word';
       default: return null;
     }
   }).filter(Boolean);
   return [...new Set(mapped)];
 }
 
-function experienceFailure(error, { registering = false, mfa = false } = {}) {
+function experienceFailure(error, { registering = false, mfa = false, verificationCode = false, codeVerified = false } = {}) {
   if (!(error instanceof ExperienceError)) return { status: 502, body: { error: 'interaction_required' } };
-  if (error.status === 429) return { status: 429, body: { error: 'rate_limited', retry_after: 60 }, retryAfter: 60 };
+  if (error.status === 429 || error.code === 'verification_code.exceed_max_try') {
+    return { status: 429, body: { error: 'rate_limited', retry_after: 60 }, retryAfter: 60 };
+  }
+  if (verificationCode && error.code === 'verification_code.code_mismatch') {
+    return { status: 422, body: { error: 'invalid_verification_code' } };
+  }
+  if (verificationCode && ['verification_code.expired', 'verification_code.not_found'].includes(error.code)) {
+    return { status: 422, body: { error: 'verification_code_expired' } };
+  }
   if (registering && (error.field === 'password' || error.code.startsWith('password_rejected.') || error.code === 'password.rejected')) {
-    return { status: 422, body: { error: 'invalid_password', password_issues: passwordIssues(error) } };
+    const body = { error: 'invalid_password', password_issues: passwordIssues(error) };
+    if (codeVerified) body.codeVerified = true;
+    return { status: 422, body };
   }
   if (registering && ['user.username_already_in_use', 'user.identity_already_in_use', 'user.email_already_in_use', 'user.phone_already_in_use'].includes(error.code)) {
     return { status: 409, body: { error: 'registration_conflict' } };
   }
   if (['session.invalid_credentials', 'user.user_not_exist'].includes(error.code)) {
     return registering
-      ? { status: 422, body: { error: 'invalid_password', password_issues: [] } }
+      ? { status: 422, body: { error: 'invalid_password', password_issues: [], ...(codeVerified ? { codeVerified: true } : {}) } }
       : { status: mfa ? 422 : 401, body: { error: 'invalid_credentials' } };
   }
   if (mfa && error.status >= 400 && error.status < 500) return { status: 422, body: { error: 'invalid_credentials' } };
@@ -210,7 +227,8 @@ async function admitNativeRequest(pool, { appId, sourceHash }) {
 }
 
 export function registerNativeDeviceAuth(app, pool, {
-  deviceAppId, issuer, callback, sessionKey, region, createAttempt, exchangeAuthorization, createPortalSession,
+  deviceAppId, origin, issuer, callback, sessionKey, region, readCapabilities = () => fetchSignInExperience(issuer),
+  createAttempt, exchangeAuthorization, createPortalSession,
 }) {
   const invalid = () => new NativeError(400, { error: 'invalid_request' });
   const admit = async (request, reply) => {
@@ -222,27 +240,74 @@ export function registerNativeDeviceAuth(app, pool, {
     return false;
   };
 
+  app.get('/api/device/native/methods', async (request, reply) => {
+    const queryAppId = request.query?.appId;
+    if (queryAppId !== undefined && (!isUuid(queryAppId) || queryAppId.toLowerCase() !== deviceAppId)) {
+      return sendError(reply, invalid());
+    }
+    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    const capabilities = await readCapabilities();
+    const forgotEnabled = Boolean(capabilities.forgotPassword?.email || capabilities.forgotPassword?.phone);
+    return {
+      signIn: {
+        methods: capabilities.signIn.methods.map(({ identifier, password, verificationCode }) => ({
+          identifier, password: Boolean(password), verificationCode: Boolean(verificationCode),
+        })),
+      },
+      signUp: {
+        enabled: Boolean(capabilities.registrationEnabled),
+        identifiers: capabilities.signUp.identifiers,
+        password: Boolean(capabilities.signUp.password),
+        verify: Boolean(capabilities.signUp.verify),
+      },
+      forgotPassword: {
+        email: Boolean(capabilities.forgotPassword?.email),
+        phone: Boolean(capabilities.forgotPassword?.phone),
+        url: forgotEnabled && origin ? new URL('/forgot-password', origin).href : null,
+      },
+      passwordPolicy: {
+        minLength: capabilities.passwordPolicy.minLength,
+        maxLength: capabilities.passwordPolicy.maxLength,
+        characterTypesMin: capabilities.passwordPolicy.characterTypesMin,
+        rejectSequences: capabilities.passwordPolicy.rejectSequences !== false,
+        rejectPwned: capabilities.passwordPolicy.rejectPwned !== false,
+        rejectUserInfo: capabilities.passwordPolicy.rejectUserInfo !== false,
+        asciiPrintableOnly: true,
+      },
+    };
+  });
+
   app.post('/api/device/native/login', async (request, reply) => {
     const body = request.body;
-    if (!onlyFields(body, ['appId', 'username', 'password']) || !pinnedApp(body, deviceAppId)
-      || typeof body.username !== 'string' || typeof body.password !== 'string' || !body.password) return sendError(reply, invalid());
+    if (!onlyFields(body, ['appId', 'identifierType', 'identifier', 'username', 'password']) || !pinnedApp(body, deviceAppId)
+      || typeof body.password !== 'string' || !body.password) return sendError(reply, invalid());
+    const hasIdentifier = body.identifier !== undefined;
+    const hasUsername = body.username !== undefined;
+    if (hasIdentifier === hasUsername) return sendError(reply, invalid());
+    const rawIdentifier = hasIdentifier ? body.identifier : body.username;
+    if (typeof rawIdentifier !== 'string') return sendError(reply, invalid());
+    if (body.identifierType !== undefined && !['email', 'username', 'phone'].includes(body.identifierType)) {
+      return sendError(reply, invalid());
+    }
+    const requestedType = body.identifierType ?? (rawIdentifier.includes('@') ? 'email' : 'username');
     if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
-    const identifier = normalizeIdentifier('username', body.username, region);
+    const identifier = normalizeIdentifier(requestedType, rawIdentifier, region);
     if (!identifier.ok) return sendError(reply, invalid());
     try {
       if (!await admit(request, reply)) return;
       const attempt = await createAttempt();
-      if (!attempt.capabilities.signIn.methods.some(method => method.identifier === 'username' && method.password)) {
+      if (!attempt.capabilities.signIn.methods.some(method => method.identifier === requestedType && method.password)) {
         throw new NativeError(422, { error: 'invalid_request' });
       }
       const result = await authenticateWithLogto({
         issuer, authorization: attempt.authorization, callback, registering: false,
-        identifierType: 'username', identifier: identifier.value, password: body.password,
+        identifierType: requestedType, identifier: identifier.value, password: body.password,
       });
       if (result.mfaRequired) {
         const factors = result.mfaRequired.factors.filter(factor => supportedFactors.includes(factor));
         if (!factors.length) throw new NativeError(409, { error: 'interaction_required' });
         const flow = seal(sessionKey, {
+          kind: 'mfa',
           authorization: attempt.authorization.href, verifier: attempt.verifier, state: attempt.state,
           nonce: attempt.nonce, jar: await result.mfaRequired.jar.serialize(),
         });
@@ -253,6 +318,154 @@ export function registerNativeDeviceAuth(app, pool, {
       return await sessionResponse(pool, { appId: deviceAppId, sessionId });
     } catch (error) {
       return sendError(reply, error);
+    }
+  });
+
+  app.post('/api/device/native/code/send', async (request, reply) => {
+    const body = request.body;
+    if (!onlyFields(body, ['appId', 'intent', 'identifierType', 'identifier']) || !pinnedApp(body, deviceAppId)
+      || !['register', 'login'].includes(body.intent) || !['email', 'phone'].includes(body.identifierType)
+      || typeof body.identifier !== 'string') return sendError(reply, invalid());
+    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    const normalized = normalizeIdentifier(body.identifierType, body.identifier, region);
+    if (!normalized.ok) return sendError(reply, invalid());
+    try {
+      if (!await admit(request, reply)) return;
+      const attempt = await createAttempt();
+      const allowed = body.intent === 'register'
+        ? attempt.capabilities.registrationEnabled
+          && attempt.capabilities.signUp.identifiers.includes(body.identifierType)
+          && attempt.capabilities.signUp.verify
+        : attempt.capabilities.signIn.methods.some(method => method.identifier === body.identifierType && method.verificationCode);
+      if (!allowed) throw new NativeError(422, { error: 'invalid_request' });
+      const interactionEvent = body.intent === 'register' ? 'Register' : 'SignIn';
+      const flow = await startVerificationCodeFlow({
+        issuer, authorization: attempt.authorization, interactionEvent,
+        identifierType: body.identifierType, identifierValue: normalized.value,
+      });
+      const requirePassword = body.intent === 'register' && Boolean(attempt.capabilities.signUp.password);
+      const sealed = seal(sessionKey, {
+        kind: 'verification_code',
+        authorization: attempt.authorization.href, verifier: attempt.verifier, state: attempt.state, nonce: attempt.nonce,
+        jar: await flow.jar.serialize(), logtoVerificationId: flow.verificationId,
+        intent: body.intent, identifierType: body.identifierType, identifierValue: normalized.value,
+        requirePassword, progress: {}, sentAt: Date.now(),
+      });
+      const verificationId = await transaction(pool, db => createPending(db, { appId: deviceAppId, flow: sealed, factors: [] }));
+      return {
+        status: 'verification_required', verificationId, intent: body.intent,
+        identifierType: body.identifierType, identifier: normalized.value,
+        requirePassword, resendAfter: Math.ceil(codeResendCooldownMs / 1000),
+      };
+    } catch (error) {
+      return sendError(reply, error, { registering: body.intent === 'register', verificationCode: true });
+    }
+  });
+
+  app.post('/api/device/native/code/resend', async (request, reply) => {
+    const body = request.body;
+    if (!onlyFields(body, ['appId', 'verificationId']) || !pinnedApp(body, deviceAppId)
+      || !validSecret(body.verificationId)) return sendError(reply, invalid());
+    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    try {
+      if (!await admit(request, reply)) return;
+      const pending = await readPending(pool, { appId: deviceAppId, authorizationId: body.verificationId });
+      if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
+      const flow = unseal(sessionKey, pending.encrypted_flow);
+      if (flow.kind !== 'verification_code' || flow.progress?.verifiedId) throw new NativeError(409, { error: 'interaction_required' });
+      const elapsed = Date.now() - (flow.sentAt ?? 0);
+      if (elapsed < codeResendCooldownMs) {
+        const retryAfter = Math.max(1, Math.ceil((codeResendCooldownMs - elapsed) / 1000));
+        return sendFailure(reply, { status: 429, body: { error: 'rate_limited', retry_after: retryAfter }, retryAfter });
+      }
+      const jar = await CookieJar.deserialize(flow.jar);
+      const interactionEvent = flow.intent === 'register' ? 'Register' : 'SignIn';
+      const resent = await resendVerificationCode({
+        issuer, jar, interactionEvent,
+        identifierType: flow.identifierType, identifierValue: flow.identifierValue,
+      });
+      const updated = seal(sessionKey, {
+        ...flow, jar: await jar.serialize(), logtoVerificationId: resent.verificationId, sentAt: Date.now(),
+      });
+      await transaction(pool, async db => {
+        const current = await readPending(db, { appId: deviceAppId, authorizationId: body.verificationId, lock: true });
+        if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
+        await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, updated]);
+      });
+      return {
+        status: 'verification_required', verificationId: body.verificationId, intent: flow.intent,
+        identifierType: flow.identifierType, identifier: flow.identifierValue,
+        requirePassword: Boolean(flow.requirePassword), resendAfter: Math.ceil(codeResendCooldownMs / 1000),
+      };
+    } catch (error) {
+      return sendError(reply, error, { verificationCode: true });
+    }
+  });
+
+  app.post('/api/device/native/code/verify', async (request, reply) => {
+    const body = request.body;
+    if (!onlyFields(body, ['appId', 'verificationId', 'code', 'password']) || !pinnedApp(body, deviceAppId)
+      || !validSecret(body.verificationId)
+      || (body.code !== undefined && typeof body.code !== 'string')
+      || (body.password !== undefined && typeof body.password !== 'string')) return sendError(reply, invalid());
+    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    let pending = null;
+    let flow = null;
+    let progress = {};
+    let jar = null;
+    try {
+      pending = await readPending(pool, { appId: deviceAppId, authorizationId: body.verificationId });
+      if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
+      flow = unseal(sessionKey, pending.encrypted_flow);
+      if (flow.kind !== 'verification_code') throw new NativeError(409, { error: 'interaction_required' });
+      progress = { ...(flow.progress ?? {}) };
+      if (!progress.verifiedId && (!body.code || !body.code.trim())) throw invalid();
+      if (flow.requirePassword && (!body.password || !body.password.length)) throw invalid();
+      jar = await CookieJar.deserialize(flow.jar);
+      const interactionEvent = flow.intent === 'register' ? 'Register' : 'SignIn';
+      const result = await completeVerificationCodeFlow({
+        issuer, authorization: new URL(flow.authorization), callback, jar, interactionEvent,
+        identifierType: flow.identifierType, identifierValue: flow.identifierValue,
+        verificationId: flow.logtoVerificationId, code: body.code,
+        password: flow.requirePassword ? body.password : undefined,
+        progress,
+      });
+      await transaction(pool, async db => {
+        const current = await readPending(db, { appId: deviceAppId, authorizationId: body.verificationId, lock: true });
+        if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
+        await db.query('UPDATE native_device_authorizations SET consumed_at = statement_timestamp() WHERE id = $1', [current.id]);
+      });
+      if (result.mfaRequired) {
+        const factors = result.mfaRequired.factors.filter(factor => supportedFactors.includes(factor));
+        if (!factors.length) throw new NativeError(409, { error: 'interaction_required' });
+        const mfaFlow = seal(sessionKey, {
+          kind: 'mfa',
+          authorization: flow.authorization, verifier: flow.verifier, state: flow.state,
+          nonce: flow.nonce, jar: await result.mfaRequired.jar.serialize(),
+        });
+        const authorizationId = await transaction(pool, db => createPending(db, { appId: deviceAppId, flow: mfaFlow, factors }));
+        return { status: 'mfa_required', authorizationId, factors };
+      }
+      const attempt = {
+        authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
+      };
+      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, exchangeAuthorization, createPortalSession });
+      return await sessionResponse(pool, { appId: deviceAppId, sessionId });
+    } catch (error) {
+      if (pending && flow && jar && progress.verifiedId) {
+        const updated = seal(sessionKey, { ...flow, jar: await jar.serialize(), progress });
+        await transaction(pool, async db => {
+          const current = await readPending(db, { appId: deviceAppId, authorizationId: body.verificationId, lock: true });
+          if (current && current.id === pending.id) {
+            await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, updated]);
+          }
+        }).catch(() => {});
+      }
+      return sendError(reply, error, {
+        registering: flow?.intent === 'register',
+        verificationCode: true,
+        codeVerified: Boolean(progress.verifiedId),
+      });
     }
   });
 
@@ -293,6 +506,7 @@ export function registerNativeDeviceAuth(app, pool, {
         throw new NativeError(pending ? 400 : 409, { error: pending ? 'invalid_request' : 'interaction_required' });
       }
       const flow = unseal(sessionKey, pending.encrypted_flow);
+      if (flow.kind === 'verification_code') throw new NativeError(409, { error: 'interaction_required' });
       const result = await verifyMfaWithLogto({
         issuer, authorization: new URL(flow.authorization), callback,
         jar: await CookieJar.deserialize(flow.jar), factor: body.factor, code: body.code,
