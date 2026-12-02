@@ -508,6 +508,27 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
     writer.release();
   }
 
+  assert.equal((await ctx.req(owner, 'PUT', memberPath, { ...membership, accessTier: 'paid' })).statusCode, 204);
+  await ctx.req(owner, 'POST', `/api/accounts/` + entId + '/apps/' + swApp.id + '/seats', {
+    subscriptionId: entSub.id, userId: member.user.id,
+  });
+  const keyWriter = await ctx.pool.connect();
+  try {
+    await keyWriter.query('BEGIN');
+    await keyWriter.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [entId]);
+    const issuance = ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'RacingDowngrade' });
+    await new Promise(resolve => setImmediate(resolve));
+    await keyWriter.query(`UPDATE enterprise_members SET access_tier='free' WHERE account_id=$1 AND user_id=$2`, [entId, member.user.id]);
+    await keyWriter.query(`UPDATE model_api_keys SET status='revoked', revoked_at=statement_timestamp() WHERE account_id=$1 AND user_id=$2`, [entId, member.user.id]);
+    await keyWriter.query('COMMIT');
+    assert.equal((await issuance).json().error, 'free_member_token_not_allowed');
+    assert.equal((await ctx.pool.query(`SELECT count(*)::int AS n FROM model_api_keys WHERE user_id=$1 AND status='active'`,
+      [member.user.id])).rows[0].n, 0);
+  } finally {
+    await keyWriter.query('ROLLBACK');
+    keyWriter.release();
+  }
+
   const freeInvitee = await ctx.signIn('free-invitee');
   const invite = await ctx.req(owner, 'POST', `/api/accounts/` + entId + '/invites', {
     role: 'member', accessTier: 'free', expiresAt: new Date(Date.now() + 3600_000).toISOString(),

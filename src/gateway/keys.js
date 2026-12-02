@@ -45,7 +45,7 @@ async function verifyKeySubjectAccess(connection, { accountId, appId, userId }) 
     SELECT a.id, a.kind, a.owner_id, m.role, m.access_tier
     FROM accounts a
     LEFT JOIN enterprise_members m ON m.account_id = a.id AND m.user_id = $2
-    WHERE a.id = $1`, [accountId, userId]);
+    WHERE a.id = $1 FOR SHARE OF a`, [accountId, userId]);
   if (!account) throw new BillingError('account_forbidden', 403);
   if (account.kind === 'personal') {
     if (account.owner_id !== userId) throw new BillingError('account_forbidden', 403);
@@ -181,6 +181,8 @@ export function registerGatewayKeyRoutes(app, pool, auth, write, { region, curre
       const material = generateKeyMaterial();
 
       const created = await transaction(pool, async (connection) => {
+        // Match membership writes' account-first lock order before locking the key.
+        await connection.query('SELECT id FROM accounts WHERE id = $1 FOR SHARE', [accountId]);
         const { rows: [existing] } = await connection.query(`
           SELECT * FROM model_api_keys
           WHERE id = $1 AND account_id = $2 AND user_id = $3 FOR UPDATE`,
