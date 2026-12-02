@@ -675,7 +675,8 @@ export async function buildApp({
     if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
       if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
       if (request.query.app_id || request.query.return_to || request.query.portal) {
-        return restartForm(request, reply, '/login');
+        const restart = pending?.intent === 'register' && !isCreatedRegistration(pending) ? '/register' : '/login';
+        return restartForm(request, reply, restart);
       }
       return reply.code(410).type('text/html; charset=utf-8')
         .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent,
@@ -734,7 +735,8 @@ export async function buildApp({
     if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
       if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
       if (request.query.app_id || request.query.return_to || request.query.portal) {
-        return restartForm(request, reply, '/login');
+        const restart = pending?.intent === 'register' && !isCreatedRegistration(pending) ? '/register' : '/login';
+        return restartForm(request, reply, restart);
       }
       return reply.code(410).type('text/html; charset=utf-8')
         .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent,
@@ -888,6 +890,10 @@ export async function buildApp({
     const responseUrl = new URL(callback);
     responseUrl.search = new URL(request.url, origin).search;
     const states = responseUrl.searchParams.getAll('state');
+    const previous = request.session.get('completedAppLogin');
+    if (!attempt && states.length === 1 && states[0] === previous?.state && previous.expiresAt > Date.now()) {
+      return reply.redirect(buildPageUrl('/login', previous), 303);
+    }
     const failed = () => {
       if (brand === deviceBrand || (states.length === 1 && isDeviceCallbackState(sessionKey, deviceAppId, states[0]))) {
         return reply.code(400).type('text/html').send(renderDeviceResult('此登录回调已失效。请返回犇马查看登录状态，需要时重新登录。'));
@@ -932,9 +938,15 @@ export async function buildApp({
       csrf: oidc.randomState(), lifetime: sessionLifetime,
     });
     request.session.set('sessionId', sessionId);
-    if (wikiLogin && attempt.handoff?.appId === wikiLogin.appId && verifiedEmail &&
-        verifiedEmail === attempt.wikiRegistrationEmail?.toLowerCase()) {
-      request.session.set('wikiRegistration', { appId: wikiLogin.appId, email: verifiedEmail });
+    if (wikiLogin && attempt.handoff?.appId === wikiLogin.appId) {
+      // A browser refresh after the OIDC callback may only restart navigation.
+      // Neither a credential nor a new login session is issued from this receipt.
+      request.session.set('completedAppLogin', {
+        state: attempt.state, handoff: attempt.handoff, expiresAt: Date.now() + loginLifetime,
+      });
+      if (verifiedEmail && verifiedEmail === attempt.wikiRegistrationEmail?.toLowerCase()) {
+        request.session.set('wikiRegistration', { appId: wikiLogin.appId, email: verifiedEmail });
+      }
     }
     if (!attempt.handoff) return reply.redirect(attempt.returnTo ?? '/', 303);
     const target = await issueAppLogin(pool, sessionId, attempt.handoff, request.session.get('wikiRegistration'));

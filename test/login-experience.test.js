@@ -852,6 +852,9 @@ test('AgentWiki verified signup and duplicate submissions return through its reg
     payload: { code: target.searchParams.get('code'), redirectUri } });
   assert.equal(exchange.json().registrationEmail, 'fresh@example.test');
   const cookies = cookiePair(callback);
+  const repeatCallback = await env.app.inject({ url: verified.headers.location, cookies });
+  assert.equal(repeatCallback.headers.location, '/login?' + query);
+  assert.equal(env.tokenExchanges, 1);
   const retry = await env.app.inject({ ...finish, cookies });
   assert.equal(retry.headers.location, '/login?' + query);
   const resumed = await env.app.inject({ url: retry.headers.location, cookies });
