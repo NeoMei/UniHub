@@ -120,6 +120,66 @@ async function notifyRouterKeySync(routerAdminConfig, event) {
   }
 }
 
+export function createDeviceKeyHandlers(pool, { region, currency, routerAdminConfig = {} }) {
+  const context = request => ({ accountId: request.deviceGrant.accountId, userId: request.deviceGrant.userId, appId: request.deviceGrant.appId });
+  const lock = request => request.deviceGrant.lockForWrite(pool);
+  const listKeys = async request => {
+    const { accountId, userId, appId } = context(request);
+    const { rows } = await pool.query('SELECT * FROM model_api_keys WHERE account_id = $1 AND user_id = $2 AND app_id = $3 ORDER BY created_at DESC LIMIT 100', [accountId, userId, appId]);
+    return { keys: rows.map(mapKey) };
+  };
+  const createKey = async (request, reply) => {
+    try {
+      await lock(request);
+      const { accountId, userId, appId } = context(request);
+      const name = cleanName(request.body?.name ?? 'Default API Key');
+      if (!name) throw new BillingError('invalid_key_request', 400);
+      const material = generateKeyMaterial();
+      const row = await transaction(pool, async connection => {
+        await verifyKeySubjectAccess(connection, { accountId, appId, userId });
+        const id = randomUUID();
+        const { rows } = await connection.query('INSERT INTO model_api_keys (id,account_id,app_id,user_id,region,currency,name,key_prefix,key_hash,router_key_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *', [id, accountId, appId, userId, region, currency, name, material.prefix, material.keyHash, 'rk_' + id.slice(0, 12)]);
+        return rows[0];
+      });
+      const key = mapKey(row);
+      await notifyRouterKeySync(routerAdminConfig, { action: 'create', key });
+      return reply.code(201).send({ key, plaintextKey: material.plaintext });
+    } catch (error) { return sendBillingError(reply, error); }
+  };
+  const rotateKey = async (request, reply) => {
+    try {
+      if (!isUuid(request.params.keyId)) throw new BillingError('invalid_key_request', 400);
+      await lock(request);
+      const { accountId, userId, appId } = context(request);
+      const material = generateKeyMaterial();
+      const created = await transaction(pool, async connection => {
+        const { rows: [existing] } = await connection.query('SELECT * FROM model_api_keys WHERE id = $1 AND account_id = $2 AND user_id = $3 AND app_id = $4 AND status = $5 FOR UPDATE', [request.params.keyId, accountId, userId, appId, 'active']);
+        if (!existing) throw new BillingError('key_not_found', 404);
+        await verifyKeySubjectAccess(connection, { accountId, appId, userId });
+        await connection.query("UPDATE model_api_keys SET status = 'revoked', revoked_at = statement_timestamp() WHERE id = $1", [existing.id]);
+        const id = randomUUID();
+        const { rows } = await connection.query('INSERT INTO model_api_keys (id,account_id,app_id,user_id,region,currency,name,key_prefix,key_hash,router_key_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *', [id, accountId, appId, userId, region, currency, existing.name, material.prefix, material.keyHash, 'rk_' + id.slice(0, 12)]);
+        return rows[0];
+      });
+      const key = mapKey(created);
+      await notifyRouterKeySync(routerAdminConfig, { action: 'rotate', rotatedFromId: request.params.keyId, key });
+      return reply.code(201).send({ key, plaintextKey: material.plaintext, rotatedFromId: request.params.keyId });
+    } catch (error) { return sendBillingError(reply, error); }
+  };
+  const revokeKey = async (request, reply) => {
+    try {
+      if (!isUuid(request.params.keyId)) throw new BillingError('invalid_key_request', 400);
+      await lock(request);
+      const { accountId, userId, appId } = context(request);
+      const { rowCount } = await pool.query("UPDATE model_api_keys SET status = 'revoked', revoked_at = statement_timestamp() WHERE id = $1 AND account_id = $2 AND user_id = $3 AND app_id = $4 AND status = 'active'", [request.params.keyId, accountId, userId, appId]);
+      if (!rowCount) return reply.code(404).send({ error: 'key_not_found' });
+      await notifyRouterKeySync(routerAdminConfig, { action: 'revoke', keyId: request.params.keyId });
+      return reply.code(204).send();
+    } catch (error) { return sendBillingError(reply, error); }
+  };
+  return { listKeys, createKey, rotateKey, revokeKey };
+}
+
 export function registerGatewayKeyRoutes(app, pool, auth, write, { region, currency, routerAdminConfig = {} }) {
   app.get('/api/keys', auth, async (request, reply) => {
     try {

@@ -82,14 +82,14 @@ const payerMembership = `((p.kind = 'personal' AND p.owner_id = i.user_id) OR
 async function confirmDevice(db, request, sessionKey) {
   const challenge = await readDeviceChallenge(db, request.server.deviceAppId, request.params.id, true);
   if (!challenge?.pending) return { status: 410, html: unavailableDevicePage(challenge) };
-  const { decision, userCode, accountId, payerConfirmation } = request.body ?? {};
+  const { decision, userCode, accountId, payerConfirmation, shareProfile } = request.body ?? {};
   if (!['review', 'approve', 'deny'].includes(decision)) {
     return { status: 400, html: renderDeviceResult('请选择设备授权操作。') };
   }
   const session = request.auth;
   const context = await accountContext(db, session);
   const selectedAccount = context.accounts.find(option => option.id === accountId);
-  const page = options => renderDeviceVerification({ challenge, ...context, selectedAccountId: selectedAccount?.id, ...options });
+  const page = options => renderDeviceVerification({ challenge, ...context, selectedAccountId: selectedAccount?.id, shareProfile: shareProfile === undefined || shareProfile === 'true', ...options });
   const code = typeof userCode === 'string' ? userCode.trim().toUpperCase().replace('-', '') : '';
   if (code.length !== 8 || !timingSafeEqual(hash(challenge.id + code), challenge.user_code_hash)) {
     const { rows: [attempt] } = await db.query(`
@@ -121,18 +121,23 @@ async function confirmDevice(db, request, sessionKey) {
   // Membership writers lock the account first. Re-read eligibility after acquiring that lock.
   await db.query('SELECT id FROM accounts WHERE id = $1 FOR SHARE', [account.id]);
   const { rowCount } = await db.query(`
-    UPDATE device_authorizations SET state = 'approved', session_id = $2, user_id = $3, account_id = $4
+    UPDATE device_authorizations SET state = 'approved', session_id = $2, user_id = $3, account_id = $4, profile_sharing = $7
     WHERE id = $1 AND expires_at > statement_timestamp() AND EXISTS (
       SELECT 1 FROM portal_sessions s JOIN oidc_identities i USING (issuer, subject)
       JOIN accounts p ON p.id = $4 AND ${payerMembership}
       WHERE s.id = $2 AND i.user_id = $3 AND s.active_account_id = $5 AND p.name = $6 AND s.revoked_at IS NULL
         AND s.expires_at > statement_timestamp() FOR SHARE OF s
-    )`, [challenge.id, session.id, session.userId, account.id, session.activeAccountId, account.name]);
+    )`, [challenge.id, session.id, session.userId, account.id, session.activeAccountId, account.name, shareProfile === 'true']);
   if (!rowCount) return { status: 409, html: renderDeviceResult('请求或账户已变更，请重新打开设备验证页。') };
   await db.query(`
     INSERT INTO user_app_authorizations (user_id, app_id) VALUES ($1, $2)
     ON CONFLICT (user_id, app_id) DO UPDATE SET last_authorized_at = statement_timestamp(), revoked_at = NULL`,
   [session.userId, request.server.deviceAppId]);
+  if (shareProfile === 'true') {
+    await db.query('INSERT INTO device_profile_grants (user_id, app_id) VALUES ($1, $2) ON CONFLICT (user_id, app_id) DO UPDATE SET authorized_at = statement_timestamp()', [session.userId, request.server.deviceAppId]);
+  } else {
+    await db.query('DELETE FROM device_profile_grants WHERE user_id = $1 AND app_id = $2', [session.userId, request.server.deviceAppId]);
+  }
   return { status: 200, html: renderDeviceResult('已授权。请回到犇马继续。') };
 }
 

@@ -6,6 +6,8 @@ import secureSession from '@fastify/secure-session';
 import fastify from 'fastify';
 import * as oidc from 'openid-client';
 import { registerAdminEnterprises } from './admin-enterprises.js';
+import { registerSharedProfile } from './shared-profile.js';
+import { registerDeviceAccountActivity } from './device-account-activity.js';
 import { registerEnterpriseGroups } from './enterprise-groups.js';
 import { accountContext, listPublicApps, portalSession, registerAccountRoutes } from './accounts.js';
 import {
@@ -153,6 +155,7 @@ export async function buildApp({
     allowSandboxSettle: paymentConfig?.allowSandboxSettle !== false,
   };
   registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write });
+  registerSharedProfile(app, pool, { preHandler: requireDeviceGrant(pool) }, write);
   registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
@@ -163,6 +166,7 @@ export async function buildApp({
   registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, paymentConfig });
   registerGatewayKeyRoutes(app, pool, auth, write, { region, currency, routerAdminConfig });
   registerGatewayBillingRoutes(app, pool, { region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates, routeCatalogUrl, routeCatalogToken });
+  registerDeviceAccountActivity(app, pool, { region, currency, routerAdminConfig });
   registerChannelPolicy(app, pool, write, isPlatformOperator, region);
   registerRuntimeControlRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, routerAdminConfig });
   registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, {

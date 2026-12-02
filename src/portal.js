@@ -94,7 +94,7 @@ function payerSelect(accounts, selectedId) {
 }
 
 export function renderDeviceVerification({ challenge, csrf, message = '', userCode, account, user,
-  accounts, activeAccount, selectedAccountId = activeAccount?.id, payerConfirmation }) {
+  accounts, activeAccount, selectedAccountId = activeAccount?.id, payerConfirmation, shareProfile = true }) {
   const form = `<form method="post" action="/device/verify/${escape(challenge.id)}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">`;
   const registerUrl = buildPageUrl('/register', { returnTo: '/device/verify/' + challenge.id });
@@ -120,6 +120,7 @@ ${accounts.length > 1 ? `<label for="payer">设备付款账户</label>${payerSel
 ${form}<input type="hidden" name="userCode" value="${escape(userCode)}">
 <input type="hidden" name="accountId" value="${escape(account.id)}">
 <input type="hidden" name="payerConfirmation" value="${escape(payerConfirmation)}">
+<label><input type="checkbox" name="shareProfile" value="true" ${shareProfile ? 'checked' : ''}> 允许犇马读取并修改所有接入应用共享的头像和显示名称。拒绝后仍可登录和购买。</label>
 <button name="decision" value="approve">确认授权</button>
 <button class="action-secondary" name="decision" value="deny">拒绝</button></form>${signupLink}`,
   });

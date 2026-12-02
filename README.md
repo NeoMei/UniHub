@@ -27,6 +27,10 @@
 
 设备登录的 OIDC `state` 含有服务端签发的用途标记。登录事务过期、Cookie 丢失或同一回调重复打开时，仍可据此显示犇马失败页。此标记仅用于选择页面；登录仍须通过原事务的状态、PKCE 和 nonce 校验。如果事务和有效标记同时缺失，回调沿用门户失败入口 `/?login=failed`。
 
+授权确认可额外允许犇马读取和修改统一用户的头像和显示名。拒绝该项不影响设备登录和购买。`GET /api/device/profile` 返回当前用户的资料，`PATCH` 只接受 `displayName`。`PUT /api/device/profile/avatar` 接受 `contentType` 和 `dataBase64`，PNG/JPEG 输入最多 512 KiB，服务端解码、限制尺寸并规范化为 256×256 PNG。`GET /api/device/profile/avatar` 仅向当前已授权用户返回图片。写入必须有此应用的资料授权；姓名在统一用户账户保存，其他已授权应用读回同一资料，后续登录不会用旧身份来源名称覆盖它。原有设备的登录和购买不受新资料授权影响。
+
+`GET /api/device/keys`、`POST /api/device/keys`、`POST /api/device/keys/:id/rotate` 和 `DELETE /api/device/keys/:id` 管理当前设备应用、用户和付款方下的 API 密钥。完整密钥只在创建或轮换响应返回。`GET /api/device/activity` 返回相同授权范围内的真实调用、结算和现金汇总，不把其他用户或其他应用的数据混入。设备写操作会重新校验原授权仍然有效。
+
 1. 设备向 `POST /api/device/start` 发送 JSON `{"appId":"<uuid>","intent":"login"}`，注册时将 `intent` 设为 `register`。响应包含 `verificationUrl`、`userCode`、`deviceCode`、`interval` 和 `expiresIn`。设备向用户显示 `userCode`，在浏览器打开 `verificationUrl`，并在设备端保管 `deviceCode`。轮询间隔 `interval` 和请求有效期 `expiresIn` 均以秒计，当前分别为 5 秒和 600 秒。
 2. 浏览器登录或注册后返回设备验证页。已有门户会话的用户可以继续使用当前账号，或点击“创建并使用其他 UniHub 账号”。用户输入犇马显示的设备码。有多个可用账户时，可在此页为设备选择个人或企业付款账户，默认选中门户当前账户。确认页列出付款账户名称和 UUID。用户核对应用、账号、付款账户、权限和设备码，再点击“确认授权”或“拒绝”。连续输错 5 次会终止该请求。门户的“授权安全中心”记录本次授权。
 3. 设备按 `interval` 向 `POST /api/device/token` 发送 `{"appId":"<uuid>","deviceCode":"<deviceCode>"}`。成功返回 `{"accessToken":"<token>","expiresAt":"<ISO 8601 UTC>"}`。同一设备请求只能兑换一次。错误响应的 `error` 字段为 `authorization_pending` 时继续等待，`slow_down` 时至少等待 HTTP `Retry-After` 指定的秒数，`expired_token` 或 `access_denied` 时终止轮询。

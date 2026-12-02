@@ -24,7 +24,8 @@ export async function createSession(pool, { issuer, subject, name, email, csrf, 
     const userId = identity?.user_id ?? randomUUID();
     await connection.query(`
       INSERT INTO users (id, name, email) VALUES ($1, $2, $3)
-      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email`, [userId, name, email]);
+      ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email,
+        name = CASE WHEN users.display_name_customized THEN users.name ELSE EXCLUDED.name END`, [userId, name, email]);
     if (!identity) {
       await connection.query('INSERT INTO oidc_identities (issuer, subject, user_id) VALUES ($1, $2, $3)', [issuer, subject, userId]);
       await connection.query(`

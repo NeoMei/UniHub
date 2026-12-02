@@ -490,6 +490,24 @@ test('device login returns to consent, binds the payer and issues one bearer und
   assert.equal((await bearer(accessToken, '/api/device/store')).statusCode, 401);
 });
 
+test('shared profile writes use the live device grant without revoking its session', async t => {
+  const { app, begin, decide, poll, bearer, pool } = await deviceFixture(t);
+  const device = await begin();
+  const review = await decide(device, 'review');
+  assert.match(review.body, /shareProfile/);
+  assert.equal((await decide(device, 'approve', { payerConfirmation: payerConfirmation(review), shareProfile: 'true' })).statusCode, 200);
+  const { accessToken } = (await poll(device)).json();
+  const request = (method, path, payload) => app.inject({ method, url: '/api/device/profile' + path, payload, headers: { authorization: 'Bearer ' + accessToken } });
+  const read = await request('GET', '');
+  assert.equal(read.statusCode, 200, read.body);
+  const write = await request('PATCH', '', { displayName: 'Shared profile' });
+  assert.equal(write.statusCode, 200, write.body);
+  assert.equal(write.json().displayName, 'Shared profile');
+  assert.equal((await bearer(accessToken)).statusCode, 200);
+  const { rows: [grant] } = await pool.query('SELECT user_id,app_id FROM device_profile_grants');
+  assert.ok(grant);
+});
+
 test('fresh portal session selects an eligible enterprise on the device form and receives its catalog', async t => {
   const { app, pool, config, login, appId, session: member, begin, poll, bearer } = await deviceFixture(t);
   const owner = await signIn({ app, login }, 'enterprise-owner');
