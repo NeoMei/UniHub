@@ -32,6 +32,17 @@ export async function verifyEnterpriseWorkflow({ origin, operator, owner }) {
     assert.equal(detailUrl, origin + '/admin/enterprises/' + enterprises[0].id);
     const ownerRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: owner.user.email, exact: true }) });
     await ownerRow.getByRole('cell', { name: '企业所有者', exact: true }).waitFor();
+    const groups = page.getByRole('region', { name: '企业分组' });
+    const form = groups.getByRole('form', { name: '新建分组' });
+    await form.getByLabel('分组名称').fill('客户成功');
+    await form.getByRole('button', { name: '创建分组' }).click();
+    await groups.getByRole('heading', { name: '客户成功' }).waitFor();
+    await groups.getByLabel('企业成员', { exact: true }).selectOption(owner.user.id);
+    await groups.getByRole('button', { name: '加入分组' }).click();
+    await groups.getByRole('heading', { name: '组内成员（1）' }).waitFor();
+    const directory = await context.request.get(origin + '/api/admin/enterprises/' + enterprises[0].id + '/groups');
+    assert.equal(directory.status(), 200);
+    assert.deepEqual((await directory.json()).groups[0].memberIds, [owner.user.id]);
     await page.getByRole('button', { name: '修改名称' }).click();
     await page.getByLabel('新企业名称').fill('橙木工作室');
     await page.getByRole('button', { name: '保存名称' }).click();

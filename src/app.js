@@ -6,6 +6,7 @@ import secureSession from '@fastify/secure-session';
 import fastify from 'fastify';
 import * as oidc from 'openid-client';
 import { registerAdminEnterprises } from './admin-enterprises.js';
+import { registerEnterpriseGroups } from './enterprise-groups.js';
 import { accountContext, listPublicApps, portalSession, registerAccountRoutes } from './accounts.js';
 import {
   appHandoffPath,
@@ -144,6 +145,7 @@ export async function buildApp({
   registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
+  registerEnterpriseGroups(app, pool, auth, write, isPlatformOperator);
   registerAppRoutes(app, pool, auth, write, isPlatformOperator);
   registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, routeCatalogUrl, routeCatalogToken });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });

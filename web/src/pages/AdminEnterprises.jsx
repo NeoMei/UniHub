@@ -89,7 +89,7 @@ export function AdminEnterprisesPage({ enterpriseId, session, onNavigate }) {
   const [creating, setCreating] = useState(false);
   if (!session.isPlatformOperator) return <p className="admin-empty">此页面需要平台管理员权限。</p>;
   return <div className="admin-page ops-page admin-ap">
-    <Header title="企业管理" description={enterpriseId ? '查看企业成员与角色，维护企业名称。' : '查询企业账户及所有者。'}>
+    <Header title="企业管理" description={enterpriseId ? '维护企业名称和组织结构，查看成员与角色。' : '查询企业账户及所有者。'}>
       {enterpriseId ? <Link href={path} onNavigate={onNavigate}>返回企业列表</Link>
         : !creating && <button className="admin-action primary" onClick={() => setCreating(true)}>创建企业</button>}
     </Header>

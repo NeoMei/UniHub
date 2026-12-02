@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { EnterpriseGroups } from '../components/EnterpriseGroups.jsx';
 import { AdminField, DirectoryPager } from '../components/AdminControls.jsx';
 import { apiRequest, ROLE_LABELS } from '../lib/api.js';
 import { Panel, ReadState, useRead } from './AdminOperations.jsx';
@@ -52,6 +53,7 @@ export function EnterpriseDetail({ enterpriseId, session }) {
         </table></div>
         {(page > 1 || detail.data.hasNext) && <DirectoryPager page={page} setPage={setPage} hasNext={detail.data.hasNext} />}
       </Panel>
+      <EnterpriseGroups key={enterpriseId} accountId={enterpriseId} csrf={session.csrf} operator />
     </>}
   </ReadState>;
 }

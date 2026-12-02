@@ -1,3 +1,4 @@
+import { verifyEnterpriseGroups } from './enterprise-groups.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright';
@@ -116,6 +117,7 @@ export async function verifyProductWorkflow({ origin, pool, operator }) {
     const payload = (await request).postDataJSON();
     assert.equal(payload.tierId, 'ultra_yearly');
     assert.equal(payload.autoRenew, true);
+    await verifyEnterpriseGroups(page, origin, operator);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
