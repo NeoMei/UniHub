@@ -50,7 +50,7 @@ export async function createWechatNativeCheckout({
   );
 
   const response = await fetch(`${baseUrl}${path}`, {
-    method: 'POST',
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
     headers: {
       accept: 'application/json',
       'content-type': 'application/json',

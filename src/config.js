@@ -1,6 +1,8 @@
 import { isUuid } from './uuid.js';
 
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+export const defaultDeviceAppId = '909e1319-20f9-492c-a659-5d3d24bdcf9a';
+
 const regionalCurrencies = new Map([['cn', 'CNY'], ['us', 'USD']]);
 
 export function validateRegion(region, currency) {
@@ -117,6 +119,8 @@ export function readConfig(env) {
   }
   const port = Number(env.PORT ?? 14000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be between 1 and 65535');
+  const deviceAppId = env.UNIHUB_DEVICE_APP_ID ?? defaultDeviceAppId;
+  if (!isUuid(deviceAppId)) throw new Error('UNIHUB_DEVICE_APP_ID must be an application UUID');
   const region = env.UNIHUB_REGION;
   const currency = env.UNIHUB_CURRENCY;
   validateRegion(region, currency);
@@ -154,6 +158,7 @@ export function readConfig(env) {
     clientId: env.LOGTO_CLIENT_ID,
     clientSecret: env.LOGTO_CLIENT_SECRET,
     sessionKey,
+    deviceAppId: deviceAppId.toLowerCase(),
     databaseUrl: env.DATABASE_URL,
     region,
     currency,

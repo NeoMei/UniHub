@@ -74,7 +74,7 @@ async function resolveTargetCard(connection, { appId, accountKind, region, curre
         SELECT id, version_code AS "versionCode", app_id AS "appId", account_kind AS "accountKind",
           region, currency, effective_at AS "effectiveAt", cards_snapshot AS "cardsSnapshot"
         FROM commerce_versions WHERE id = $1 AND app_id = $2 AND region = $3`, [targetVersionId, appId, region])).rows[0]
-    : await resolveCommerceVersion(connection, { appId, accountKind, region, at: new Date() });
+    : await resolveCommerceVersion(connection, { appId, accountKind, region });
   if (!version || version.accountKind !== accountKind || version.currency !== currency) {
     throw new BillingError('commerce_version_not_found', 404);
   }
@@ -101,7 +101,7 @@ function assertPersonalUpgradeEligible(activeSub, targetCard) {
 
 async function readUpgradeState(connection, { accountId, appId, targetTierId, targetVersionId, region, currency }) {
   const { rows: [activeSub] } = await connection.query(`
-    SELECT * FROM app_subscriptions
+    SELECT *, period_start <= statement_timestamp() AND period_end > statement_timestamp() AS in_period FROM app_subscriptions
     WHERE account_id = $1 AND app_id = $2 AND status = 'active'
     FOR UPDATE`, [accountId, appId]);
   if (!activeSub) throw new BillingError('subscription_not_found', 404);
@@ -150,7 +150,7 @@ async function readUpgradeState(connection, { accountId, appId, targetTierId, ta
 }
 
 export async function quotePersonalUpgrade(pool, {
-  accountId, appId, targetTierId, targetVersionId = null, region, currency, autoRenew = false,
+  accountId, appId, targetTierId, targetVersionId = null, region, currency, autoRenew = false, deviceQuote = false,
 }) {
   if (!isUuid(accountId) || !isUuid(appId) || typeof targetTierId !== 'string') {
     throw new BillingError('invalid_upgrade_request', 400);
@@ -164,6 +164,7 @@ export async function quotePersonalUpgrade(pool, {
     const state = await readUpgradeState(connection, {
       accountId, appId, targetTierId, targetVersionId, region, currency,
     });
+    if (deviceQuote && !state.activeSub.in_period) throw new BillingError('upgrade_not_allowed', 409);
     const newPriceMinor = BigInt(subscriptionPriceMinor(state.targetCard.rule, autoRenew));
     return {
       appId,
@@ -290,7 +291,7 @@ registerBatchSettledHook(finalizeUpgradeIfReady);
 
 export async function executePersonalUpgrade(pool, {
   accountId, userId, appId, targetTierId, targetVersionId = null, region, currency, autoRenew = false,
-  lagoEnabled = false,
+  lagoEnabled = false, device = null,
 }) {
   if (!isUuid(accountId) || !isUuid(userId) || !isUuid(appId) || typeof targetTierId !== 'string') {
     throw new BillingError('invalid_upgrade_request', 400);
@@ -303,9 +304,28 @@ export async function executePersonalUpgrade(pool, {
       throw new BillingError('personal_account_required', 403);
     }
 
+    if (device) {
+      await device.lockForWrite(connection);
+      const { rows: [prior] } = await connection.query(`
+        SELECT * FROM commerce_orders WHERE account_id = $1 AND buyer_user_id = $2 AND app_id = $3 AND device_checkout_key = $4`,
+      [accountId, userId, appId, device.key]);
+      if (prior) {
+        const snapshot = prior.snapshot_json;
+        if (prior.order_type !== 'upgrade' || prior.commerce_version_id !== device.versionId || prior.card_tier_id !== targetTierId
+            || Boolean(snapshot.autoRenew) !== autoRenew
+            || snapshot.upgradeFromSubscriptionId !== device.oldSubscriptionId || snapshot.proration.returnNowMinor !== device.returnMinor) {
+          throw new BillingError('idempotency_conflict', 409);
+        }
+        return { order: mapOrder(prior), duplicate: true };
+      }
+      const app = await connection.query('SELECT id FROM apps WHERE id = $1 AND enabled FOR SHARE', [appId]);
+      if (!app.rowCount) throw new BillingError('app_forbidden', 403);
+    }
     const state = await readUpgradeState(connection, {
       accountId, appId, targetTierId, targetVersionId, region, currency,
     });
+    if (device && (!state.activeSub.in_period || state.version.id !== device.versionId || state.activeSub.id !== device.oldSubscriptionId
+        || state.returnMinor.toString() !== device.returnMinor)) throw new BillingError('quote_changed', 409);
     const newPriceMinor = BigInt(subscriptionPriceMinor(state.targetCard.rule, autoRenew));
     const { rows: [wallet] } = await connection.query(
       'SELECT * FROM wallet_accounts WHERE account_id = $1 FOR UPDATE', [accountId],
@@ -365,14 +385,14 @@ export async function executePersonalUpgrade(pool, {
     const { rows: [newOrder] } = await connection.query(`
       INSERT INTO commerce_orders (
         id, order_no, account_id, buyer_user_id, app_id, order_type, commerce_version_id,
-        card_tier_id, quantity, region, currency, paid_minor, snapshot_json, status, lago_sync_status
-      ) VALUES ($1, $2, $3, $4, $5, 'upgrade', $6, $7, 1, $8, $9, $10, $11::jsonb, 'fulfilled', $12)
+        card_tier_id, quantity, region, currency, paid_minor, snapshot_json, status, lago_sync_status, device_checkout_key
+      ) VALUES ($1, $2, $3, $4, $5, 'upgrade', $6, $7, 1, $8, $9, $10, $11::jsonb, 'fulfilled', $12, $13)
       RETURNING *`, [
       newOrderId, orderNo(), accountId, userId, appId, state.version.id,
       state.targetCard.tierId, region, currency, newPriceMinor.toString(), jsonSafe(snapshot),
-      lagoEnabled ? 'pending' : 'skipped',
+      lagoEnabled ? 'pending' : 'skipped', device?.key ?? null,
     ]);
-    await clearPendingCheckout(connection, accountId);
+    if (!device) await clearPendingCheckout(connection, accountId);
     await enqueueLagoInvoiceSync(connection, newOrderId, lagoEnabled);
 
     const afterPurchase = available - newPriceMinor;

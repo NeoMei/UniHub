@@ -67,11 +67,13 @@ function orderNo() {
   return `UH-${Date.now().toString(36).toUpperCase()}-${randomUUID().replaceAll('-', '').slice(0, 16).toUpperCase()}`;
 }
 
-async function readPurchaseAccount(connection, accountId, userId, appId) {
+export async function readPurchaseAccount(connection, accountId, userId, appId) {
   const { rows: [account] } = await connection.query(`
     SELECT a.id, a.kind, m.role, COALESCE(m.can_purchase, false) AS can_purchase,
       EXISTS (
         SELECT 1 FROM enterprise_app_seats e
+        JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
+          AND s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()
         WHERE e.account_id = a.id AND e.app_id = $3 AND e.user_id = $2
       ) AS has_app_seat
     FROM accounts a
@@ -79,11 +81,8 @@ async function readPurchaseAccount(connection, accountId, userId, appId) {
     WHERE a.id = $1 AND (a.kind = 'personal' AND a.owner_id = $2 OR a.kind = 'enterprise' AND m.user_id IS NOT NULL)`,
   [accountId, userId, appId]);
   if (!account) throw new BillingError('account_forbidden', 403);
-  if (account.kind === 'enterprise'
-    && (!account.can_purchase || (account.role === 'member' && !account.has_app_seat))) {
-    throw new BillingError('purchase_forbidden', 403);
-  }
-  return account;
+  return { ...account, canPurchase: account.kind === 'personal'
+    || (account.can_purchase && (account.role !== 'member' || account.has_app_seat)) };
 }
 
 function cardFromVersion(version, tierId) {
@@ -240,17 +239,35 @@ async function fulfillOrder(connection, orderId) {
 }
 
 export async function createCheckout(pool, {
-  accountId, userId, region, currency, input, lagoEnabled = false,
+  accountId, userId, region, currency, input, lagoEnabled = false, device = null,
 }) {
   const normalized = normalizeCheckoutInput(input);
   if (!normalized) throw new BillingError('invalid_checkout', 400);
   return transaction(pool, async (connection) => {
+    await connection.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [accountId]);
+    if (device) await device.lockForWrite(connection);
     const account = await readPurchaseAccount(connection, accountId, userId, normalized.appId);
+    if (!account.canPurchase) throw new BillingError('purchase_forbidden', 403);
     if (account.kind === 'personal' && normalized.quantity !== 1) {
       throw new BillingError('invalid_quantity', 400);
     }
-    await connection.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [accountId]);
-    const version = normalized.versionId
+    if (device) {
+      const { rows: [original] } = await connection.query(`
+        SELECT * FROM commerce_orders WHERE account_id = $1 AND buyer_user_id = $2
+          AND app_id = $3 AND device_checkout_key = $4`, [accountId, userId, normalized.appId, device.key]);
+      if (original) {
+        if (original.commerce_version_id !== normalized.versionId || original.card_tier_id !== normalized.tierId
+            || original.quantity !== normalized.quantity || original.order_type === 'upgrade'
+            || Boolean(original.snapshot_json.autoRenew) !== normalized.autoRenew) {
+          throw new BillingError('idempotency_conflict', 409);
+        }
+        return { order: mapOrder(original), duplicate: true };
+      }
+      // Publishers take FOR NO KEY UPDATE before replacing the live shelf.
+      const app = await connection.query('SELECT id FROM apps WHERE id = $1 AND enabled FOR SHARE', [normalized.appId]);
+      if (!app.rowCount) throw new BillingError('app_forbidden', 403);
+    }
+    const version = normalized.versionId && !device
       ? await (async () => {
         const { rows: [selected] } = await connection.query(`
           SELECT id, version_code AS "versionCode", app_id AS "appId", account_kind AS "accountKind",
@@ -261,6 +278,7 @@ export async function createCheckout(pool, {
       : await resolveCommerceVersion(connection, {
         appId: normalized.appId, accountKind: account.kind, region,
       });
+    if (device && version?.id !== normalized.versionId) throw new BillingError('offer_changed', 409);
     if (!version || version.accountKind !== account.kind || version.currency !== currency) {
       throw new BillingError('commerce_version_not_found', 404);
     }
@@ -280,6 +298,12 @@ export async function createCheckout(pool, {
     if (orderType === 'renew' || orderType === 'upgrade') {
       throw new BillingError('order_type_requires_stage2c', 409);
     }
+    if (orderType === 'subscribe') {
+      const pending = await connection.query(`
+        SELECT 1 FROM commerce_orders WHERE account_id = $1 AND app_id = $2
+          AND order_type = 'subscribe' AND status = 'confirmed' LIMIT 1`, [accountId, normalized.appId]);
+      if (pending.rowCount) throw new BillingError('membership_pending', 409);
+    }
     const active = await connection.query(`
       SELECT *, period_start <= statement_timestamp() AND period_end > statement_timestamp() AS in_period
       FROM app_subscriptions WHERE account_id = $1 AND app_id = $2 AND status = 'active'
@@ -291,7 +315,7 @@ export async function createCheckout(pool, {
     }
     if (productType === 'credit_pack') {
       checkPackEligibility(card, activeSubscription);
-      if (normalized.versionId) {
+      if (normalized.versionId && !device) {
         // A resumed checkout keeps its quoted price. New purchases must also
         // satisfy the eligibility of the pack that is currently on the shelf.
         const live = await resolveCommerceVersion(connection, { appId: normalized.appId, accountKind: account.kind, region });
@@ -336,12 +360,12 @@ export async function createCheckout(pool, {
     const { rows: [created] } = await connection.query(`
       INSERT INTO commerce_orders (
         id, order_no, account_id, buyer_user_id, app_id, order_type, commerce_version_id,
-        card_tier_id, quantity, region, currency, paid_minor, snapshot_json, status, lago_sync_status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, 'confirmed', $14)
+        card_tier_id, quantity, region, currency, paid_minor, snapshot_json, status, lago_sync_status, device_checkout_key
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, 'confirmed', $14, $15)
       RETURNING *`, [
       id, orderNo(), accountId, userId, normalized.appId, orderType, version.id,
       normalized.tierId, normalized.quantity, region, currency, total.toString(), jsonSafe(snapshot),
-      lagoEnabled ? 'pending' : 'skipped',
+      lagoEnabled ? 'pending' : 'skipped', device?.key ?? null,
     ]);
     const nextAvailable = available - total;
     await connection.query(`
@@ -355,7 +379,7 @@ export async function createCheckout(pool, {
       randomUUID(), accountId, region, currency, (-total).toString(), nextAvailable.toString(),
       wallet.arrears_minor, id, `purchase:${id}`,
     ]);
-    await clearPendingCheckout(connection, accountId);
+    if (!device) await clearPendingCheckout(connection, accountId);
     await connection.query(`
       INSERT INTO billing_outbox (id, dedupe_key, topic, payload_json)
       VALUES ($1, $2, 'grant_entitlement', $3::jsonb)`, [

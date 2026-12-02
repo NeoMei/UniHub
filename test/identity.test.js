@@ -1,6 +1,7 @@
 import { mockExperience, startLogin } from '../test-support/experience.js';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import pg from 'pg';
@@ -22,7 +23,7 @@ async function testDatabase(t) {
   return pool;
 }
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const pool = await testDatabase(t);
   const clientId = 'unihub-test';
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
@@ -76,7 +77,7 @@ async function fixture(t) {
   const config = {
     origin: new URL('http://127.0.0.1:14000'), issuer: new URL(issuer), clientId,
     clientSecret: 'fixture-client-secret', sessionKey: randomBytes(32),
-    pool, region: 'cn', currency: 'CNY', operatorSubjects: new Set(['operator']),
+    pool, region: 'cn', currency: 'CNY', operatorSubjects: new Set(['operator']), ...options,
   };
   const app = await buildApp(config);
   t.after(() => app.close());
@@ -155,6 +156,10 @@ test('区域配置只接受 CN/CNY 或 US/USD，迁移可重复运行并拒绝�
     LOGTO_CLIENT_ID: 'test', LOGTO_CLIENT_SECRET: 'fixture', UNIHUB_SESSION_KEY: randomBytes(32).toString('base64url'),
     DATABASE_URL: 'postgresql://localhost/unihub', UNIHUB_REGION: 'cn', UNIHUB_CURRENCY: 'CNY',
   };
+  assert.equal(readConfig(env).deviceAppId, '909e1319-20f9-492c-a659-5d3d24bdcf9a');
+  const privateId = randomUUID();
+  assert.equal(readConfig({ ...env, UNIHUB_DEVICE_APP_ID: privateId.toUpperCase() }).deviceAppId, privateId);
+  assert.throws(() => readConfig({ ...env, UNIHUB_DEVICE_APP_ID: 'SuperWagie' }), /UNIHUB_DEVICE_APP_ID/);
   assert.equal(readConfig(env).host, '127.0.0.1');
   assert.throws(() => readConfig({ ...env, UNIHUB_CURRENCY: 'USD' }), /region|currency/i);
   assert.throws(() => readConfig({ ...env, UNIHUB_REGION: undefined }), /region|currency/i);
@@ -164,7 +169,9 @@ test('区域配置只接受 CN/CNY 或 US/USD，迁移可重复运行并拒绝�
   const second = await buildApp(context.config);
   t.after(() => second.close());
   assert.equal((await second.inject('/health')).statusCode, 200);
-  assert.equal((await context.pool.query('SELECT count(*)::int AS count FROM schema_migrations')).rows[0].count, 9);
+  const migrations = await readdir(new URL('../migrations/', import.meta.url));
+  const applied = await context.pool.query('SELECT name FROM schema_migrations ORDER BY name');
+  assert.deepEqual(applied.rows.map(row => row.name), migrations.filter(name => /^\d{3}_.+\.sql$/.test(name)).sort());
   await assert.rejects(buildApp({ ...context.config, region: 'us', currency: 'USD' }), /region|currency/i);
 });
 
@@ -370,4 +377,389 @@ test('企业撤权立即约束旧会话和付款账户，用户仍可切回个�
   assert.equal(personal.statusCode, 303);
   assert.equal(personal.headers.location, '/');
   assert.equal((await can('purchase')).statusCode, 200);
+});
+
+function payerConfirmation(review) {
+  assert.equal(review.statusCode, 200, review.body);
+  return review.body.match(/name="payerConfirmation" value="([^"]+)"/)[1];
+}
+
+async function deviceFixture(t) {
+  const appId = randomUUID();
+  const { app, pool, login, config } = await fixture(t, { deviceAppId: appId });
+  const otherApp = '909e1319-20f9-492c-a659-5d3d24bdcf9a';
+  for (const id of [appId, otherApp]) {
+    await pool.query(`INSERT INTO apps (id, name, client_secret_hash, redirect_uris)
+      VALUES ($1, 'SuperWagie', $2, ARRAY['https://client.example.test/callback'])`, [id, randomBytes(32)]);
+  }
+  const session = await signIn({ app, login }, 'device-owner');
+  const start = (intent = 'login', id = appId, headers = {}) => app.inject({
+    method: 'POST', url: '/api/device/start', headers, payload: { appId: id, intent },
+  });
+  async function begin(intent) {
+    const response = await start(intent);
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  }
+  const poll = (device, id = appId) => app.inject({
+    method: 'POST', url: '/api/device/token', payload: { appId: id, deviceCode: device.deviceCode },
+  });
+  const decide = (device, decision, extra = {}) => change(app, session, 'POST', new URL(device.verificationUrl).pathname,
+    { userCode: device.userCode, accountId: session.activeAccountId, decision, ...extra });
+  async function approve(device, accountId = session.activeAccountId) {
+    const review = await decide(device, 'review', { accountId });
+    return decide(device, 'approve', { accountId, payerConfirmation: payerConfirmation(review) });
+  }
+  const bearer = (accessToken, url = '/api/device/session', method = 'GET') =>
+    app.inject({ method, url, headers: { authorization: 'Bearer ' + accessToken } });
+  return { app, pool, config, login, session, appId, otherApp, start, begin, poll, decide, approve, bearer };
+}
+
+test('device login returns to consent, binds the payer and issues one bearer under parallel exchange', async t => {
+  const { app, pool, appId, otherApp, session, begin, start, poll, decide, bearer } = await deviceFixture(t);
+  assert.equal((await start('login', otherApp)).statusCode, 400);
+  assert.equal((await start('invalid')).statusCode, 400);
+  const device = await begin();
+  assert.deepEqual(Object.keys(device).sort(), ['deviceCode', 'expiresIn', 'interval', 'userCode', 'verificationUrl']);
+  assert.equal(device.expiresIn, 600);
+  assert.equal(device.interval, 5);
+  assert.match(device.userCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  const url = new URL(device.verificationUrl);
+  assert.equal(url.origin, 'http://127.0.0.1:14000');
+  assert.ok(!device.verificationUrl.includes(device.deviceCode) && !device.verificationUrl.includes(device.userCode));
+  const entry = await app.inject(url.pathname);
+  assert.equal(entry.headers.location, '/login?' + new URLSearchParams({ return_to: url.pathname }));
+  const form = await app.inject(entry.headers.location);
+  const signupUrl = '/register?' + new URLSearchParams({ return_to: url.pathname });
+  assert.ok(form.body.includes('href="' + signupUrl + '"'));
+  for (const bad of ['//other.test', url.pathname + '?next=https://other.test', url.pathname + '/..']) {
+    assert.equal((await app.inject('/login?' + new URLSearchParams({ return_to: bad }))).statusCode, 400);
+  }
+  const codeForm = await app.inject({ url: url.pathname, cookies: session.cookies });
+  assert.equal(codeForm.headers['referrer-policy'], 'strict-origin');
+  assert.ok(codeForm.body.includes('href="' + signupUrl + '"'));
+  assert.ok(!codeForm.body.includes('name="accountId"'));
+  assert.ok(!codeForm.body.includes(device.userCode));
+  assert.ok(!codeForm.body.includes(device.deviceCode));
+  assert.deepEqual((await poll(device, otherApp)).json(), { error: 'expired_token' });
+  assert.deepEqual((await poll(device)).json(), { error: 'authorization_pending' });
+  const overpoll = await poll(device);
+  assert.equal(overpoll.statusCode, 429);
+  assert.deepEqual(overpoll.json(), { error: 'slow_down' });
+
+  const review = await decide(device, 'review');
+  assert.equal(review.statusCode, 200);
+  assert.equal(review.headers['referrer-policy'], 'strict-origin');
+  for (const text of ['&lt;成员&gt;', 'same@example.test', session.activeAccountId, '个人账户', 'SuperWagie',
+    '钱包余额', '购买', device.userCode, '确认授权', '拒绝', 'href="' + signupUrl + '"']) assert.ok(review.body.includes(text), text);
+  assert.ok(!review.body.includes(device.deviceCode));
+  const enterprise = (await change(app, session, 'POST', '/api/accounts/enterprises', { name: 'Finance' })).json().accountId;
+  const switchAccount = accountId => change(app, session, 'POST', '/api/session/account', { accountId });
+  const authorizedApps = async () => (await app.inject({ url: '/api/me/authorized-apps', cookies: session.cookies })).json().authorizedApps;
+  assert.deepEqual(await authorizedApps(), []);
+  await switchAccount(enterprise);
+  assert.equal((await decide(device, 'approve', { payerConfirmation: payerConfirmation(review) })).statusCode, 409);
+  const enterpriseReview = await decide(device, 'review', { accountId: enterprise });
+  assert.ok(enterpriseReview.body.includes('Finance'));
+  assert.equal((await decide(device, 'approve', {
+    accountId: enterprise, payerConfirmation: payerConfirmation(enterpriseReview),
+  })).statusCode, 200);
+  assert.deepEqual((await authorizedApps()).map(app => app.appId), [appId]);
+  await switchAccount(session.activeAccountId);
+  await pool.query('UPDATE device_authorizations SET next_poll_at = NULL');
+  const exchanges = await Promise.all(Array.from({ length: 8 }, () => poll(device)));
+  assert.deepEqual(exchanges.map(r => r.statusCode).sort(), [200, 400, 400, 400, 400, 400, 400, 400]);
+  assert.ok(exchanges.filter(r => r.statusCode === 400).every(r => r.json().error === 'expired_token'));
+  const { accessToken, expiresAt } = exchanges.find(r => r.statusCode === 200).json();
+  assert.equal(new Date(expiresAt).toISOString(), expiresAt);
+  assert.ok(Date.parse(expiresAt) > Date.now() && Date.parse(expiresAt) <= Date.now() + 8 * 3600000);
+  const { rows: [stored] } = await pool.query('SELECT * FROM device_authorizations');
+  assert.deepEqual(stored.device_code_hash, createHash('sha256').update(device.deviceCode).digest());
+  assert.deepEqual(stored.access_token_hash, createHash('sha256').update(accessToken).digest());
+  assert.equal(stored.app_id, appId);
+  assert.deepEqual((await bearer(accessToken)).json(), { user: session.user, accountId: enterprise, expiresAt });
+  const store = await bearer(accessToken, '/api/device/store');
+  assert.equal(store.statusCode, 200);
+  assert.equal(store.json().account.id, enterprise);
+  assert.equal(store.json().appId, appId);
+  assert.equal((await app.inject({ url: '/api/device/session', cookies: session.cookies })).statusCode, 401);
+  assert.equal((await bearer(device.deviceCode)).statusCode, 401);
+  assert.equal((await bearer(accessToken, '/api/session')).statusCode, 401);
+  await pool.query('DELETE FROM enterprise_members WHERE account_id = $1 AND user_id = $2', [enterprise, session.user.id]);
+  assert.equal((await bearer(accessToken)).statusCode, 401);
+  assert.equal((await bearer(accessToken, '/api/device/store')).statusCode, 401);
+});
+
+test('fresh portal session selects an eligible enterprise on the device form and receives its catalog', async t => {
+  const { app, pool, config, login, appId, session: member, begin, poll, bearer } = await deviceFixture(t);
+  const owner = await signIn({ app, login }, 'enterprise-owner');
+  const enterprise = (await change(app, owner, 'POST', '/api/accounts/enterprises', { name: 'Design & Finance' })).json().accountId;
+  const membership = '/api/accounts/' + enterprise + '/members/' + member.user.id;
+  assert.equal((await change(app, owner, 'PUT', membership, {
+    role: 'member', canRecharge: false, canPurchase: false, hasSeat: false,
+  })).statusCode, 204);
+  const session = await signIn({ app, login }, 'device-owner');
+  assert.equal(session.activeAccountId, member.activeAccountId);
+  for (const kind of ['personal', 'enterprise']) {
+    await pool.query(`INSERT INTO commerce_versions
+      (id, version_code, app_id, account_kind, region, currency, effective_at, cards_snapshot, published_by)
+      VALUES ($1, $2, $3, $2, 'cn', 'CNY', now(), $4, $5)`,
+    [randomUUID(), kind, appId, JSON.stringify([{ tierId: kind + '-plan' }]), owner.user.id]);
+  }
+
+  const device = await begin();
+  const path = new URL(device.verificationUrl).pathname;
+  const form = await app.inject({ url: path, cookies: session.cookies });
+  assert.equal(form.headers['referrer-policy'], 'strict-origin');
+  assert.match(form.body, /<select id="payer" name="accountId" required>/);
+  assert.ok(form.body.includes('<option value="' + session.activeAccountId + '" selected>个人账户</option>'));
+  assert.ok(form.body.includes('<option value="' + enterprise + '">企业 · Design &amp; Finance</option>'));
+  assert.ok(!form.body.includes(owner.activeAccountId));
+
+  const hiddenFields = page => Object.fromEntries(Array.from(
+    page.body.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g), m => [m[1], m[2]]));
+  const submit = fields => app.inject({ method: 'POST', url: path, cookies: session.cookies,
+    headers: { origin: config.origin.origin, 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams(fields).toString() });
+  const select = { ...hiddenFields(form), decision: 'review', userCode: device.userCode, accountId: enterprise };
+  assert.equal((await submit({ ...select, accountId: owner.activeAccountId })).statusCode, 403);
+  const retry = await submit({ ...select, userCode: 'wrong' });
+  assert.equal(retry.statusCode, 422);
+  assert.ok(retry.body.includes('<option value="' + enterprise + '" selected>'));
+  const review = await submit(select);
+  assert.equal(review.statusCode, 200);
+  assert.equal(review.headers['referrer-policy'], 'strict-origin');
+  assert.ok(review.body.includes('<dt>付款账户</dt><dd>企业 · Design &amp; Finance<br><small>' + enterprise + '</small>'));
+  const confirmation = { ...hiddenFields(review), decision: 'approve' };
+  assert.equal(confirmation.accountId, enterprise);
+  assert.equal((await submit({ ...confirmation, csrf: '' })).statusCode, 403);
+  assert.equal((await submit({ ...confirmation, accountId: session.activeAccountId })).statusCode, 409);
+  assert.equal((await submit({ ...confirmation, accountId: owner.activeAccountId })).statusCode, 403);
+  assert.equal((await submit({ ...confirmation, payerConfirmation: '' })).statusCode, 409);
+  assert.equal((await pool.query('SELECT state FROM device_authorizations')).rows[0].state, 'pending');
+  const approved = await submit(confirmation);
+  assert.equal(approved.statusCode, 200);
+  const { accessToken } = (await poll(device)).json();
+  assert.equal((await bearer(accessToken)).json().accountId, enterprise);
+  const store = (await bearer(accessToken, '/api/device/store')).json();
+  assert.equal(store.account.id, enterprise);
+  assert.deepEqual(store.catalog.cards, [{ tierId: 'enterprise-plan' }]);
+  assert.equal((await app.inject({ url: '/api/session', cookies: session.cookies })).json().activeAccountId, member.activeAccountId);
+});
+
+test('device approval racing a committed membership removal or portal payer switch requires another review', async t => {
+  const { app, pool, session, begin, decide } = await deviceFixture(t);
+  const enterprise = (await change(app, session, 'POST', '/api/accounts/enterprises', { name: 'Finance' })).json().accountId;
+  for (const changeInFlight of ['switch', 'remove']) {
+    const device = await begin();
+    const review = await decide(device, 'review', { accountId: enterprise });
+    const confirmation = { accountId: enterprise, payerConfirmation: payerConfirmation(review) };
+    const writer = await pool.connect();
+    let approval;
+    try {
+      await writer.query('BEGIN');
+      if (changeInFlight === 'switch') {
+        await writer.query('UPDATE portal_sessions SET active_account_id = $1', [enterprise]);
+      } else {
+        // The member-management route serializes membership edits on the account.
+        await writer.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [enterprise]);
+        await writer.query('DELETE FROM enterprise_members WHERE account_id = $1 AND user_id = $2', [enterprise, session.user.id]);
+      }
+      approval = decide(device, 'approve', confirmation);
+      // Commit only once the approving connection actually waits on the uncommitted change.
+      const deadline = Date.now() + 5000;
+      while (true) {
+        const { rows: [wait] } = await writer.query(`SELECT EXISTS (
+          SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
+        if (wait.blocked) break;
+        assert.ok(Date.now() < deadline, 'approval did not wait on the payer change');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      await writer.query('COMMIT');
+    } catch (error) {
+      await writer.query('ROLLBACK');
+      throw error;
+    } finally {
+      writer.release();
+    }
+    assert.equal((await approval).statusCode, 409);
+    assert.equal((await pool.query('SELECT state FROM device_authorizations WHERE id = $1',
+      [new URL(device.verificationUrl).pathname.split('/').pop()])).rows[0].state, 'pending');
+  }
+});
+
+test('device consent requires the browser session, CSRF and matching user code and enforces bounded starts', async t => {
+  const { app, pool, appId, session, begin, start, poll, decide } = await deviceFixture(t);
+  const device = await begin();
+  const url = new URL(device.verificationUrl).pathname;
+  const payload = { decision: 'approve', accountId: session.activeAccountId, userCode: device.userCode };
+  assert.equal((await app.inject({ method: 'POST', url, payload })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'POST', url, cookies: session.cookies, payload })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'POST', url, cookies: session.cookies, payload: { ...payload, csrf: session.csrf },
+    headers: { origin: 'https://other.example.test' } })).statusCode, 403);
+  const wrong = await Promise.all(Array.from({ length: 5 }, () => decide(device, 'approve', { userCode: 'wrong' })));
+  assert.deepEqual(wrong.map(r => r.statusCode).sort(), [422, 422, 422, 422, 429]);
+  assert.equal((await decide(device, 'approve')).statusCode, 410);
+  assert.deepEqual((await poll(device)).json(), { error: 'access_denied' });
+
+  const declined = await begin();
+  assert.equal((await decide(declined, 'deny')).statusCode, 200);
+  assert.deepEqual((await poll(declined)).json(), { error: 'access_denied' });
+  const expired = await begin();
+  await pool.query("UPDATE device_authorizations SET expires_at = now() WHERE state = 'pending'");
+  assert.equal((await decide(expired, 'approve')).statusCode, 410);
+  assert.deepEqual((await poll(expired)).json(), { error: 'expired_token' });
+
+  await pool.query('UPDATE apps SET enabled = false WHERE id = $1', [appId]);
+  assert.deepEqual((await start()).json(), { error: 'invalid_app' });
+  await pool.query('UPDATE apps SET enabled = true WHERE id = $1', [appId]);
+  const starts = await Promise.all(Array.from({ length: 35 }, (_, i) => start('login', appId, {
+    'x-forwarded-for': '192.0.2.' + i, forwarded: 'for=192.0.2.' + i,
+  })));
+  assert.equal(starts.filter(r => r.statusCode === 200).length, 28);
+  assert.equal(starts.filter(r => r.statusCode === 429).length, 7);
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM device_authorizations')).rows[0].count, 30);
+});
+
+test('device logout, app revocation, disabling the app and portal logout protect existing and unexchanged grants', async t => {
+  const { app, pool, appId, session, begin, poll, approve, bearer } = await deviceFixture(t);
+  async function approved() {
+    const device = await begin();
+    assert.equal((await approve(device)).statusCode, 200);
+    return device;
+  }
+  async function issued() {
+    const response = await poll(await approved());
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().accessToken;
+  }
+  const first = await issued();
+  const second = await issued();
+  assert.equal((await bearer(first, '/api/device/logout', 'POST')).statusCode, 204);
+  assert.equal((await bearer(first)).statusCode, 401);
+  assert.equal((await bearer(second)).statusCode, 200);
+  await change(app, session, 'DELETE', '/api/me/authorized-apps/' + appId);
+  assert.equal((await bearer(second)).statusCode, 401);
+  const third = await issued();
+  const signOutWhileDisabled = await issued();
+  assert.equal((await bearer(second)).statusCode, 401);
+  const unexchanged = await approved();
+  await pool.query('UPDATE apps SET enabled = false WHERE id = $1', [appId]);
+  assert.equal((await bearer(third)).statusCode, 401);
+  assert.equal((await bearer(signOutWhileDisabled, '/api/device/logout', 'POST')).statusCode, 204);
+  assert.equal((await poll(unexchanged)).json().error, 'access_denied');
+  await pool.query('UPDATE apps SET enabled = true WHERE id = $1', [appId]);
+  assert.equal((await bearer(signOutWhileDisabled)).statusCode, 401);
+  await change(app, session, 'POST', '/logout', { csrf: session.csrf });
+  assert.equal((await bearer(third)).statusCode, 401);
+  assert.equal((await poll(unexchanged)).json().error, 'access_denied');
+});
+
+test('queued device checkout revalidates a revoked bearer before debiting', async t => {
+  const { app, pool, session, appId, begin, approve, poll, bearer } = await deviceFixture(t);
+  const device = await begin();
+  await approve(device);
+  const token = (await poll(device)).json().accessToken;
+  const versionId = randomUUID();
+  await pool.query(`INSERT INTO commerce_versions (id, version_code, app_id, account_kind, region, currency,
+    effective_at, cards_snapshot, published_by) VALUES ($1, 'queue', $2, 'personal', 'cn', 'CNY', now(), $3, $4)`,
+  [versionId, appId, JSON.stringify([{ tierId: 'plan', tierRank: 10, productType: 'membership',
+    rule: { priceMinor: 100, billingCycle: 'monthly' } }]), session.user.id]);
+  await pool.query('UPDATE wallet_accounts SET available_minor = 1000 WHERE account_id = $1', [session.activeAccountId]);
+  const writer = await pool.connect();
+  let checkout;
+  try {
+    await writer.query('BEGIN');
+    await writer.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [session.activeAccountId]);
+    checkout = app.inject({ method: 'POST', url: '/api/device/checkout', headers: { authorization: 'Bearer ' + token },
+      payload: { versionId, tierId: 'plan', idempotencyKey: randomUUID() } });
+    const deadline = Date.now() + 5000;
+    while (true) {
+      const { rows: [wait] } = await writer.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
+      if (wait.blocked) break;
+      assert.ok(Date.now() < deadline, 'checkout did not wait for the payer lock');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal((await bearer(token, '/api/device/logout', 'POST')).statusCode, 204);
+  } finally {
+    await writer.query('ROLLBACK');
+    writer.release();
+  }
+  assert.equal((await checkout).statusCode, 401);
+  assert.equal((await pool.query('SELECT available_minor FROM wallet_accounts WHERE account_id = $1', [session.activeAccountId])).rows[0].available_minor, '1000');
+  assert.equal((await pool.query('SELECT id FROM commerce_orders')).rowCount, 0);
+});
+
+test('device grants honor a new deployment pin, portal expiry and membership loss before exchange', async t => {
+  const { app, pool, config, otherApp, session, begin, poll, decide, approve, bearer } = await deviceFixture(t);
+  const enterprise = (await change(app, session, 'POST', '/api/accounts/enterprises', { name: 'Enterprise' })).json().accountId;
+  await change(app, session, 'POST', '/api/session/account', { accountId: enterprise });
+  const device = await begin();
+  const pending = await begin();
+  const unapproved = await begin();
+  for (const d of [device, pending]) assert.equal((await approve(d, enterprise)).statusCode, 200);
+  await pool.query("UPDATE portal_sessions SET expires_at = statement_timestamp() + interval '5 minutes'");
+  const issued = (await poll(device)).json();
+  const { rows: [portal] } = await pool.query('SELECT expires_at FROM portal_sessions');
+  assert.equal(issued.expiresAt, portal.expires_at.toISOString());
+  const repinned = await buildApp({ ...config, deviceAppId: otherApp });
+  t.after(() => repinned.close());
+  assert.equal((await repinned.inject(new URL(unapproved.verificationUrl).pathname)).statusCode, 410);
+  assert.equal((await repinned.inject({ method: 'POST', url: '/api/device/token',
+    payload: { appId: otherApp, deviceCode: pending.deviceCode } })).json().error, 'expired_token');
+  assert.equal((await repinned.inject({ url: '/api/device/session',
+    headers: { authorization: 'Bearer ' + issued.accessToken } })).statusCode, 401);
+  assert.equal((await bearer(issued.accessToken)).statusCode, 200);
+  const reviewed = await decide(unapproved, 'review', { accountId: enterprise });
+  await pool.query('DELETE FROM enterprise_members WHERE account_id = $1', [enterprise]);
+  assert.equal((await decide(unapproved, 'approve', {
+    accountId: enterprise, payerConfirmation: payerConfirmation(reviewed),
+  })).statusCode, 403);
+  assert.deepEqual((await poll(pending)).json(), { error: 'access_denied' });
+  await change(app, session, 'POST', '/api/session/account', { accountId: session.activeAccountId });
+  const personal = await begin();
+  await approve(personal);
+  const token = (await poll(personal)).json().accessToken;
+  assert.equal((await bearer(token)).statusCode, 200);
+  await pool.query('UPDATE portal_sessions SET expires_at = statement_timestamp()');
+  assert.equal((await bearer(token)).statusCode, 401);
+});
+
+test('device admission counts unresolved live challenges and releases capacity on denial or issuance', async t => {
+  const { pool, appId, start, begin, decide, approve, poll, bearer } = await deviceFixture(t);
+  const approved = await begin();
+  await approve(approved);
+  // Keep one approved challenge at the limit to verify that awaiting exchange occupies a slot.
+  await pool.query(`
+    INSERT INTO device_authorizations
+      (id, app_id, intent, device_code_hash, user_code_hash, source_hash, expires_at)
+    SELECT gen_random_uuid(), $1, 'login', sha256(convert_to(n::text, 'UTF8')), $2, $2, now() + interval '10 minutes'
+    FROM generate_series(1, 9998) n`, [appId, randomBytes(32)]);
+  const last = await begin();
+  assert.equal((await start()).statusCode, 429);
+  const issued = await poll(approved);
+  assert.equal(issued.statusCode, 200);
+  await begin();
+  assert.equal((await start()).statusCode, 429);
+  await decide(last, 'deny');
+  await begin();
+  assert.equal((await start()).statusCode, 429);
+  assert.equal((await bearer(issued.json().accessToken)).statusCode, 200);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM device_authorizations')).rows[0].n, 10002);
+});
+
+test('device session represents missing profile fields as strings, including legacy null values', async t => {
+  const { pool, session, begin, approve, poll, bearer } = await deviceFixture(t);
+  const device = await begin();
+  await approve(device);
+  const { accessToken } = (await poll(device)).json();
+  // Exercise a nullable legacy profile in this test's private schema.
+  await pool.query('ALTER TABLE users ALTER COLUMN name DROP NOT NULL, ALTER COLUMN email DROP NOT NULL');
+  for (const value of ['', null]) {
+    await pool.query('UPDATE users SET name = $2, email = $2 WHERE id = $1', [session.user.id, value]);
+    const response = await bearer(accessToken);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json().user, { id: session.user.id, name: '', email: '' });
+  }
 });

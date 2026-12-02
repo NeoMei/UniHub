@@ -742,3 +742,71 @@ test('支持邮箱/手机验证码注册、验证码登录、找回密码及安�
   assert.equal(resetBanner.statusCode, 200);
   assert.match(resetBanner.body, /密码已重置/);
 });
+
+test('device signup with an existing SSO cookie can create a different account and return through a fresh login to consent', async t => {
+  const env = await createExperienceEnv(t);
+  const { app, pool } = env;
+  const appId = '909e1319-20f9-492c-a659-5d3d24bdcf9a';
+  await pool.query(`INSERT INTO apps (id, name, client_secret_hash, redirect_uris)
+    VALUES ($1, 'SuperWagie', $2, ARRAY['https://native.example.test/callback'])`, [appId, randomBytes(32)]);
+  const start = await app.inject({ method: 'POST', url: '/api/device/start', payload: { appId, intent: 'register' } });
+  assert.equal(start.statusCode, 200);
+  const device = start.json();
+  const path = new URL(device.verificationUrl).pathname;
+  const registerUrl = '/register?' + new URLSearchParams({ return_to: path });
+  const loginUrl = '/login?' + new URLSearchParams({ return_to: path });
+  assert.equal((await app.inject(path)).headers.location, registerUrl);
+
+  env.setSubject('original-user');
+  const originalLogin = await completeExperienceForm(env, await app.inject('/login'), 'login');
+  const original = cookiePair(originalLogin);
+  const originalId = (await app.inject({ url: '/api/session', cookies: original })).json().user.id;
+  const entry = await app.inject({ url: path, cookies: original });
+  assert.ok(entry.body.includes('href="' + registerUrl + '"'));
+  assert.match(entry.body, /创建并使用其他 UniHub 账号/);
+
+  const signInExp = {
+    signInMode: 'SignInAndRegister',
+    signUp: { identifiers: ['email'], password: true, verify: true },
+    signIn: { methods: [{ identifier: 'username', password: true, verificationCode: false }] },
+  };
+  clearSignInExperienceCache();
+  env.setBehavior({ signInExp });
+  const signup = await app.inject({ url: registerUrl, cookies: original });
+  assert.equal(signup.statusCode, 200);
+  assert.match(signup.body, /action="\/auth\/code\/send"/);
+  assert.ok(signup.body.includes('href="' + loginUrl + '"'));
+  const otherLogin = await app.inject({ url: loginUrl, cookies: cookiePair(signup) });
+  assert.equal(otherLogin.statusCode, 200);
+  assert.match(otherLogin.body, /action="\/login"/);
+  const send = await app.inject({ method: 'POST', url: '/auth/code/send', cookies: cookiePair(signup),
+    payload: { csrf: extractCsrf(signup.body), intent: 'register', identifierType: 'email', identifier: 'new@example.test' } });
+  assert.equal(send.statusCode, 200);
+  env.setBehavior({ signInExp, submit403: { code: 'session.invalid_credentials' } });
+  const registered = await app.inject({ method: 'POST', url: '/auth/code/verify', cookies: cookiePair(send),
+    payload: { csrf: extractCsrf(send.body), code: '123456', password: 'NewPassword123', confirmPassword: 'NewPassword123' } });
+  assert.match(registered.body, /账号已创建/);
+  assert.ok(registered.body.includes('href="' + loginUrl + '">前往登录页'));
+  env.setBehavior({ signInExp });
+  env.setSubject('new-user');
+  const login = await app.inject({ url: loginUrl, cookies: cookiePair(send) });
+  const callback = await completeExperienceForm(env, login, 'login');
+  assert.equal(callback.headers.location, path);
+  const cookies = cookiePair(callback);
+  const session = (await app.inject({ url: '/api/session', cookies })).json();
+  assert.notEqual(session.user.id, originalId);
+  assert.equal((await pool.query('SELECT state FROM device_authorizations')).rows[0].state, 'pending');
+  const form = await app.inject({ url: path, cookies });
+  const post = (decision, accountId, payerConfirmation = '') => app.inject({ method: 'POST', url: path, cookies,
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ csrf: extractCsrf(form.body), userCode: device.userCode, decision, accountId, payerConfirmation }).toString() });
+  const review = await post('review', '');
+  assert.ok(review.body.includes(session.activeAccountId));
+  assert.ok(review.body.includes(device.userCode));
+  const payerProof = review.body.match(/name="payerConfirmation" value="([^"]+)"/)[1];
+  assert.equal((await post('approve', session.activeAccountId, payerProof)).statusCode, 200);
+  const issued = await app.inject({ method: 'POST', url: '/api/device/token', payload: { appId, deviceCode: device.deviceCode } });
+  assert.equal(issued.statusCode, 200);
+  const signedIn = await app.inject({ url: '/api/device/session', headers: { authorization: 'Bearer ' + issued.json().accessToken } });
+  assert.deepEqual(signedIn.json().user, session.user);
+});

@@ -14,13 +14,13 @@ function contextParams({ handoff, returnTo = '/' }) {
       state: handoff.state,
     });
   }
-  if (returnTo.startsWith('/handoff?')) {
+  if (returnTo.startsWith('/handoff?') || returnTo.startsWith('/device/verify/')) {
     return new URLSearchParams({ return_to: returnTo });
   }
   return new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
 }
 
-function buildPageUrl(basePath, form, extra = {}) {
+export function buildPageUrl(basePath, form, extra = {}) {
   const params = contextParams(form);
   for (const [key, value] of Object.entries(extra)) {
     if (value !== undefined && value !== null && value !== '') {
@@ -69,21 +69,64 @@ ${bodyHtml}
 </main></body></html>`;
 }
 
+export function renderDeviceResult(message) {
+  return renderIdentityShell({ title: '设备授权', heading: '设备授权', bodyHtml: `<p role="status">${escape(message)}</p>` });
+}
+
+function payerLabel({ kind, name }) {
+  return kind === 'enterprise' ? `企业 · ${name}` : name;
+}
+
+function payerSelect(accounts, selectedId) {
+  const options = accounts.map(account =>
+    `<option value="${escape(account.id)}"${selectedId === account.id ? ' selected' : ''}>${escape(payerLabel(account))}</option>`
+  ).join('');
+  return `<select id="payer" name="accountId" required>
+    ${selectedId ? '' : '<option value="" selected disabled>选择付款账户</option>'}
+    ${options}
+  </select>`;
+}
+
+export function renderDeviceVerification({ challenge, csrf, message = '', userCode, account, user,
+  accounts, activeAccount, selectedAccountId = activeAccount?.id, payerConfirmation }) {
+  const form = `<form method="post" action="/device/verify/${escape(challenge.id)}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">`;
+  const registerUrl = buildPageUrl('/register', { returnTo: '/device/verify/' + challenge.id });
+  const signupLink = `<p><a href="${escape(registerUrl)}">创建并使用其他 UniHub 账号</a></p>`;
+  if (!userCode) {
+    return renderIdentityShell({
+      title: '核对设备码', heading: '核对设备码', subtitle: `请输入你正在使用的 ${challenge.appName} 显示的设备码。`,
+      bodyHtml: `${message ? `<p role="alert">${escape(message)}</p>` : ''}<p>当前用户 ${escape(user.name || user.email || user.id)}</p>${form}
+<label for="user-code">设备码</label>
+<input id="user-code" name="userCode" placeholder="XXXX-XXXX" autocomplete="off" spellcheck="false" maxlength="9" required>
+${accounts.length > 1 ? `<label for="payer">设备付款账户</label>${payerSelect(accounts, selectedAccountId)}` : ''}
+<button name="decision" value="review">核对设备码</button></form>${signupLink}`,
+    });
+  }
+  return renderIdentityShell({
+    title: '确认设备授权', heading: '确认设备授权',
+    bodyHtml: `<dl>
+<dt>应用</dt><dd>${escape(challenge.appName)}</dd><dt>设备码</dt><dd><strong>${escape(userCode)}</strong></dd>
+<dt>登录用户</dt><dd>${escape(user.name || user.id)} ${escape(user.email)}</dd>
+<dt>付款账户</dt><dd>${escape(payerLabel(account))}<br><small>${escape(account.id)}</small></dd>
+</dl><p>授权后，应用可以读取你的姓名、邮箱、钱包余额、积分、会员和订单，并按你在该账户的权限发起充值和购买。</p>
+<p>请确认此设备码与犇马中显示的一致。</p>
+${form}<input type="hidden" name="userCode" value="${escape(userCode)}">
+<input type="hidden" name="accountId" value="${escape(account.id)}">
+<input type="hidden" name="payerConfirmation" value="${escape(payerConfirmation)}">
+<button name="decision" value="approve">确认授权</button>
+<button class="action-secondary" name="decision" value="deny">拒绝</button></form>${signupLink}`,
+  });
+}
+
 function accountSelector({ accounts, activeAccount, csrf }) {
-  const options = accounts.map(({ id, name, kind }) => {
-    const label = kind === 'enterprise' ? `企业 · ${name}` : name;
-    return `<option value="${escape(id)}"${activeAccount?.id === id ? ' selected' : ''}>${escape(label)}</option>`;
-  }).join('');
   return `
     <form class="account-selector" method="post" action="/api/session/account">
       <label for="payer">付款账户</label>
       ${activeAccount ? '' : '<p role="alert">当前付款账户已不可用，请重新选择。</p>'}
       <input type="hidden" name="csrf" value="${escape(csrf)}">
       <div class="account-controls">
-        <select id="payer" name="accountId" required>
-          ${activeAccount ? '' : '<option value="" selected disabled>选择付款账户</option>'}
-          ${options}
-        </select>
+        ${payerSelect(accounts, activeAccount?.id)}
         <button type="submit">切换</button>
       </div>
     </form>`;
@@ -389,7 +432,7 @@ const mfaFactorLabels = new Map([
   ['BackupCode', '备用恢复码'],
 ]);
 
-export function renderMfaForm({ csrf, factors }, message = '') {
+export function renderMfaForm({ csrf, factors, loginUrl = '/login' }, message = '') {
   const options = factors.map((factor) => `<option value="${escape(factor)}">${escape(mfaFactorLabels.get(factor) ?? factor)}</option>`).join('');
   return renderIdentityShell({
     title: '两步验证 · UniHub',
@@ -403,6 +446,6 @@ ${factors.length > 1
 <label for="mfa-code">${escape(factors.length === 1 ? (mfaFactorLabels.get(factors[0]) ?? '验证码') : '验证码')}</label>
 <input id="mfa-code" name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>
 <button type="submit">验证并登录</button></form>
-<p><a href="/login">返回重新登录</a></p>`,
+<p><a href="${escape(loginUrl)}">返回重新登录</a></p>`,
   });
 }

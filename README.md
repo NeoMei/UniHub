@@ -19,6 +19,20 @@
 - 应用生成随机 `state` 并与浏览器登录事务绑定，然后导航至 `GET /login`，传入 `app_id`、`redirect_uri` 和 `state`。回调必须逐字匹配登记值，可用 HTTPS 或回环 HTTP。回调地址禁止用户名、密码、片段和预设的 `code`、`state` 参数。
 - 应用回调收到 `code` 和 `state` 后先核验自己的 `state`。应用后端用 HTTP Basic（应用 ID 和客户端密钥）向 `POST /api/apps/login/exchange` 提交 JSON `{ "code": "...", "redirectUri": "..." }`。两分钟内可兑换一次，返回 UniHub `userId`。接入应用用它建立自己的会话。
 
+## 犇马设备登录与注册
+
+服务端通过 `UNIHUB_DEVICE_APP_ID` 指定可使用设备授权的犇马应用。默认值为中国区应用 `909e1319-20f9-492c-a659-5d3d24bdcf9a`。其他账区及私有部署应设为本库已启用的犇马应用 UUID。设备客户端通过 `OPENCHAMBER_UNIHUB_APP_ID` 使用相同的 UUID，本地联调时将犇马的 `OPENCHAMBER_UNIHUB_API_URL` 指向本地 UniHub。此流程只需要公开的应用 ID。
+
+1. 设备向 `POST /api/device/start` 发送 JSON `{"appId":"<uuid>","intent":"login"}`，注册时将 `intent` 设为 `register`。响应包含 `verificationUrl`、`userCode`、`deviceCode`、`interval` 和 `expiresIn`。设备向用户显示 `userCode`，在浏览器打开 `verificationUrl`，并在设备端保管 `deviceCode`。轮询间隔 `interval` 和请求有效期 `expiresIn` 均以秒计，当前分别为 5 秒和 600 秒。
+2. 浏览器登录或注册后返回设备验证页。已有门户会话的用户可以继续使用当前账号，或点击“创建并使用其他 UniHub 账号”。用户输入犇马显示的设备码。有多个可用账户时，可在此页为设备选择个人或企业付款账户，默认选中门户当前账户。确认页列出付款账户名称和 UUID。用户核对应用、账号、付款账户、权限和设备码，再点击“确认授权”或“拒绝”。连续输错 5 次会终止该请求。门户的“授权安全中心”记录本次授权。
+3. 设备按 `interval` 向 `POST /api/device/token` 发送 `{"appId":"<uuid>","deviceCode":"<deviceCode>"}`。成功返回 `{"accessToken":"<token>","expiresAt":"<ISO 8601 UTC>"}`。同一设备请求只能兑换一次。错误响应的 `error` 字段为 `authorization_pending` 时继续等待，`slow_down` 时至少等待 HTTP `Retry-After` 指定的秒数，`expired_token` 或 `access_denied` 时终止轮询。
+4. 使用 `Authorization: Bearer <accessToken>` 调用 `GET /api/device/session`，返回 `{"user":{"id":"<uuid>","name":"…","email":"…"},"accountId":"<uuid>","expiresAt":"<ISO 8601 UTC>"}`。姓名和邮箱始终为字符串，未填写的字段返回空字符串。设备商店、购买和充值 API 使用同一授权。设备会话最长 8 小时，到期时间也受批准它的门户会话限制。门户切换付款账户后，设备继续使用批准时的账户。每次请求均检查应用状态、门户会话、应用授权和账户成员资格。
+5. 使用同一 Bearer 调用 `POST /api/device/logout` 退出当前设备，成功返回 HTTP 204。退出批准授权的门户会话也会使关联设备失效。在“授权安全中心”中撤销犇马授权会使该用户已批准的犇马设备失效。失效的 Bearer 访问受保护接口时返回 HTTP 401。
+
+设备商店使用 `GET /api/device/store` 读取已选付款账户的商品、钱包、积分和订单。`POST /api/device/checkout` 使用发布版本 `versionId`、档位 `tierId` 和 UUID `idempotencyKey` 购买。订阅或升级可显式传入 `autoRenew: true` 选择连续订阅价，省略时使用普通售价。升级先用 `operation: "quote"`、同一版本、档位及续订选择查询报价，再提交旧订阅 ID 和预计返还额。重试时须沿用幂等键及原购买条件。通过 `POST /api/device/topups` 发起充值，提交渠道、最小货币单位金额及 UUID 幂等键，使用 `GET /api/device/topups/:id` 查询该笔充值。
+
+服务端仅保存设备码和令牌的散列。每个 TCP 对端 IP 每分钟最多发起 30 次设备请求。反向代理后的用户共用该代理 IP 的额度，变更 `Forwarded` 或 `X-Forwarded-For` 请求头不会改变计数。每次发起请求时服务端清理过期记录，全库最多允许 10,000 个尚在有效期内、等待用户确认或等待设备兑换的请求。已签发会话和已拒绝的请求均释放该额度。
+
 ## 企业账户
 
 使用 `POST /api/accounts/enterprises` 创建企业，`POST /api/session/account` 以 `accountId` 切换付款账户。企业管理员通过 `GET /api/accounts/:accountId/members` 查询成员，通过 `PUT` 或 `DELETE /api/accounts/:accountId/members/:userId` 授权或移除。授权提交 `role`、`canRecharge`、`canPurchase` 和 `hasSeat`。企业所有者可管理管理员及普通成员。管理员可以管理普通成员，并只能授予自身持有的充值与购买权限。

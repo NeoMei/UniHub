@@ -16,6 +16,8 @@ import {
   readAppLogin,
   registerAppRoutes,
 } from './apps.js';
+import { deviceVerificationReturnTo, registerDeviceAuth, requireDeviceGrant } from './device-auth.js';
+import { registerDeviceCommerce } from './device-commerce.js';
 import { registerCommerceRoutes } from './commerce/index.js';
 import { registerBillingRoutes } from './billing/index.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
@@ -25,6 +27,7 @@ import { registerRuntimeControlRoutes } from './integrations/runtime-controls.js
 import { registerChannelPolicy } from './payments/channel-policy.js';
 import { registerAdminIntegrationRoutes } from './integrations/admin.js';
 import { registerPaymentRoutes } from './payments/index.js';
+import { defaultDeviceAppId } from './config.js';
 import { migrateDatabase } from './database.js';
 import { createSession, readSession, revokeSession } from './identity.js';
 import {
@@ -38,6 +41,7 @@ import {
   verifyMfaWithLogto,
 } from './logto-experience.js';
 import {
+  buildPageUrl,
   renderCodeVerifyForm,
   renderForgotPasswordForm,
   renderExpiredVerification,
@@ -64,7 +68,7 @@ const mimeByExt = new Map([
 ]);
 export async function buildApp({
   origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(),
-  paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
+  deviceAppId = defaultDeviceAppId, paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
   routeCatalogUrl, routeCatalogToken, routerAdminConfig = {}, codeResendCooldownMs = 60_000, agentWikiConfig = null,
 }) {
   await migrateDatabase(pool, region, currency);
@@ -135,6 +139,8 @@ export async function buildApp({
     currency,
     allowSandboxSettle: paymentConfig?.allowSandboxSettle !== false,
   };
+  registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write });
+  registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAppRoutes(app, pool, auth, write, isPlatformOperator);
   registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, routeCatalogUrl, routeCatalogToken });
@@ -225,15 +231,15 @@ export async function buildApp({
 
   async function resolveAuthContext(request, reply) {
     const appParameters = ['app_id', 'redirect_uri', 'state'].some((key) => Object.hasOwn(request.query, key));
-    const hasHandoffReturn = Object.hasOwn(request.query, 'return_to');
-    if (hasHandoffReturn && (appParameters || Object.hasOwn(request.query, 'portal'))) {
+    const hasReturnTo = Object.hasOwn(request.query, 'return_to');
+    if (hasReturnTo && (appParameters || Object.hasOwn(request.query, 'portal'))) {
       reply.code(400).send({ error: 'invalid_request' });
       return null;
     }
-    const returnTo = hasHandoffReturn
-      ? await readAppHandoffReturnTo(pool, request.query.return_to)
+    const returnTo = hasReturnTo
+      ? deviceVerificationReturnTo(request.query.return_to) ?? await readAppHandoffReturnTo(pool, request.query.return_to)
       : portalDestination(request.query.portal);
-    if (hasHandoffReturn && !returnTo) {
+    if (hasReturnTo && !returnTo) {
       reply.code(400).send({ error: 'invalid_app_handoff' });
       return null;
     }
@@ -243,18 +249,6 @@ export async function buildApp({
       return null;
     }
     return { handoff, returnTo };
-  }
-
-  function buildContextUrl(basePath, { handoff, returnTo = '/' }, extra = {}) {
-    const params = handoff
-      ? new URLSearchParams({ app_id: handoff.appId, redirect_uri: handoff.redirectUri, state: handoff.state })
-      : returnTo.startsWith('/handoff?')
-        ? new URLSearchParams({ return_to: returnTo })
-        : new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
-    for (const [key, value] of Object.entries(extra)) {
-      if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
-    }
-    return basePath + (params.size ? `?${params}` : '');
   }
 
   function pickAuthSelection({ registering, capabilities, query }) {
@@ -323,14 +317,15 @@ export async function buildApp({
     if (!context) return;
     const { handoff, returnTo } = context;
 
+    const registering = request.routeOptions.url === '/register';
+    const deviceReturn = deviceVerificationReturnTo(returnTo);
     const session = await readSession(pool, request.session.get('sessionId'));
-    if (session) {
+    if (session && !deviceReturn) {
       if (!handoff) return reply.redirect(returnTo);
       const target = await issueAppLogin(pool, session.id, handoff);
       return target ? reply.redirect(target, 303) : reply.code(400).send({ error: 'invalid_app_login' });
     }
 
-    const registering = request.routeOptions.url === '/register';
     const capabilities = await fetchSignInExperience(issuer);
     const { identifierType, authMode } = pickAuthSelection({ registering, capabilities, query: request.query });
     const form = {
@@ -343,7 +338,7 @@ export async function buildApp({
       authMode,
       expiresAt: Date.now() + loginLifetime,
     };
-    request.session.regenerate();
+    request.session.regenerate(deviceReturn ? ['sessionId'] : []);
     request.session.set('form', form);
     const notice = !registering && request.query?.reset === '1' ? '密码已重置，请使用新密码登录。'
       : !registering && wikiLogin && handoff?.appId === wikiLogin.appId
@@ -480,7 +475,7 @@ export async function buildApp({
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
-      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors }));
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', form) }));
     }
     request.session.regenerate();
     request.session.set('login', {
@@ -569,7 +564,7 @@ export async function buildApp({
     const expiresAt = Date.now() + loginLifetime;
     const verifyCsrf = oidc.randomState();
     const requirePassword = registrationPassword === undefined && (intent === 'forgot_password' || (intent === 'register' && capabilities.signUp.password));
-    const returnPath = buildContextUrl(
+    const returnPath = buildPageUrl(
       intent === 'register' ? '/register' : intent === 'forgot_password' ? '/forgot-password' : '/login',
       form,
       { method: identifierType, ...(intent === 'login' ? { mode: 'code' } : {}) },
@@ -636,7 +631,7 @@ export async function buildApp({
         identifierValue: pending.displayIdentifier,
         requirePassword: pending.requirePassword,
         passwordPolicy: pending.passwordPolicy,
-        returnPath: isCreatedRegistration(pending) ? buildContextUrl('/login', pending) : pending.returnPath,
+        returnPath: isCreatedRegistration(pending) ? buildPageUrl('/login', pending) : pending.returnPath,
       }, message, notice));
 
     if (pending.progress.verifiedId || pending.busy) return renderVerify(409, '验证码已确认或正在处理，请继续当前流程。');
@@ -687,7 +682,7 @@ export async function buildApp({
         identifierValue: pending.displayIdentifier,
         requirePassword: pending.requirePassword,
         passwordPolicy: pending.passwordPolicy,
-        returnPath: isCreatedRegistration(pending) ? buildContextUrl('/login', pending) : pending.returnPath,
+        returnPath: isCreatedRegistration(pending) ? buildPageUrl('/login', pending) : pending.returnPath,
       }, message));
 
     const code = request.body?.code;
@@ -738,7 +733,7 @@ export async function buildApp({
     pendingVerification.delete(sessionVerify.verifyId);
     if (result.resetComplete) {
       request.session.delete();
-      return reply.redirect(buildContextUrl('/login', pending, { reset: '1' }), 303);
+      return reply.redirect(buildPageUrl('/login', pending, { reset: '1' }), 303);
     }
     if (result.mfaRequired) {
       const factors = result.mfaRequired.factors.filter((factor) => factor === 'Totp' || factor === 'BackupCode');
@@ -754,7 +749,7 @@ export async function buildApp({
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
-      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors }));
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', pending) }));
     }
     request.session.regenerate();
     request.session.set('login', {
@@ -781,7 +776,7 @@ export async function buildApp({
       return reply.code(403).send({ error: 'invalid_request' });
     }
     const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
-      .send(renderMfaForm({ csrf: sessionMfa.csrf, factors: pending.factors }, message));
+      .send(renderMfaForm({ csrf: sessionMfa.csrf, factors: pending.factors, loginUrl: buildPageUrl('/login', pending) }, message));
     if (typeof code !== 'string' || !code.trim()) {
       return renderError(422, '请输入两步验证码。');
     }
