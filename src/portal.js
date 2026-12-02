@@ -20,7 +20,7 @@ function contextParams({ handoff, returnTo = '/' }) {
   return new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
 }
 
-function buildPageUrl(basePath, form, extra = {}) {
+export function buildPageUrl(basePath, form, extra = {}) {
   const params = contextParams(form);
   for (const [key, value] of Object.entries(extra)) {
     if (value !== undefined && value !== null && value !== '') {
@@ -389,7 +389,7 @@ const mfaFactorLabels = new Map([
   ['BackupCode', '备用恢复码'],
 ]);
 
-export function renderMfaForm({ csrf, factors }, message = '') {
+export function renderMfaForm({ csrf, factors, loginUrl = '/login' }, message = '') {
   const options = factors.map((factor) => `<option value="${escape(factor)}">${escape(mfaFactorLabels.get(factor) ?? factor)}</option>`).join('');
   return renderIdentityShell({
     title: '两步验证 · UniHub',
@@ -403,6 +403,6 @@ ${factors.length > 1
 <label for="mfa-code">${escape(factors.length === 1 ? (mfaFactorLabels.get(factors[0]) ?? '验证码') : '验证码')}</label>
 <input id="mfa-code" name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>
 <button type="submit">验证并登录</button></form>
-<p><a href="/login">返回重新登录</a></p>`,
+<p><a href="${escape(loginUrl)}">返回重新登录</a></p>`,
   });
 }

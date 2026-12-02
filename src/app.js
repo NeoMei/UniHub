@@ -38,6 +38,7 @@ import {
   verifyMfaWithLogto,
 } from './logto-experience.js';
 import {
+  buildPageUrl,
   renderCodeVerifyForm,
   renderForgotPasswordForm,
   renderExpiredVerification,
@@ -243,18 +244,6 @@ export async function buildApp({
       return null;
     }
     return { handoff, returnTo };
-  }
-
-  function buildContextUrl(basePath, { handoff, returnTo = '/' }, extra = {}) {
-    const params = handoff
-      ? new URLSearchParams({ app_id: handoff.appId, redirect_uri: handoff.redirectUri, state: handoff.state })
-      : returnTo.startsWith('/handoff?')
-        ? new URLSearchParams({ return_to: returnTo })
-        : new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
-    for (const [key, value] of Object.entries(extra)) {
-      if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
-    }
-    return basePath + (params.size ? `?${params}` : '');
   }
 
   function pickAuthSelection({ registering, capabilities, query }) {
@@ -480,7 +469,7 @@ export async function buildApp({
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
-      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors }));
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', form) }));
     }
     request.session.regenerate();
     request.session.set('login', {
@@ -569,7 +558,7 @@ export async function buildApp({
     const expiresAt = Date.now() + loginLifetime;
     const verifyCsrf = oidc.randomState();
     const requirePassword = registrationPassword === undefined && (intent === 'forgot_password' || (intent === 'register' && capabilities.signUp.password));
-    const returnPath = buildContextUrl(
+    const returnPath = buildPageUrl(
       intent === 'register' ? '/register' : intent === 'forgot_password' ? '/forgot-password' : '/login',
       form,
       { method: identifierType, ...(intent === 'login' ? { mode: 'code' } : {}) },
@@ -636,7 +625,7 @@ export async function buildApp({
         identifierValue: pending.displayIdentifier,
         requirePassword: pending.requirePassword,
         passwordPolicy: pending.passwordPolicy,
-        returnPath: isCreatedRegistration(pending) ? buildContextUrl('/login', pending) : pending.returnPath,
+        returnPath: isCreatedRegistration(pending) ? buildPageUrl('/login', pending) : pending.returnPath,
       }, message, notice));
 
     if (pending.progress.verifiedId || pending.busy) return renderVerify(409, '验证码已确认或正在处理，请继续当前流程。');
@@ -687,7 +676,7 @@ export async function buildApp({
         identifierValue: pending.displayIdentifier,
         requirePassword: pending.requirePassword,
         passwordPolicy: pending.passwordPolicy,
-        returnPath: isCreatedRegistration(pending) ? buildContextUrl('/login', pending) : pending.returnPath,
+        returnPath: isCreatedRegistration(pending) ? buildPageUrl('/login', pending) : pending.returnPath,
       }, message));
 
     const code = request.body?.code;
@@ -738,7 +727,7 @@ export async function buildApp({
     pendingVerification.delete(sessionVerify.verifyId);
     if (result.resetComplete) {
       request.session.delete();
-      return reply.redirect(buildContextUrl('/login', pending, { reset: '1' }), 303);
+      return reply.redirect(buildPageUrl('/login', pending, { reset: '1' }), 303);
     }
     if (result.mfaRequired) {
       const factors = result.mfaRequired.factors.filter((factor) => factor === 'Totp' || factor === 'BackupCode');
@@ -754,7 +743,7 @@ export async function buildApp({
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
-      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors }));
+      return reply.type('text/html; charset=utf-8').send(renderMfaForm({ csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', pending) }));
     }
     request.session.regenerate();
     request.session.set('login', {
@@ -781,7 +770,7 @@ export async function buildApp({
       return reply.code(403).send({ error: 'invalid_request' });
     }
     const renderError = (status, message) => reply.code(status).type('text/html; charset=utf-8')
-      .send(renderMfaForm({ csrf: sessionMfa.csrf, factors: pending.factors }, message));
+      .send(renderMfaForm({ csrf: sessionMfa.csrf, factors: pending.factors, loginUrl: buildPageUrl('/login', pending) }, message));
     if (typeof code !== 'string' || !code.trim()) {
       return renderError(422, '请输入两步验证码。');
     }
