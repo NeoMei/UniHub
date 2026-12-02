@@ -455,6 +455,88 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
 
   // Final reconciliation conservation passes
   assert.equal((await ctx.req(operator, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
+
+  const memberPath = `/api/accounts/` + entId + '/members/' + member.user.id;
+  const membership = { role: 'member', canRecharge: false, canPurchase: true, hasSeat: true };
+  assert.equal((await ctx.req(owner, 'PUT', memberPath, { ...membership, accessTier: 'free' })).statusCode, 204);
+  assert.equal((await ctx.pool.query('SELECT count(*)::int AS n FROM enterprise_app_seats WHERE account_id=$1 AND user_id=$2',
+    [entId, member.user.id])).rows[0].n, 0);
+  assert.equal((await ctx.pool.query('SELECT status FROM model_api_keys WHERE user_id=$1', [member.user.id])).rows[0].status, 'revoked');
+  assert.equal((await ctx.gw('POST', '/internal/billing/v1/catalog', { apiKey: mKey })).statusCode, 401);
+  // Authoritative verification also rejects an old active cache entry for a free member.
+  await ctx.pool.query(`UPDATE model_api_keys SET status='active', revoked_at=NULL WHERE user_id=$1`, [member.user.id]);
+  const freeCatalog = await ctx.gw('POST', '/internal/billing/v1/catalog', { apiKey: mKey });
+  assert.equal(freeCatalog.statusCode, 403);
+  assert.equal(freeCatalog.json().error, 'free_member_token_not_allowed');
+  await ctx.pool.query(`UPDATE model_api_keys SET status='revoked', revoked_at=statement_timestamp() WHERE user_id=$1`, [member.user.id]);
+  assert.equal((await ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'FreeDenied' })).json().error,
+    'free_member_token_not_allowed');
+  assert.equal((await ctx.req(owner, 'POST', `/api/accounts/` + entId + '/apps/' + swApp.id + '/seats', {
+    subscriptionId: entSub.id, userId: member.user.id,
+  })).json().error, 'free_member_no_seat');
+  let memberSession = (await ctx.req(member, 'GET', '/api/session')).json();
+  assert.equal(memberSession.activeAccount.accessTier, 'free');
+  assert.equal(memberSession.activeAccount.canIssueKey, false);
+  assert.equal((await ctx.req(operator, 'GET', '/api/admin/enterprises/' + entId)).json().members
+    .find(row => row.id === member.user.id).accessTier, 'free');
+  // Legacy permission updates preserve an explicitly free membership.
+  assert.equal((await ctx.req(owner, 'PUT', memberPath, { ...membership, canPurchase: false })).statusCode, 204);
+  memberSession = (await ctx.req(member, 'GET', '/api/session')).json();
+  assert.equal(memberSession.activeAccount.accessTier, 'free');
+  assert.equal((await ctx.req(owner, 'PUT', memberPath, { ...membership, accessTier: 'invalid' })).statusCode, 400);
+  assert.equal((await ctx.req(owner, 'PUT', memberPath, { ...membership, accessTier: 'paid' })).statusCode, 204);
+  assert.equal((await ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'PaidWithoutSeat' })).statusCode, 403);
+  await ctx.req(owner, 'POST', `/api/accounts/` + entId + '/apps/' + swApp.id + '/seats', {
+    subscriptionId: entSub.id, userId: member.user.id,
+  });
+  assert.equal((await ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'PaidAgain' })).statusCode, 201);
+  assert.equal((await ctx.gw('POST', '/internal/billing/v1/catalog', { apiKey: mKey })).statusCode, 401);
+
+  const writer = await ctx.pool.connect();
+  try {
+    await writer.query('BEGIN');
+    await writer.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [entId]);
+    const assignment = ctx.req(owner, 'POST', `/api/accounts/` + entId + '/apps/' + swApp.id + '/seats', {
+      subscriptionId: entSub.id, userId: member.user.id,
+    });
+    await writer.query(`UPDATE enterprise_members SET access_tier='free' WHERE account_id=$1 AND user_id=$2`, [entId, member.user.id]);
+    await writer.query('DELETE FROM enterprise_app_seats WHERE account_id=$1 AND user_id=$2', [entId, member.user.id]);
+    await writer.query('COMMIT');
+    assert.equal((await assignment).json().error, 'free_member_no_seat');
+  } finally {
+    await writer.query('ROLLBACK');
+    writer.release();
+  }
+
+  assert.equal((await ctx.req(owner, 'PUT', memberPath, { ...membership, accessTier: 'paid' })).statusCode, 204);
+  await ctx.req(owner, 'POST', `/api/accounts/` + entId + '/apps/' + swApp.id + '/seats', {
+    subscriptionId: entSub.id, userId: member.user.id,
+  });
+  const keyWriter = await ctx.pool.connect();
+  try {
+    await keyWriter.query('BEGIN');
+    await keyWriter.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [entId]);
+    const issuance = ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'RacingDowngrade' });
+    await new Promise(resolve => setImmediate(resolve));
+    await keyWriter.query(`UPDATE enterprise_members SET access_tier='free' WHERE account_id=$1 AND user_id=$2`, [entId, member.user.id]);
+    await keyWriter.query(`UPDATE model_api_keys SET status='revoked', revoked_at=statement_timestamp() WHERE account_id=$1 AND user_id=$2`, [entId, member.user.id]);
+    await keyWriter.query('COMMIT');
+    assert.equal((await issuance).json().error, 'free_member_token_not_allowed');
+    assert.equal((await ctx.pool.query(`SELECT count(*)::int AS n FROM model_api_keys WHERE user_id=$1 AND status='active'`,
+      [member.user.id])).rows[0].n, 0);
+  } finally {
+    await keyWriter.query('ROLLBACK');
+    keyWriter.release();
+  }
+
+  const freeInvitee = await ctx.signIn('free-invitee');
+  const invite = await ctx.req(owner, 'POST', `/api/accounts/` + entId + '/invites', {
+    role: 'member', accessTier: 'free', expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  });
+  assert.equal(invite.statusCode, 201, invite.body);
+  assert.equal((await ctx.req(freeInvitee, 'POST', '/api/invites/' + invite.json().token + '/claim', {})).statusCode, 201);
+  await ctx.req(freeInvitee, 'POST', '/api/session/account', { accountId: entId });
+  assert.equal((await ctx.req(freeInvitee, 'GET', '/api/session')).json().activeAccount.accessTier, 'free');
 });
 
 test('journaled native debits survive the production sweep and unknown dispatches time out with evidence', async (t) => {

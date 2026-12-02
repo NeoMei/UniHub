@@ -45,7 +45,7 @@ export function registerOperatorDirectory(app, pool, auth, isPlatformOperator, c
           EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id AND i.issuer = $1
             AND i.subject = ANY($2::text[])) AS "platformOperator",
           ARRAY(SELECT o.app_id FROM app_operators o WHERE o.user_id = u.id ORDER BY o.app_id) AS "operatorAppIds",
-          ARRAY(SELECT json_build_object('id', a.id, 'name', a.name, 'role', m.role)
+          ARRAY(SELECT json_build_object('id', a.id, 'name', a.name, 'role', m.role, 'accessTier', m.access_tier)
             FROM enterprise_members m JOIN accounts a ON a.id = m.account_id
             WHERE m.user_id = u.id AND a.kind = 'enterprise' ORDER BY a.name, a.id) AS memberships
         FROM (
