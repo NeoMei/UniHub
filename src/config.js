@@ -98,13 +98,10 @@ function readPaymentConfig(env) {
 function agentWikiSettings(env) {
   if (env.AGENTWIKI_LOGIN_ENABLED !== 'true') return null;
   const config = {
-    appId: env.AGENTWIKI_APP_ID, socketDir: env.AGENTWIKI_PG_SOCKET, port: Number(env.AGENTWIKI_PG_PORT ?? 5432),
+    appId: env.AGENTWIKI_APP_ID, host: env.AGENTWIKI_PG_SOCKET ?? '127.0.0.1', port: Number(env.AGENTWIKI_PG_PORT ?? 5432),
     database: env.AGENTWIKI_PG_DATABASE, user: env.AGENTWIKI_PG_USER, password: env.AGENTWIKI_PG_PASSWORD,
-    m2mId: env.AGENTWIKI_LOGTO_M2M_ID, m2mSecret: env.AGENTWIKI_LOGTO_M2M_SECRET,
-    resource: env.AGENTWIKI_LOGTO_RESOURCE,
   };
-  if (!isUuid(config.appId) || !config.socketDir?.startsWith('/') || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 || !config.database || !config.user ||
-      !config.m2mId || !config.m2mSecret || !config.resource) throw new Error('Incomplete AgentWiki login configuration');
+  if (!isUuid(config.appId) || !(config.host.startsWith('/') || ['127.0.0.1', '::1'].includes(config.host)) || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 || !config.database || !config.user) throw new Error('Incomplete AgentWiki login configuration');
   return config;
 }
 

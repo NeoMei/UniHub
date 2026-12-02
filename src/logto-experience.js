@@ -26,7 +26,6 @@ export function defaultSignInExperience() {
   return {
     signInMode: 'SignInAndRegister',
     registrationEnabled: true,
-    acceptsUsernameOnlyAccount: false,
     signUp: {
       identifiers: ['username'],
       password: true,
@@ -87,10 +86,6 @@ export function normalizeSignInExperience(raw) {
   return {
     signInMode,
     registrationEnabled: signInMode !== 'SignIn',
-    acceptsUsernameOnlyAccount: rawSignUpIds.includes('username') &&
-      (raw.signUp.secondaryIdentifiers === undefined ||
-        (Array.isArray(raw.signUp.secondaryIdentifiers) && raw.signUp.secondaryIdentifiers.every(field => field?.identifier === 'username'))) &&
-      rawMethods.some((method) => method.identifier === 'username' && method.password),
     signUp: {
       identifiers: signUpIdentifiers,
       password: typeof raw.signUp?.password === 'boolean' ? raw.signUp.password : defaults.signUp.password,
@@ -385,6 +380,7 @@ export async function startVerificationCodeFlow({
   interactionEvent,
   identifierType,
   identifierValue,
+  registrationPassword,
 }) {
   if (!['Register', 'SignIn', 'ForgotPassword'].includes(interactionEvent)) {
     throw new ExperienceError(400, '无效的认证流程。');
@@ -396,6 +392,11 @@ export async function startVerificationCodeFlow({
   const { jar, api } = await startInteraction({
     issuer, authorization, interactionEvent, identifierType,
   });
+  // Logto retains the password profile inside this registration interaction.
+  // UniHub keeps only its cookie jar while the user verifies their mailbox.
+  if (interactionEvent === 'Register' && registrationPassword !== undefined) {
+    await api('POST', '/profile', { type: 'password', value: registrationPassword }, context);
+  }
   const sent = await api('POST', '/verification/verification-code', {
     interactionEvent,
     identifier: { type: identifierType, value: identifierValue },

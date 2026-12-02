@@ -10,9 +10,9 @@ CREATE TABLE IF NOT EXISTS unihub_login.migration_start (
 INSERT INTO unihub_login.migration_start VALUES (true, CURRENT_TIMESTAMP)
 ON CONFLICT DO NOTHING;
 CREATE OR REPLACE FUNCTION unihub_login.verify_human(login_email text, login_password text)
-RETURNS TABLE ("localId" text, name text, digest text)
+RETURNS TABLE ("localId" text, name text, version integer)
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT u.id, u.name, public.crypt(login_password, public.gen_salt('bf', 12))
+  SELECT u.id, u.name, u."authVersion"
   FROM public."User" u
   WHERE u.email = login_email AND u.type = 'human' AND u."deletedAt" IS NULL
     AND u."createdAt" <= (SELECT started_at AT TIME ZONE 'UTC' FROM unihub_login.migration_start)
@@ -24,4 +24,12 @@ $$;
 REVOKE ALL ON FUNCTION unihub_login.verify_human(text,text) FROM PUBLIC;
 GRANT USAGE ON SCHEMA unihub_login TO :"login_role";
 GRANT EXECUTE ON FUNCTION unihub_login.verify_human(text,text) TO :"login_role";
+CREATE OR REPLACE FUNCTION unihub_login.is_current(local_id text, login_email text, expected_version integer)
+RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT EXISTS (SELECT FROM public."User" u WHERE u.id = local_id AND u.email = login_email
+    AND u."authVersion" = expected_version AND u.type = 'human' AND u."deletedAt" IS NULL
+    AND u."lockedAt" IS NULL AND NOT u."mustChangePassword");
+$$;
+REVOKE ALL ON FUNCTION unihub_login.is_current(text,text,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION unihub_login.is_current(text,text,integer) TO :"login_role";
 COMMIT;

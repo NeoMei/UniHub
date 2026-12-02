@@ -79,7 +79,7 @@ export async function buildApp({
     logger: true, logController: new fastify.LogController({ disableRequestLogging: true }), bodyLimit: 4096,
   });
 
-  const wikiLogin = agentWikiLogin({ pool, issuer, config: agentWikiConfig, app });
+  const wikiLogin = agentWikiLogin({ config: agentWikiConfig, app });
 
   app.register(secureSession, {
     key: sessionKey,
@@ -347,8 +347,9 @@ export async function buildApp({
     request.session.set('form', form);
     const notice = !registering && request.query?.reset === '1' ? '密码已重置，请使用新密码登录。'
       : !registering && wikiLogin && handoff?.appId === wikiLogin.appId
-        ? (capabilities.acceptsUsernameOnlyAccount ? '首次登录可使用原 AgentWiki 邮箱和密码，验证后自动开通同名 UniHub 账户。'
-          : '首次关联时请先按 UniHub 的要求验证邮箱，也可返回 AgentWiki 使用原账号登录。') : '';
+        && capabilities.registrationEnabled && capabilities.signUp.verify && capabilities.signUp.identifiers.includes('email')
+        && capabilities.signIn.methods.some(method => method.identifier === 'email' && method.password)
+        ? '首次使用原 AgentWiki 邮箱和密码登录时，还需验证一次邮箱。' : '';
     return reply.type('text/html; charset=utf-8')
       .send(renderLoginForm({ ...form, capabilities, region }, '', { notice }));
   }
@@ -437,22 +438,32 @@ export async function buildApp({
 
     const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
     let result;
-    let expectedSubject;
     try {
-      const alias = !registering && requestedType === 'email' && wikiLogin
-        ? await wikiLogin.identifier({ email: normalized.value, originalEmail: rawIdentifier.trim(), password,
-          appId: form.handoff?.appId, ip: request.ip, acceptsUsernameOnlyAccount: capabilities.acceptsUsernameOnlyAccount }) : null;
-      expectedSubject = alias?.subject;
       result = await authenticateWithLogto({
         issuer,
         authorization,
         callback,
         registering,
-        identifierType: alias ? 'username' : requestedType,
-        identifier: alias?.username ?? normalized.value,
+        identifierType: requestedType,
+        identifier: normalized.value,
         password,
       });
     } catch (error) {
+      if (!registering && requestedType === 'email' && wikiLogin && form.handoff?.appId === wikiLogin.appId &&
+          capabilities.registrationEnabled && capabilities.signUp.verify && capabilities.signUp.identifiers.includes('email') &&
+          error instanceof ExperienceError && ['session.invalid_credentials', 'user.user_not_exist'].includes(error.code)) {
+        try {
+          const sourceEmail = rawIdentifier.trim();
+          const proof = await wikiLogin.verify(sourceEmail, password, request.ip);
+          if (proof) return await sendVerification(request, reply, {
+            form, capabilities, intent: 'register', identifierType: 'email', value: normalized.value, display: sourceEmail,
+            wikiProof: { ...proof, sourceEmail }, registrationPassword: password, renderError,
+          });
+        } catch (migrationError) {
+          return migrationError instanceof ExperienceError ? renderError(migrationError.status, migrationError.message)
+            : renderError(503, '暂时无法验证原 AgentWiki 账号，请稍后重试。');
+        }
+      }
       return error instanceof ExperienceError ? renderError(error.status, error.message, registering ? error.field : '', error.code === 'session.invalid_credentials')
         : renderError(502, '暂时无法连接认证服务，请稍后重试。');
     }
@@ -465,7 +476,7 @@ export async function buildApp({
       const mfaCsrf = oidc.randomState();
       const mfaId = saveBoundedEntry(pendingMfa, {
         jar: result.mfaRequired.jar, authorization, verifier, state, nonce,
-        handoff: form.handoff, returnTo: form.returnTo, factors, expiresAt, expectedSubject,
+        handoff: form.handoff, returnTo: form.returnTo, factors, expiresAt,
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt });
@@ -473,7 +484,7 @@ export async function buildApp({
     }
     request.session.regenerate();
     request.session.set('login', {
-      verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo, expectedSubject,
+      verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo,
       expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
@@ -527,6 +538,12 @@ export async function buildApp({
       return renderSourceError(422, normalized.message);
     }
 
+    return sendVerification(request, reply, {
+      form, capabilities, intent, identifierType, value: normalized.value, display: rawIdentifier, renderError: renderSourceError,
+    });
+  });
+
+  async function sendVerification(request, reply, { form, capabilities, intent, identifierType, value, display, wikiProof, registrationPassword, passwordNotice, renderError }) {
     const interactionEvent = intentToEvent.get(intent);
     const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities);
     let flow;
@@ -536,22 +553,29 @@ export async function buildApp({
         authorization,
         interactionEvent,
         identifierType,
-        identifierValue: normalized.value,
+        identifierValue: value, registrationPassword,
       });
     } catch (error) {
-      return error instanceof ExperienceError ? renderSourceError(error.status, error.message)
-        : renderSourceError(502, '暂时无法连接认证服务，请稍后重试。');
+      if (wikiProof && registrationPassword !== undefined && error instanceof ExperienceError && error.field === 'password') {
+        return sendVerification(request, reply, {
+          form, capabilities, intent, identifierType, value, display, wikiProof, renderError,
+          passwordNotice: '原密码不符合 UniHub 的密码规则。请验证邮箱并设置 UniHub 密码，AgentWiki 原密码继续有效。',
+        });
+      }
+      return error instanceof ExperienceError ? renderError(error.status, error.message)
+        : renderError(502, '暂时无法连接认证服务，请稍后重试。');
     }
 
     const expiresAt = Date.now() + loginLifetime;
     const verifyCsrf = oidc.randomState();
-    const requirePassword = intent === 'forgot_password' || (intent === 'register' && capabilities.signUp.password);
+    const requirePassword = registrationPassword === undefined && (intent === 'forgot_password' || (intent === 'register' && capabilities.signUp.password));
     const returnPath = buildContextUrl(
       intent === 'register' ? '/register' : intent === 'forgot_password' ? '/forgot-password' : '/login',
       form,
       { method: identifierType, ...(intent === 'login' ? { mode: 'code' } : {}) },
     );
     const verifyId = saveBoundedEntry(pendingVerification, {
+      wikiProof,
       jar: flow.jar,
       authorization,
       verifier,
@@ -562,8 +586,8 @@ export async function buildApp({
       interactionEvent,
       intent,
       identifierType,
-      identifierValue: normalized.value,
-      displayIdentifier: rawIdentifier,
+      identifierValue: value,
+      displayIdentifier: display,
       requirePassword,
       passwordPolicy: capabilities.passwordPolicy,
       handoff: form.handoff,
@@ -578,12 +602,12 @@ export async function buildApp({
       csrf: verifyCsrf,
       intent,
       identifierType,
-      identifierValue: rawIdentifier,
+      identifierValue: display,
       requirePassword,
       passwordPolicy: capabilities.passwordPolicy,
       returnPath,
-    }, '', '验证码已发送，请注意查收。'));
-  });
+    }, '', passwordNotice ?? '验证码已发送，请注意查收。'));
+  }
 
   function isCreatedRegistration(pending) {
     return pending.intent === 'register' && pending.progress.identified;
@@ -687,6 +711,10 @@ export async function buildApp({
     let result;
     pending.busy = true;
     try {
+      if (pending.wikiProof && !await wikiLogin.stillEligible(pending.wikiProof)) {
+        pendingVerification.delete(sessionVerify.verifyId);
+        return renderError(409, '原 AgentWiki 账号已变更，请重新登录。');
+      }
       result = await completeVerificationCodeFlow({
         issuer,
         authorization: pending.authorization,
@@ -731,7 +759,7 @@ export async function buildApp({
     request.session.regenerate();
     request.session.set('login', {
       verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
-      handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
+      wikiProof: pending.wikiProof, handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
   });
@@ -770,7 +798,7 @@ export async function buildApp({
     request.session.regenerate();
     request.session.set('login', {
       verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
-      handoff: pending.handoff, returnTo: pending.returnTo, expectedSubject: pending.expectedSubject, expiresAt: Date.now() + loginLifetime,
+      handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
   });
@@ -786,6 +814,7 @@ export async function buildApp({
 
     request.session.regenerate();
     let claims;
+    let verifiedEmail;
     try {
       const response = await oidc.authorizationCodeGrant(client, responseUrl, {
         pkceCodeVerifier: attempt.verifier,
@@ -793,22 +822,27 @@ export async function buildApp({
         expectedNonce: attempt.nonce,
       });
       claims = response.claims();
+      if (attempt.wikiProof && claims?.sub) {
+        const profile = await oidc.fetchUserInfo(client, response.access_token, claims.sub);
+        if (profile.email_verified === true && typeof profile.email === 'string') verifiedEmail = profile.email.toLowerCase();
+      }
     } catch {
       return reply.redirect('/?login=failed', 303);
     }
 
-    if (!claims || (attempt.expectedSubject && claims.sub !== attempt.expectedSubject) || claims.iss !== issuer.href || typeof claims.sub !== 'string' || !claims.sub || claims.sub.includes('\0')) {
+    if (!claims || claims.iss !== issuer.href || typeof claims.sub !== 'string' || !claims.sub || claims.sub.includes('\0')) {
       return reply.redirect('/?login=failed', 303);
     }
-    const rawName = [claims.name, claims.username, claims.preferred_username, claims.email, claims.phone_number]
-      .find((value) => typeof value === 'string' && value.trim()) ?? '';
+    const proof = attempt.wikiProof;
+    if (proof && (!wikiLogin || attempt.handoff?.appId !== wikiLogin.appId ||
+        verifiedEmail !== proof.sourceEmail.toLowerCase() || !await wikiLogin.stillEligible(proof))) {
+      return reply.redirect('/?login=failed', 303);
+    }
+    const rawName = [claims.name, claims.username, claims.preferred_username].find(v => typeof v === 'string' && v.trim());
     const sessionId = await createSession(pool, {
-      issuer: claims.iss,
-      subject: claims.sub,
-      name: rawName.replaceAll('\0', '').slice(0, 160),
-      email: typeof claims.email === 'string' ? claims.email.replaceAll('\0', '').slice(0, 254) : '',
-      csrf: oidc.randomState(),
-      lifetime: sessionLifetime,
+      issuer: claims.iss, subject: claims.sub, name: rawName ?? '', email: verifiedEmail ?? claims.email ?? '',
+      fallbackName: claims.email ?? claims.phone_number ?? '', wikiProof: proof && { ...proof, appId: wikiLogin.appId },
+      csrf: oidc.randomState(), lifetime: sessionLifetime,
     });
     request.session.set('sessionId', sessionId);
     if (!attempt.handoff) return reply.redirect(attempt.returnTo ?? '/', 303);

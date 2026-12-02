@@ -1,22 +1,11 @@
 # AgentWiki 统一登录
 
-在 UniHub 登记 AgentWiki，回调指向 AgentWiki 的 `/api/auth/unihub/callback`，将应用 ID 和一次性显示的客户端密钥配置在 AgentWiki 服务端。两侧均默认关闭。
+在 UniHub 登记 AgentWiki 并填写回调 `/api/auth/unihub/callback`。将应用 ID、客户端密钥、UniHub 地址及完整回调配置在 AgentWiki 服务端。AgentWiki 的新开关为 `UNIHUB_APP_LOGIN_ENABLED`，旧协议开关 `UNIHUB_IDENTITY_ENABLED` 保持关闭。
 
-从 AgentWiki 发起登录时，已有 UniHub 会话直接返回。首次使用原 AgentWiki 邮箱和密码时，UniHub 在同机 PostgreSQL 内验证启用接入前已存在的人类账号。验证通过后通过 Logto Management API 建号，沿用原显示名和密码，并在 UniHub 保存原邮箱登录别名。AgentWiki 旧注册流程未验证邮箱归属，Logto 的主邮箱及邮件找回需另行验证。当前租户若强制主邮箱或手机号，旧账号仅凭原密码无法完成首次接入，服务将提示完成 UniHub 的资料验证并在建号前停止。此后密码由 Logto 验证，初始迁移只执行一次。UniHub 已有主邮箱优先，关联既有账号须通过原 AgentWiki 身份验证。新建 AgentWiki 账号可通过常规 UniHub 注册和关联流程接入。
+首次登录先走 UniHub 原有的邮箱密码登录。对于没有中央账户的老用户，UniHub 核验原 AgentWiki 密码，并在 Logto 的注册交互中设置相同密码。用户收到并通过一次邮箱验证码后，UniHub 校验 OIDC 主体、已验证的邮箱以及原账号状态，关联原用户 ID。显示名沿用原名。后续使用中央账户直接登录或复用 UniHub 会话。已有账号发生邮箱冲突时按原有身份验证与绑定流程处理。生产配置需要开启邮件注册验证及邮箱密码登录。旧密码不符合 Logto 注册策略时，验证页会提示设置 UniHub 密码。
 
 ## 部署
 
-1. 在 AgentWiki PostgreSQL 创建专用普通登录角色，仅授予连接数据库的权限。以数据库管理员执行 `psql -X -v ON_ERROR_STOP=1 -v login_role=角色名 -d agentwiki -f password-proof.sql`。首次安装时间确定旧账号范围。登录角色只能执行核验函数，无需表的读写权限。使用本地 Unix socket 并配置对应的本机认证方式。
-2. 向 UniHub 服务提供客户租户的 Logto Management M2M 客户端。此客户端需要精确查找用户及新建用户。Logto OSS 客户租户的管理资源及权限范围由部署管理员核对。密钥仅放在服务端。核验接口只在原密码匹配后返回本次新生成的 bcrypt 摘要。
-3. 配置下表，更新 UniHub 服务。先用独立测试应用、合成旧账号验收。确认 Logto 建号及重复登录、原工作区回跳成功后，在 AgentWiki 配置同一应用，启用 `UNIHUB_APP_LOGIN_ENABLED`。原协议开关 `UNIHUB_IDENTITY_ENABLED` 保持关闭。
-
-| UniHub 服务设置 | 用途 |
-| --- | --- |
-| AGENTWIKI_LOGIN_ENABLED | 设置为 true 启用 |
-| AGENTWIKI_APP_ID | 已登记的 AgentWiki 应用 UUID |
-| AGENTWIKI_PG_SOCKET、AGENTWIKI_PG_PORT | AgentWiki 本地 PostgreSQL socket 目录和端口 |
-| AGENTWIKI_PG_DATABASE、AGENTWIKI_PG_USER、AGENTWIKI_PG_PASSWORD | 数据库、专用角色和本机认证所需密码 |
-| AGENTWIKI_LOGTO_M2M_ID、AGENTWIKI_LOGTO_M2M_SECRET | 客户租户 M2M 身份 |
-| AGENTWIKI_LOGTO_RESOURCE | 客户租户 Management API 资源标识 |
-
-回退登录入口时先关闭 AgentWiki 的新协议开关，恢复原生登录。已建立的 UniHub 账户与绑定应保留；移除 UniHub 的接入配置会同时停用迁移账号的邮箱别名解析。
+1. 在 AgentWiki PostgreSQL 创建专用普通登录角色，授予连接权限。以数据库管理员执行 `psql -X -v ON_ERROR_STOP=1 -v login_role=角色名 -d agentwiki -f password-proof.sql`。首次安装时间确定老用户范围。角色只需执行原密码验证和账号状态检查两个函数。
+2. 在 UniHub 配置 `AGENTWIKI_LOGIN_ENABLED=true`、`AGENTWIKI_APP_ID`、`AGENTWIKI_PG_SOCKET`（默认使用同机 127.0.0.1，也可指定 Unix socket 目录）、`AGENTWIKI_PG_PORT`、`AGENTWIKI_PG_DATABASE`、`AGENTWIKI_PG_USER` 及本机认证所需的 `AGENTWIKI_PG_PASSWORD`。建号使用 Logto 的邮箱注册流程。
+3. 使用隔离测试用户验证首次邮件验证、再次登录与回调，再启用 AgentWiki 开关。关闭 AgentWiki 开关可恢复原登录入口。保留已创建的身份和绑定。

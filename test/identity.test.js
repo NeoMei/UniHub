@@ -227,8 +227,8 @@ test('应用登记隔离运营权限，并用注册回调和客户端凭证完�
   assert.equal((await exchange(b)).statusCode, 400);
   assert.equal((await exchange(a, `${redirect}/elsewhere`)).statusCode, 400);
   await context.pool.query(`INSERT INTO agentwiki_login_bindings
-    (app_id,issuer,local_id,login_email,logto_username,provision_nonce,subject)
-    SELECT $1,issuer,'original-wiki-user','reader@example.test','aw_fixture','fixture',subject
+    (app_id,issuer,local_id,display_name,subject)
+    SELECT $1,issuer,'original-wiki-user','Original user',subject
     FROM oidc_identities WHERE user_id=$2`, [a.app.id, member.user.id]);
   const outcomes = await Promise.all([exchange(a), exchange(a)]);
   assert.deepEqual(outcomes.map(({ statusCode }) => statusCode).sort(), [200, 400]);
