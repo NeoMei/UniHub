@@ -28,6 +28,7 @@ import { registerDeviceCommerce } from './device-commerce.js';
 import { registerNativeDeviceAuth } from './native-device-auth.js';
 import { registerCommerceRoutes } from './commerce/index.js';
 import { registerBillingRoutes } from './billing/index.js';
+import { inviteReturnTo, resolveInvitePagePreview } from './billing/seats.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
 import { registerGatewayKeyRoutes } from './gateway/keys.js';
 import { portalDestination, registerAdminPortals } from './integrations/admin-portals.js';
@@ -173,7 +174,7 @@ export async function buildApp({
     },
     createPortalSession: input => createSession(pool, input),
   });
-  registerSharedProfile(app, pool, { preHandler: requireDeviceGrant(pool) }, write);
+  registerSharedProfile(app, pool, { preHandler: requireDeviceGrant(pool) }, write, auth);
   registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
@@ -213,15 +214,18 @@ export async function buildApp({
     }
 
     const hasHandoff = ['app_id', 'redirect_uri', 'action'].some(key => Object.hasOwn(request.query, key));
-    const [userSession, publicApps, handoff] = await Promise.all([
+    const inviteToken = request.routeOptions.url === '/invite/:token' ? request.params?.token : null;
+    const [userSession, publicApps, handoff, invitePreview] = await Promise.all([
       session ? portalSession(pool, session, portalOptions) : null,
       listPublicApps(pool),
       hasHandoff ? readAppHandoff(pool, request.query) : null,
+      inviteToken ? resolveInvitePagePreview(pool, { token: inviteToken, region }) : null,
     ]);
     const page = {
       session: userSession, publicApps, regionInfo: { region, currency },
       handoff: handoff && { ...handoff, returnUrl: appHandoffReturnUrl(handoff) },
       handoffError: hasHandoff && !handoff,
+      ...(invitePreview ? { invitePreview: { token: inviteToken, ...invitePreview } } : {}),
     };
     const markup = renderPage(page, new URL(request.url, origin));
     // Template text is inert. Escape HTML delimiters and entity starts in user-controlled strings.
@@ -292,7 +296,9 @@ export async function buildApp({
       return null;
     }
     const returnTo = hasReturnTo
-      ? deviceVerificationReturnTo(request.query.return_to) ?? await readAppHandoffReturnTo(pool, request.query.return_to)
+      ? deviceVerificationReturnTo(request.query.return_to)
+        ?? inviteReturnTo(request.query.return_to)
+        ?? await readAppHandoffReturnTo(pool, request.query.return_to)
       : portalDestination(request.query.portal);
     if (hasReturnTo && !returnTo) {
       reply.code(400).send({ error: 'invalid_app_handoff' });
@@ -415,11 +421,19 @@ export async function buildApp({
     };
     request.session.regenerate(deviceReturn ? ['sessionId'] : []);
     request.session.set('form', form);
+    const inviteReturn = inviteReturnTo(returnTo);
+    const invitePreview = inviteReturn
+      ? await resolveInvitePagePreview(pool, { token: inviteReturn.slice('/invite/'.length), region })
+      : null;
+    const inviteNotice = invitePreview?.status === 'valid'
+      ? `正在接受「${invitePreview.enterpriseName}」的企业邀请（邀请人：${invitePreview.inviter.name}），完成${registering ? '注册' : '登录'}后将返回认领页。`
+      : '';
     const notice = !registering && request.query?.reset === '1' ? '密码已重置，请使用新密码登录。'
-      : !registering && wikiLogin && handoff?.appId === wikiLogin.appId
+      : inviteNotice
+      || (!registering && wikiLogin && handoff?.appId === wikiLogin.appId
         && capabilities.registrationEnabled && capabilities.signUp.verify && capabilities.signUp.identifiers.includes('email')
         && capabilities.signIn.methods.some(method => method.identifier === 'email' && method.password)
-        ? '首次使用原 AgentWiki 邮箱和密码登录时，还需验证一次邮箱。' : '';
+        ? '首次使用原 AgentWiki 邮箱和密码登录时，还需验证一次邮箱。' : '');
     return reply.type('text/html; charset=utf-8')
       .send(renderLoginForm({ ...form, capabilities, region, brand }, '', { notice }));
   }
@@ -551,7 +565,7 @@ export async function buildApp({
         handoff: form.handoff, returnTo: form.returnTo, factors, expiresAt,
       });
       request.session.regenerate();
-      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt, returnTo: deviceVerificationReturnTo(form.returnTo) });
+      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt, returnTo: deviceVerificationReturnTo(form.returnTo) ?? inviteReturnTo(form.returnTo) });
       return reply.type('text/html; charset=utf-8').send(renderMfaForm({ brand, csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', form), action: authFormAction('/login/mfa', form) }));
     }
     request.session.regenerate();
@@ -671,7 +685,7 @@ export async function buildApp({
       sentAt: Date.now(),
     });
     request.session.regenerate();
-    request.session.set('verify', { verifyId, csrf: verifyCsrf, expiresAt, intent, returnTo: deviceVerificationReturnTo(form.returnTo) });
+    request.session.set('verify', { verifyId, csrf: verifyCsrf, expiresAt, intent, returnTo: deviceVerificationReturnTo(form.returnTo) ?? inviteReturnTo(form.returnTo) });
     return reply.type('text/html; charset=utf-8').send(renderCodeVerifyForm({
       brand,
       csrf: verifyCsrf,
@@ -853,7 +867,7 @@ export async function buildApp({
         handoff: pending.handoff, returnTo: pending.returnTo, factors, expiresAt,
       });
       request.session.regenerate();
-      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt, returnTo: deviceVerificationReturnTo(pending.returnTo) });
+      request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt, returnTo: deviceVerificationReturnTo(pending.returnTo) ?? inviteReturnTo(pending.returnTo) });
       return reply.type('text/html; charset=utf-8').send(renderMfaForm({ brand, csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', pending), action: authFormAction('/login/mfa', pending) }));
     }
     request.session.regenerate();

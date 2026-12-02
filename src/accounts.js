@@ -109,7 +109,18 @@ export async function portalSession(pool, session, { isPlatformOperator, region,
       SELECT a.id, a.name FROM app_operators o JOIN apps a ON a.id = o.app_id
       WHERE o.user_id = $1 ORDER BY a.name ASC`, [session.userId]),
   ]);
-  return { ...context, region, currency, allowSandboxSettle: Boolean(allowSandboxSettle), isPlatformOperator: isPlatformOperator(session), operatorApps };
+  return {
+    ...context,
+    profile: {
+      avatarAvailable: Boolean(session.avatarAvailable),
+      version: String(session.profileVersion ?? '1'),
+    },
+    region,
+    currency,
+    allowSandboxSettle: Boolean(allowSandboxSettle),
+    isPlatformOperator: isPlatformOperator(session),
+    operatorApps,
+  };
 }
 
 export async function listPublicApps(pool) {

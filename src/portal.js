@@ -14,7 +14,7 @@ function contextParams({ handoff, returnTo = '/' }) {
       state: handoff.state,
     });
   }
-  if (returnTo.startsWith('/handoff?') || returnTo.startsWith('/device/verify/')) {
+  if (returnTo.startsWith('/handoff?') || returnTo.startsWith('/device/verify/') || returnTo.startsWith('/invite/')) {
     return new URLSearchParams({ return_to: returnTo });
   }
   return new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });

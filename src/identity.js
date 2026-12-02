@@ -44,7 +44,9 @@ export async function readSession(pool, id) {
   if (!isUuid(id)) return null;
   const { rows: [session] } = await pool.query(`
     SELECT s.id, s.issuer, s.subject, s.csrf, s.active_account_id AS "activeAccountId",
-      u.id AS "userId", u.name, u.email
+      u.id AS "userId", u.name, u.email,
+      (u.avatar_bytes IS NOT NULL) AS "avatarAvailable",
+      u.profile_version AS "profileVersion"
     FROM portal_sessions s
     JOIN oidc_identities i USING (issuer, subject)
     JOIN users u ON u.id = i.user_id

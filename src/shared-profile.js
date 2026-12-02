@@ -7,8 +7,33 @@ const MAX_AVATAR_BYTES = 512 * 1024;
 const denied = (code, status = 400) => { throw new BillingError(code, status); };
 
 function displayName(value) {
-  if (typeof value !== 'string' || [...value.trim()].length > 80) denied('invalid_request');
+  if (typeof value !== 'string' || value.includes('\0') || [...value.trim()].length > 80) denied('invalid_request');
   return value.trim();
+}
+
+async function normalizeAvatarInput(body) {
+  if (!['image/png', 'image/jpeg'].includes(body?.contentType) || typeof body.dataBase64 !== 'string') denied('invalid_request');
+  const compact = body.dataBase64.replace(/\s/g, '');
+  let bytes;
+  try { bytes = Buffer.from(compact, 'base64'); } catch { denied('invalid_request'); }
+  if (!bytes.length || bytes.length > MAX_AVATAR_BYTES || bytes.toString('base64') !== compact) denied('invalid_request');
+  try {
+    return await sharp(bytes, { failOn: 'error', limitInputPixels: 4096 * 4096 })
+      .rotate().resize({ width: 256, height: 256, fit: 'cover' })
+      .toColorspace('srgb').png({ compressionLevel: 9 }).toBuffer();
+  } catch { denied('invalid_avatar'); }
+}
+
+async function sendUserAvatar(pool, userId, reply) {
+  const { rows: [avatar] } = await pool.query('SELECT avatar_bytes AS bytes, avatar_content_type AS type FROM users WHERE id = $1', [userId]);
+  if (!avatar?.bytes || !['image/png', 'image/jpeg'].includes(avatar.type)) {
+    return reply.code(404).send({ error: 'avatar_not_found' });
+  }
+  return reply
+    .type(avatar.type)
+    .header('content-disposition', 'inline')
+    .header('cache-control', 'private, no-store')
+    .send(avatar.bytes);
 }
 
 async function serialize(pool, userId) {
@@ -28,13 +53,20 @@ async function requireProfileWrite(db, grant) {
   if (!await hasSharingGrant(db, grant.userId, grant.appId)) denied('profile_sharing_required', 403);
 }
 
-export function registerSharedProfile(app, pool, auth, write) {
+export function registerSharedProfile(app, pool, auth, write, portalAuth = null) {
   const profileWrite = auth;
   const writeRoute = async (request, reply, operation) => {
     try { return await operation(); }
     catch (error) { return sendBillingError(reply, error); }
   };
-  app.get('/api/device/profile', auth, async request => serialize(pool, request.deviceGrant.userId));
+  app.get('/api/device/profile', auth, async (request, reply) => writeRoute(request, reply, async () => {
+    const grant = request.deviceGrant;
+    const [profile, granted] = await Promise.all([
+      serialize(pool, grant.userId),
+      grant.profileSharing && grant.appAuthorized ? hasSharingGrant(pool, grant.userId, grant.appId) : false,
+    ]);
+    return { ...profile, canEditProfile: Boolean(granted) };
+  }));
   app.patch('/api/device/profile', { ...profileWrite, bodyLimit: 4096 }, (request, reply) => writeRoute(request, reply, async () => {
     const grant = request.deviceGrant;
     if (Object.keys(request.body ?? {}).some(key => key !== 'displayName')) denied('invalid_request');
@@ -43,29 +75,53 @@ export function registerSharedProfile(app, pool, auth, write) {
       await requireProfileWrite(db, grant);
       await db.query('UPDATE users SET name = $2, display_name_customized = true, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1', [grant.userId, name]);
     });
-    return serialize(pool, grant.userId);
+    return { ...await serialize(pool, grant.userId), canEditProfile: true };
   }));
   app.put('/api/device/profile/avatar', { ...profileWrite, bodyLimit: 1024 * 1024 }, (request, reply) => writeRoute(request, reply, async () => {
     const grant = request.deviceGrant;
-    if (!['image/png', 'image/jpeg'].includes(request.body?.contentType) || typeof request.body.dataBase64 !== 'string') denied('invalid_request');
-    let bytes;
-    try { bytes = Buffer.from(request.body.dataBase64.replace(/\s/g, ''), 'base64'); } catch { denied('invalid_request'); }
-    if (!bytes.length || bytes.length > MAX_AVATAR_BYTES || bytes.toString('base64') !== request.body.dataBase64.replace(/\s/g, '')) denied('invalid_request');
-    let avatar;
-    try {
-      avatar = await sharp(bytes, { failOn: 'error', limitInputPixels: 4096 * 4096 })
-        .rotate().resize({ width: 256, height: 256, fit: 'cover' })
-        .toColorspace('srgb').png({ compressionLevel: 9 }).toBuffer();
-    } catch { denied('invalid_avatar'); }
+    const avatar = await normalizeAvatarInput(request.body);
     await transaction(pool, async db => {
       await requireProfileWrite(db, grant);
       await db.query('UPDATE users SET avatar_bytes = $2, avatar_content_type = $3, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1', [grant.userId, avatar, 'image/png']);
     });
-    return serialize(pool, grant.userId);
+    return { ...await serialize(pool, grant.userId), canEditProfile: true };
   }));
-  app.get('/api/device/profile/avatar', auth, async (request, reply) => {
-    const { rows: [avatar] } = await pool.query('SELECT avatar_bytes AS bytes, avatar_content_type AS type FROM users WHERE id = $1', [request.deviceGrant.userId]);
-    if (!avatar.bytes || !['image/png', 'image/jpeg'].includes(avatar.type)) return reply.code(404).send({ error: 'avatar_not_found' });
-    return reply.type(avatar.type).header('cache-control', 'private, no-store').send(avatar.bytes);
-  });
+  app.delete('/api/device/profile/avatar', profileWrite, (request, reply) => writeRoute(request, reply, async () => {
+    const grant = request.deviceGrant;
+    await transaction(pool, async db => {
+      await requireProfileWrite(db, grant);
+      await db.query('UPDATE users SET avatar_bytes = NULL, avatar_content_type = NULL, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1', [grant.userId]);
+    });
+    return { ...await serialize(pool, grant.userId), canEditProfile: true };
+  }));
+  app.get('/api/device/profile/avatar', auth, async (request, reply) => sendUserAvatar(pool, request.deviceGrant.userId, reply));
+
+  if (portalAuth) {
+    app.get('/api/me/profile', portalAuth, (request, reply) => writeRoute(request, reply, () => serialize(pool, request.auth.userId)));
+    app.patch('/api/me/profile', { ...write, bodyLimit: 4096 }, (request, reply) => writeRoute(request, reply, async () => {
+      if (Object.keys(request.body ?? {}).some(key => key !== 'displayName')) denied('invalid_request');
+      const name = displayName(request.body?.displayName);
+      await pool.query(
+        'UPDATE users SET name = $2, display_name_customized = true, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1',
+        [request.auth.userId, name],
+      );
+      return serialize(pool, request.auth.userId);
+    }));
+    app.get('/api/me/avatar', portalAuth, async (request, reply) => sendUserAvatar(pool, request.auth.userId, reply));
+    app.put('/api/me/avatar', { ...write, bodyLimit: 1024 * 1024 }, (request, reply) => writeRoute(request, reply, async () => {
+      const avatar = await normalizeAvatarInput(request.body);
+      await pool.query(
+        'UPDATE users SET avatar_bytes = $2, avatar_content_type = $3, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1',
+        [request.auth.userId, avatar, 'image/png'],
+      );
+      return serialize(pool, request.auth.userId);
+    }));
+    app.delete('/api/me/avatar', write, (request, reply) => writeRoute(request, reply, async () => {
+      await pool.query(
+        'UPDATE users SET avatar_bytes = NULL, avatar_content_type = NULL, profile_version = profile_version + 1, profile_updated_at = statement_timestamp() WHERE id = $1',
+        [request.auth.userId],
+      );
+      return serialize(pool, request.auth.userId);
+    }));
+  }
 }
