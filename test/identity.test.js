@@ -233,10 +233,20 @@ test('应用登记隔离运营权限，并用注册回调和客户端凭证完�
   assert.equal((await exchange({ ...a, clientSecret: 'wrong' })).statusCode, 401);
   assert.equal((await exchange(b)).statusCode, 400);
   assert.equal((await exchange(a, `${redirect}/elsewhere`)).statusCode, 400);
+  await context.pool.query(`INSERT INTO agentwiki_login_bindings
+    (app_id,issuer,local_id,display_name,subject)
+    SELECT $1,issuer,'original-wiki-user','Original user',subject
+    FROM oidc_identities WHERE user_id=$2`, [a.app.id, member.user.id]);
   const outcomes = await Promise.all([exchange(a), exchange(a)]);
   assert.deepEqual(outcomes.map(({ statusCode }) => statusCode).sort(), [200, 400]);
   const accepted = outcomes.find(({ statusCode }) => statusCode === 200);
-  assert.equal(accepted.json().userId, member.user.id);
+  assert.deepEqual(accepted.json(), { userId: member.user.id, localUserId: 'original-wiki-user' });
+  const bRedirect = 'https://b.example.test/callback';
+  const separate = await app.inject({ url: '/login?' + new URLSearchParams({
+    app_id: b.app.id, redirect_uri: bRedirect, state: 'other-app-state',
+  }), cookies: member.cookies });
+  const bCode = new URL(separate.headers.location).searchParams.get('code');
+  assert.deepEqual((await exchange(b, bRedirect, bCode)).json(), { userId: member.user.id });
   assert.equal((await exchange(a)).statusCode, 400);
 
   const newHandoff = await app.inject({ url: loginUrl(redirect), cookies: member.cookies });

@@ -1,12 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import { isUuid, transaction } from './database.js';
 
-export async function createSession(pool, { issuer, subject, name, email, csrf, lifetime }) {
+export async function createSession(pool, { issuer, subject, name, email, csrf, lifetime, fallbackName, wikiProof }) {
   return transaction(pool, async (connection) => {
     await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([issuer, subject])]);
     const { rows: [identity] } = await connection.query(
       'SELECT user_id FROM oidc_identities WHERE issuer = $1 AND subject = $2', [issuer, subject],
     );
+    if (wikiProof) {
+      const inserted = await connection.query(`INSERT INTO agentwiki_login_bindings
+        (app_id,issuer,local_id,display_name,subject) VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (app_id,issuer,local_id) DO UPDATE SET subject=EXCLUDED.subject
+        WHERE agentwiki_login_bindings.subject=EXCLUDED.subject`,
+      [wikiProof.appId, issuer, wikiProof.localId, wikiProof.name || wikiProof.sourceEmail, subject]);
+      if (inserted.rowCount !== 1) throw new Error('AgentWiki identity binding conflict');
+    }
+    if (!name) {
+      const { rows: [binding] } = await connection.query('SELECT display_name FROM agentwiki_login_bindings WHERE issuer=$1 AND subject=$2 LIMIT 1', [issuer, subject]);
+      name = binding?.display_name || fallbackName || '';
+    }
+    name = name.replaceAll('\0', '').slice(0, 160);
+    email = typeof email === 'string' ? email.replaceAll('\0', '').slice(0, 254) : '';
     const userId = identity?.user_id ?? randomUUID();
     await connection.query(`
       INSERT INTO users (id, name, email) VALUES ($1, $2, $3)

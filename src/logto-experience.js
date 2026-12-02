@@ -380,6 +380,7 @@ export async function startVerificationCodeFlow({
   interactionEvent,
   identifierType,
   identifierValue,
+  registrationPassword,
 }) {
   if (!['Register', 'SignIn', 'ForgotPassword'].includes(interactionEvent)) {
     throw new ExperienceError(400, '无效的认证流程。');
@@ -391,6 +392,11 @@ export async function startVerificationCodeFlow({
   const { jar, api } = await startInteraction({
     issuer, authorization, interactionEvent, identifierType,
   });
+  // Logto retains the password profile inside this registration interaction.
+  // UniHub keeps only its cookie jar while the user verifies their mailbox.
+  if (interactionEvent === 'Register' && registrationPassword !== undefined) {
+    await api('POST', '/profile', { type: 'password', value: registrationPassword }, context);
+  }
   const sent = await api('POST', '/verification/verification-code', {
     interactionEvent,
     identifier: { type: identifierType, value: identifierValue },
