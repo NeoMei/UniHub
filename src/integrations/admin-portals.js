@@ -1,11 +1,11 @@
-import { operatorPaths } from './operator-paths.js';
+import { isOperatorPath } from './operator-paths.js';
 
 const portals = new Set(['llmrouter', 'auth', 'paylab']);
 
 export function portalDestination(name) {
   if (typeof name !== 'string') return '/';
   const path = '/' + name;
-  return portals.has(name) || operatorPaths.has(path) ? path : '/';
+  return portals.has(name) || isOperatorPath(path) ? path : '/';
 }
 
 function loginRequired(request, reply, name) {

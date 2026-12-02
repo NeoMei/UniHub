@@ -4,9 +4,8 @@ import { chromium } from 'playwright';
 import { seedSuperWagie } from '../../src/seed/superwagie.js';
 import { seedDocFlow } from '../../src/seed/docflow.js';
 
-export async function verifyProductWorkflow({ app, pool, operator }) {
+export async function verifyProductWorkflow({ origin, pool, operator }) {
   await seedDocFlow(pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
-  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });

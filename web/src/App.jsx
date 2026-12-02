@@ -15,6 +15,7 @@ import {
 import { AdminShell } from './components/AdminShell.jsx';
 import { adminRoute, appAdminPath } from './lib/admin-navigation.js';
 import { AdminProductsPage } from './pages/AdminProducts.jsx';
+import { AdminEnterprisesPage } from './pages/AdminEnterprises.jsx';
 import { AdminApplicationsPage } from './pages/AdminApplications.jsx';
 import { AdminPricingPage } from './pages/AdminPricing.jsx';
 import { OperatorUsersPage, OperatorBillingPage } from './pages/OperatorDirectory.jsx';
@@ -168,15 +169,15 @@ export default function App({ initialPage, location = window.location }) {
   }
 
   if (route.startsWith('/admin') && session?.user) {
-    const { page, appId } = adminRoute(route.replace(/\/+$/, ''), session);
+    const { page, appId, enterpriseId } = adminRoute(route.replace(/\/+$/, ''), session);
     const defaultId = (session.isPlatformOperator ? publicApps : session.operatorApps)?.[0]?.id;
     const kind = new URLSearchParams(locationSearch).get('kind') === 'enterprise' ? 'enterprise' : 'personal';
-    const props = { session, onNavigate: navigate, appId: appId ?? defaultId, kind,
+    const props = { session, enterpriseId, onNavigate: navigate, appId: appId ?? defaultId, kind,
       onAppChange: id => navigate(appAdminPath(page, id, kind)),
       onKindChange: (value, id) => navigate(appAdminPath(page, id || appId, value)),
     };
     const pages = {
-      overview: AdminOverviewPage, apps: AdminApplicationsPage, products: AdminProductsPage,
+      overview: AdminOverviewPage, enterprises: AdminEnterprisesPage, apps: AdminApplicationsPage, products: AdminProductsPage,
       routes: AdminPricingPage, reconciliation: AdminReconciliationPage,
       subsystems: AdminSubsystemsPage, users: OperatorUsersPage, billing: OperatorBillingPage, payments: AdminPaymentsPage,
     };

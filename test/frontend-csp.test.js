@@ -218,17 +218,27 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     assert.equal(res.statusCode, 200, url);
     return res.body.split('<template id="portal-data">')[0];
   }
+  const detailPath = '/admin/enterprises/' + member.activeAccountId;
+  for (const url of ['/admin/enterprises', detailPath]) {
+    const anonymous = await markup(url, {});
+    const portal = '?portal=' + encodeURIComponent(url.slice(1));
+    assert.ok(anonymous.includes('href="/login' + portal + '"'));
+    assert.ok(anonymous.includes('href="/register' + portal + '"'));
+    assert.equal((await signIn('operator', url.slice(1))).returnTo, url);
+    assert.match(await markup(url, member.cookies), /无运营管理权限/);
+  }
+  assert.equal((await app.inject({ url: '/login?portal=admin%2Fenterprises%2F%2Fevil.example', cookies: op.cookies })).headers.location, '/');
   const operatorPages = new Map([
     ['/admin', '运营总览'], ['/admin/apps', '接入应用管理'],
     [`/admin/apps/${appId}/products`, '商品卡配置'], [`/admin/apps/${appId}/routes`, '模型路由与售价'],
     ['/admin/reconciliation', '账务核对与巡检'], ['/admin/integrations/subsystems', '子系统对接'],
     [billPath, 'Lago 组织账单'], ['/admin/integrations/subsystems/users', '统一用户目录'],
-    ['/admin/integrations/payments', '支付渠道配置'],
+    ['/admin/integrations/payments', '支付渠道配置'], ['/admin/enterprises', '企业管理'],
   ]);
   for (const [url, title] of operatorPages) {
     const page = await markup(url, op.cookies);
     assert.match(page, new RegExp('<h1[^>]*>' + title + '</h1>'), url);
-    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 7);
+    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 8);
     assert.doesNotMatch(page, /切换付款账户/);
   }
   assert.match(await markup('/admin', member.cookies), /无运营管理权限/);
@@ -262,8 +272,8 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   const scopedPage = await markup('/admin', member.cookies);
   assert.match(scopedPage, /<h1[^>]*>商品卡配置<\/h1>/);
   assert.equal((scopedPage.match(/class="operator-nav-item"/g) ?? []).length, 2);
-  assert.doesNotMatch(scopedPage, /接入应用管理|切换付款账户|运营总览/);
-  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', billPath, '/admin/integrations/subsystems/users']) {
+  assert.doesNotMatch(scopedPage, /接入应用管理|切换付款账户|运营总览|企业管理|组织与账号/);
+  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', '/admin/enterprises', detailPath, billPath, '/admin/integrations/subsystems/users']) {
     assert.match(await markup(url, member.cookies), /无运营管理权限/);
   }
   assert.match(await markup('/admin/not-a-page', op.cookies), /未找到后台页面/);
@@ -290,8 +300,12 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   }
 
   if (process.env.UNIHUB_BROWSER_TEST === '1') {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const { verifyEnterpriseWorkflow } = await import('../web/e2e/admin-enterprises.mjs');
+    await t.test('企业管理创建、查询、改名与详情深链', () =>
+      verifyEnterpriseWorkflow({ origin, operator: op, owner: member }));
     const { verifyProductWorkflow } = await import('../web/e2e/admin-products.mjs');
     await t.test('桌面后台商品发布、历史快照、深链和手机用户门户', () =>
-      verifyProductWorkflow({ app, pool, operator: op }));
+      verifyProductWorkflow({ origin, pool, operator: op }));
   }
 });

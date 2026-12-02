@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AdminField, AdminSelect } from '../components/AdminControls.jsx';
+import { AdminField, AdminSelect, DirectoryPager } from '../components/AdminControls.jsx';
 import { Header, Link, Panel, PlatformPage, ReadState, useRead } from './AdminOperations.jsx';
 import './admin-apps-pricing.css';
 
@@ -10,14 +10,6 @@ const hasOrgs = data => Array.isArray(data.organizations) && Number.isInteger(da
 const hasInvoices = data => Array.isArray(data.invoices) && Number.isInteger(data.total) && typeof data.hasNext === 'boolean';
 const statusLabels = { draft: '草稿', finalized: '已定稿', generating: '生成中', voided: '已作废',
   pending: '待付款', succeeded: '已付款', failed: '付款失败' };
-
-function Pager({ page, setPage, hasNext }) {
-  return <div className="ops-actions ops-pad">
-    <button className="admin-action" disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</button>
-    <span>第 {page} 页</span>
-    <button className="admin-action" disabled={!hasNext} onClick={() => setPage(page + 1)}>下一页</button>
-  </div>;
-}
 
 function Users({ onNavigate }) {
   const [page, setPage] = useState(1);
@@ -33,7 +25,7 @@ function Users({ onNavigate }) {
           <tbody>{users.data.users.map(u => <tr key={u.id}><td>{u.name || '—'}</td><td>{u.email || '—'}</td><td>{u.id}</td>
             <td>{u.platformOperator ? '全平台管理员' : u.operatorApps ? u.operatorApps + ' 个应用运营授权' : '普通用户'}</td></tr>)}</tbody></table></div>}
       </ReadState>
-      {(users.data || page > 1) && <Pager page={page} setPage={setPage} hasNext={users.data?.hasNext} />}
+      {(users.data || page > 1) && <DirectoryPager page={page} setPage={setPage} hasNext={users.data?.hasNext} />}
     </Panel>
   </div>;
 }
@@ -56,7 +48,7 @@ function Invoices({ org }) {
         <tbody>{resource.data.invoices.map(i => <tr key={i.id}><td>{i.number || '—'}</td><td>{i.issued || '—'}</td><td>{invoiceAmount(i)}</td>
           <td>{statusLabels[i.status] ?? i.status}</td><td>{statusLabels[i.payment] ?? i.payment}</td></tr>)}</tbody></table></div>}
     </ReadState>
-    {(resource.data || page > 1) && <Pager page={page} setPage={setPage} hasNext={resource.data?.hasNext} />}
+    {(resource.data || page > 1) && <DirectoryPager page={page} setPage={setPage} hasNext={resource.data?.hasNext} />}
   </Panel>;
 }
 

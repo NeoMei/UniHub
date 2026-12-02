@@ -1,10 +1,10 @@
 import React from 'react';
-import { Blocks, CreditCard, FileCheck2, LayoutDashboard, LogOut, Package, Server, SlidersHorizontal } from 'lucide-react';
+import { Blocks, Building2, CreditCard, FileCheck2, LayoutDashboard, LogOut, Package, Server, SlidersHorizontal } from 'lucide-react';
 import { adminGroups } from '../lib/admin-navigation.js';
 import { NavLink } from './Layout.jsx';
 
 const icons = {
-  overview: LayoutDashboard, apps: Blocks, products: Package, routes: SlidersHorizontal,
+  overview: LayoutDashboard, enterprises: Building2, apps: Blocks, products: Package, routes: SlidersHorizontal,
   reconciliation: FileCheck2, subsystems: Server, payments: CreditCard,
 };
 
