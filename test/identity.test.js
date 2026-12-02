@@ -631,15 +631,54 @@ test('device logout, app revocation, disabling the app and portal logout protect
   await change(app, session, 'DELETE', '/api/me/authorized-apps/' + appId);
   assert.equal((await bearer(second)).statusCode, 401);
   const third = await issued();
+  const signOutWhileDisabled = await issued();
   assert.equal((await bearer(second)).statusCode, 401);
   const unexchanged = await approved();
   await pool.query('UPDATE apps SET enabled = false WHERE id = $1', [appId]);
   assert.equal((await bearer(third)).statusCode, 401);
+  assert.equal((await bearer(signOutWhileDisabled, '/api/device/logout', 'POST')).statusCode, 204);
   assert.equal((await poll(unexchanged)).json().error, 'access_denied');
   await pool.query('UPDATE apps SET enabled = true WHERE id = $1', [appId]);
+  assert.equal((await bearer(signOutWhileDisabled)).statusCode, 401);
   await change(app, session, 'POST', '/logout', { csrf: session.csrf });
   assert.equal((await bearer(third)).statusCode, 401);
   assert.equal((await poll(unexchanged)).json().error, 'access_denied');
+});
+
+test('queued device checkout revalidates a revoked bearer before debiting', async t => {
+  const { app, pool, session, appId, begin, approve, poll, bearer } = await deviceFixture(t);
+  const device = await begin();
+  await approve(device);
+  const token = (await poll(device)).json().accessToken;
+  const versionId = randomUUID();
+  await pool.query(`INSERT INTO commerce_versions (id, version_code, app_id, account_kind, region, currency,
+    effective_at, cards_snapshot, published_by) VALUES ($1, 'queue', $2, 'personal', 'cn', 'CNY', now(), $3, $4)`,
+  [versionId, appId, JSON.stringify([{ tierId: 'plan', tierRank: 10, productType: 'membership',
+    rule: { priceMinor: 100, billingCycle: 'monthly' } }]), session.user.id]);
+  await pool.query('UPDATE wallet_accounts SET available_minor = 1000 WHERE account_id = $1', [session.activeAccountId]);
+  const writer = await pool.connect();
+  let checkout;
+  try {
+    await writer.query('BEGIN');
+    await writer.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [session.activeAccountId]);
+    checkout = app.inject({ method: 'POST', url: '/api/device/checkout', headers: { authorization: 'Bearer ' + token },
+      payload: { versionId, tierId: 'plan', idempotencyKey: randomUUID() } });
+    const deadline = Date.now() + 5000;
+    while (true) {
+      const { rows: [wait] } = await writer.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
+      if (wait.blocked) break;
+      assert.ok(Date.now() < deadline, 'checkout did not wait for the payer lock');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal((await bearer(token, '/api/device/logout', 'POST')).statusCode, 204);
+  } finally {
+    await writer.query('ROLLBACK');
+    writer.release();
+  }
+  assert.equal((await checkout).statusCode, 401);
+  assert.equal((await pool.query('SELECT available_minor FROM wallet_accounts WHERE account_id = $1', [session.activeAccountId])).rows[0].available_minor, '1000');
+  assert.equal((await pool.query('SELECT id FROM commerce_orders')).rowCount, 0);
 });
 
 test('device grants honor a new deployment pin, portal expiry and membership loss before exchange', async t => {

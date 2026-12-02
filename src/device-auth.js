@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { BillingError } from './billing/errors.js';
 import { accountContext } from './accounts.js';
 import { isUuid, transaction } from './database.js';
 import { renderDeviceResult, renderDeviceVerification } from './portal.js';
@@ -156,9 +157,21 @@ async function exchangeDevice(pool, deviceAppId, deviceCode) {
   });
 }
 
+function bearerToken(request) {
+  return /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.authorization ?? '')?.[1];
+}
+
+async function lockDeviceGrant(db, grantId) {
+  const { rowCount } = await db.query(`
+    SELECT 1 ${liveGrantFrom}
+    WHERE d.id = $1 AND d.state = 'issued' AND d.expires_at > statement_timestamp()
+    FOR SHARE OF d, s, a`, [grantId]);
+  if (!rowCount) throw new BillingError('invalid_token', 401);
+}
+
 export function requireDeviceGrant(pool) {
   return async function deviceGrantPreHandler(request, reply) {
-    const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.authorization ?? '')?.[1];
+    const token = bearerToken(request);
     if (token) {
       const { rows: [grant] } = await pool.query(`
         SELECT d.id AS "grantId", d.app_id AS "appId", d.account_id AS "accountId", d.user_id AS "userId",
@@ -167,7 +180,8 @@ export function requireDeviceGrant(pool) {
         WHERE d.access_token_hash = $1 AND d.app_id = $2 AND d.state = 'issued' AND d.expires_at > statement_timestamp()`,
       [hash(token), request.server.deviceAppId]);
       if (grant) {
-        request.deviceGrant = { ...grant, expiresAt: grant.expiresAt.toISOString() };
+        request.deviceGrant = { ...grant, expiresAt: grant.expiresAt.toISOString(),
+          lockForWrite: db => lockDeviceGrant(db, grant.grantId) };
         return;
       }
     }
@@ -227,9 +241,11 @@ export function registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey,
     const { userId: id, name, email, accountId, expiresAt } = request.deviceGrant;
     return { user: { id, name, email }, accountId, expiresAt };
   });
-  app.post('/api/device/logout', bearer, async (request, reply) => {
-    await pool.query("UPDATE device_authorizations SET state = 'denied', access_token_hash = NULL WHERE id = $1",
-      [request.deviceGrant.grantId]);
+  app.post('/api/device/logout', async (request, reply) => {
+    const token = bearerToken(request);
+    if (!token) return reply.header('www-authenticate', 'Bearer').code(401).send({ error: 'invalid_token' });
+    await pool.query(`UPDATE device_authorizations SET state = 'denied', access_token_hash = NULL
+      WHERE access_token_hash = $1 AND state = 'issued'`, [hash(token)]);
     return reply.code(204).send();
   });
 }

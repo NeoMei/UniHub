@@ -78,6 +78,7 @@ export async function createPaymentOrder(pool, {
   return transaction(pool, async (connection) => {
     if (device) {
       await connection.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [accountId]);
+      await device.lockForWrite(connection);
       const allowed = await connection.query(`
         SELECT 1 FROM accounts a LEFT JOIN enterprise_members m ON m.account_id = a.id AND m.user_id = $2
         WHERE a.id = $1 AND ((a.kind = 'personal' AND a.owner_id = $2) OR (a.kind = 'enterprise' AND m.can_recharge))`,

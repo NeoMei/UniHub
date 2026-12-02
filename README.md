@@ -29,6 +29,8 @@
 4. 使用 `Authorization: Bearer <accessToken>` 调用 `GET /api/device/session`，返回 `{"user":{"id":"<uuid>","name":"…","email":"…"},"accountId":"<uuid>","expiresAt":"<ISO 8601 UTC>"}`。姓名和邮箱始终为字符串，未填写的字段返回空字符串。设备商店、购买和充值 API 使用同一授权。设备会话最长 8 小时，到期时间也受批准它的门户会话限制。门户切换付款账户后，设备继续使用批准时的账户。每次请求均检查应用状态、门户会话、应用授权和账户成员资格。
 5. 使用同一 Bearer 调用 `POST /api/device/logout` 退出当前设备，成功返回 HTTP 204。退出批准授权的门户会话也会使关联设备失效。在“授权安全中心”中撤销犇马授权会使该用户已批准的犇马设备失效。失效的 Bearer 访问受保护接口时返回 HTTP 401。
 
+设备商店使用 `GET /api/device/store` 读取已选付款账户的商品、钱包、积分和订单。`POST /api/device/checkout` 使用发布版本 `versionId`、档位 `tierId` 和 UUID `idempotencyKey` 购买。订阅或升级可显式传入 `autoRenew: true` 选择连续订阅价，省略时使用普通售价。升级先用 `operation: "quote"`、同一版本、档位及续订选择查询报价，再提交旧订阅 ID 和预计返还额。重试时须沿用幂等键及原购买条件。通过 `POST /api/device/topups` 发起充值，提交渠道、最小货币单位金额及 UUID 幂等键，使用 `GET /api/device/topups/:id` 查询该笔充值。
+
 服务端仅保存设备码和令牌的散列。每个 TCP 对端 IP 每分钟最多发起 30 次设备请求。反向代理后的用户共用该代理 IP 的额度，变更 `Forwarded` 或 `X-Forwarded-For` 请求头不会改变计数。每次发起请求时服务端清理过期记录，全库最多允许 10,000 个尚在有效期内、等待用户确认或等待设备兑换的请求。已签发会话和已拒绝的请求均释放该额度。
 
 ## 企业账户

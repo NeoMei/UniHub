@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID, generateKeyPairSync } from 'node:crypto';
+import { randomUUID, generateKeyPairSync, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import Fastify from 'fastify';
@@ -42,7 +42,7 @@ async function fixture(t, paymentConfig = {}) {
   const options = { region: 'cn', currency: 'CNY', paymentConfig };
   registerDeviceCommerce(app, pool, async (req, reply) => {
     if (req.headers.authorization !== 'Bearer fixture') return reply.code(401).send();
-    req.deviceGrant = { ...grant };
+    req.deviceGrant = { ...grant, lockForWrite: async () => {} };
   }, options);
   t.after(() => app.close());
   const req = (method, path, payload) => app.inject({ method, url: '/api/device/' + path, payload, headers: { authorization: 'Bearer fixture' } });
@@ -91,25 +91,37 @@ test('device checkout pins the live price and debits once; grants and history fo
 
 test('top-up uses the provider QR and scoped original payment; settlement does not purchase', async t => {
   let merchantOrder;
+  let calls = 0;
+  const platform = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const server = createServer(async (req, res) => {
     assert.equal(req.url, '/v3/pay/transactions/native');
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    calls++;
     merchantOrder = JSON.parse(Buffer.concat(chunks)).out_trade_no;
-    res.end(JSON.stringify({ code_url: 'weixin://wxpay/bizpayurl?pr=localfixture' }));
+    const raw = JSON.stringify({ code_url: 'weixin://wxpay/bizpayurl?pr=localfixture' });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const nonce = randomUUID();
+    res.writeHead(200, { 'wechatpay-serial': 'local', 'wechatpay-timestamp': timestamp, 'wechatpay-nonce': nonce,
+      'wechatpay-signature': sign('RSA-SHA256', Buffer.from(`${timestamp}\n${nonce}\n${raw}\n`), platform.privateKey).toString('base64') });
+    res.end(raw);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const paymentConfig = { wechat: {
     apiBaseUrl: 'http://127.0.0.1:' + server.address().port,
-    merchantId: 'fixture', appId: 'fixture', certificateSerial: 'fixture',
+    merchantId: 'fixture', appId: 'fixture', certificateSerial: 'fixture', platformPublicKeys: { local: platform.publicKey },
     notifyUrl: 'http://127.0.0.1/notify',
     privateKey: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey,
   } };
   const { req, store, pool, grant, seed } = await fixture(t, paymentConfig);
+  assert.deepEqual((await store()).providers, []);
+  paymentConfig.wechat.apiV3Key = 'x'.repeat(32);
   assert.deepEqual((await store()).providers, ['wechat']);
   const body = { idempotencyKey: randomUUID(), provider: 'wechat', amountMinor: '100' };
-  const first = await req('POST', 'topups', body);
+  const [first, concurrent] = await Promise.all([req('POST', 'topups', body), req('POST', 'topups', body)]);
+  assert.deepEqual(concurrent.json(), first.json());
+  assert.equal(calls, 1);
   assert.equal(first.statusCode, 200, first.body);
   const payment = first.json();
   assert.equal(payment.checkoutSession.codeUrl, 'weixin://wxpay/bizpayurl?pr=localfixture');
@@ -117,6 +129,10 @@ test('top-up uses the provider QR and scoped original payment; settlement does n
   assert.deepEqual((await req('POST', 'topups', body)).json(), payment);
   assert.equal((await req('POST', 'topups', { ...body, amountMinor: '101' })).statusCode, 409);
   assert.equal((await req('POST', 'topups', { ...body, provider: 'alipay' })).statusCode, 503);
+  paymentConfig.wechat.merchantId = 'rotated';
+  assert.equal((await req('POST', 'topups', body)).json().error, 'payment_callback_mismatch');
+  assert.equal((await req('GET', 'topups/' + payment.id)).json().error, 'payment_callback_mismatch');
+  paymentConfig.wechat.merchantId = 'fixture';
   await settlePayment(pool, { paymentOrderId: payment.id, provider: 'wechat', merchant: 'fixture', providerTradeNo: 'local',
     amountMinor: '100', region: 'cn', currency: 'CNY' });
   const settled = (await req('GET', 'topups/' + payment.id)).json();
@@ -151,6 +167,14 @@ test('enterprise subscription totals, retry quantity, permissions and seat grant
   assert.equal(granted.memberships[0].seatCount, 3);
   assert.equal(granted.credits.availableUnits, '9000000');
   assert.equal(granted.wallet.availableMinor, '700');
+  const subscriptionId = granted.memberships[0].id;
+  await pool.query(`INSERT INTO enterprise_app_seats (account_id, app_id, subscription_id, user_id, assigned_by)
+    VALUES ($1, $2, $3, $4, $4) ON CONFLICT DO NOTHING`, [accountId, grant.appId, subscriptionId, grant.userId]);
+  await pool.query("UPDATE enterprise_members SET role = 'member' WHERE account_id = $1", [accountId]);
+  assert.equal((await store()).account.canPurchase, true);
+  await pool.query("UPDATE app_subscriptions SET status = 'superseded' WHERE id = $1", [subscriptionId]);
+  assert.equal((await store()).account.canPurchase, false);
+  assert.equal((await checkout({ ...body, tierId: 'pack', quantity: 1, idempotencyKey: randomUUID() })).statusCode, 403);
   await pool.query('UPDATE enterprise_members SET can_purchase = false WHERE account_id = $1', [accountId]);
   assert.equal((await checkout(body)).statusCode, 403);
 });
@@ -164,7 +188,7 @@ test('personal upgrade uses a live quote, full wallet charge and one old-plan cr
     appName: 'Device fixture', appDescription: 'fixture', redirectUris: ['https://example.test/callback'],
     operatorUserId: grant.userId, region: 'cn', currency: 'CNY',
     personalCards: [{ tierId: 'premium', tierRank: 30, productType: 'membership', display: { name: 'Premium', benefits: [] },
-      rule: { priceMinor: 250, billingCycle: 'monthly', baseCredits: 8, bonusCredits: 0 } }],
+      rule: { priceMinor: 250, recurringPriceMinor: 210, billingCycle: 'monthly', baseCredits: 8, bonusCredits: 0 } }],
   });
   const target = { tierId: 'premium', versionId: (await store()).catalog.versionId };
   const response = await req('POST', 'checkout', { ...target, operation: 'quote' });
@@ -172,21 +196,24 @@ test('personal upgrade uses a live quote, full wallet charge and one old-plan cr
   const { oldSubscriptionId, estimatedReturnMinor, priceMinor } = response.json().quote;
   assert.equal(estimatedReturnMinor, '100');
   assert.equal(priceMinor, '250');
-  const body = { ...target, upgrade: { oldSubscriptionId, estimatedReturnMinor }, idempotencyKey: randomUUID() };
+  const recurring = await req('POST', 'checkout', { ...target, operation: 'quote', autoRenew: true });
+  assert.equal(recurring.json().quote.priceMinor, '210');
+  const body = { ...target, autoRenew: true, upgrade: { oldSubscriptionId, estimatedReturnMinor }, idempotencyKey: randomUUID() };
   assert.equal((await checkout({ ...body, upgrade: { oldSubscriptionId, estimatedReturnMinor: '1' } })).json().error, 'quote_changed');
   const first = await checkout(body);
   assert.equal(first.statusCode, 201, first.body);
   assert.equal(first.json().order.status, 'fulfilled');
   assert.equal((await checkout(body)).json().order.id, first.json().order.id);
+  assert.equal((await checkout({ ...body, autoRenew: false })).json().error, 'idempotency_conflict');
   const snapshot = await store();
   assert.equal(snapshot.orders.length, 2);
-  assert.equal(snapshot.wallet.availableMinor, '750');
+  assert.equal(snapshot.wallet.availableMinor, '790');
   assert.equal(snapshot.credits.availableUnits, '8000000');
   assert.deepEqual(snapshot.memberships.filter(m => m.current).map(m => m.name), ['Premium']);
 });
 
 test('store returns the published SuperWagie catalog descriptions, perks and eligibility', async t => {
-  const { pool, grant, store } = await fixture(t);
+  const { pool, grant, store, checkout } = await fixture(t);
   const { seedSuperWagie } = await import('../src/seed/superwagie.js');
   const { app } = await seedSuperWagie(pool, { operatorUserId: grant.userId, region: 'cn', currency: 'CNY' });
   grant.appId = app.id;
@@ -201,6 +228,14 @@ test('store returns the published SuperWagie catalog descriptions, perks and eli
   assert.equal(personalPack.rule.priceMinor, 5000);
   assert.equal(personalPack.rule.validMonths, 1);
   assert.equal(personalPack.rule.packEligibility, 'active_member');
+
+  const input = { tierId: 'pro_monthly', versionId: catalog.versionId, autoRenew: true, idempotencyKey: randomUUID() };
+  await pool.query('UPDATE wallet_accounts SET available_minor = 20000 WHERE account_id = $1', [grant.accountId]);
+  assert.equal((await checkout(input)).json().order.paidMinor, '7000');
+  assert.equal((await checkout({ ...input, autoRenew: false })).json().error, 'idempotency_conflict');
+  await processPendingOutbox(pool);
+  const { rows: [sub] } = await pool.query('SELECT auto_renew, authorized_renew_price_minor FROM app_subscriptions WHERE account_id = $1', [grant.accountId]);
+  assert.deepEqual(sub, { auto_renew: true, authorized_renew_price_minor: '7000' });
 
   const enterpriseId = randomUUID();
   await pool.query("INSERT INTO accounts VALUES ($1, 'enterprise', 'Team', $2)", [enterpriseId, grant.userId]);

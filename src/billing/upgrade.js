@@ -305,12 +305,14 @@ export async function executePersonalUpgrade(pool, {
     }
 
     if (device) {
+      await device.lockForWrite(connection);
       const { rows: [prior] } = await connection.query(`
         SELECT * FROM commerce_orders WHERE account_id = $1 AND buyer_user_id = $2 AND app_id = $3 AND device_checkout_key = $4`,
       [accountId, userId, appId, device.key]);
       if (prior) {
         const snapshot = prior.snapshot_json;
         if (prior.order_type !== 'upgrade' || prior.commerce_version_id !== device.versionId || prior.card_tier_id !== targetTierId
+            || Boolean(snapshot.autoRenew) !== autoRenew
             || snapshot.upgradeFromSubscriptionId !== device.oldSubscriptionId || snapshot.proration.returnNowMinor !== device.returnMinor) {
           throw new BillingError('idempotency_conflict', 409);
         }
