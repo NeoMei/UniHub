@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, ChevronDown, Layers2, UserRound } from 'lucide-react';
+import { Building2, Layers2, UserRound } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 
 export function AdminField({ label, children }) {
@@ -11,7 +11,6 @@ export function AdminSelect({ children, icon: Icon, ...props }) {
     <span className="admin-select">
       {Icon && <Icon aria-hidden="true" className="admin-select-icon" />}
       <select {...props}>{children}</select>
-      <ChevronDown aria-hidden="true" className="admin-chevron" />
     </span>
   );
 }

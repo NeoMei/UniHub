@@ -14,6 +14,9 @@ export async function verifyEnterpriseWorkflow({ origin, operator, owner }) {
     await page.getByLabel('企业名称', { exact: true }).fill('橙木设计');
     const ownerSelect = page.getByRole('combobox', { name: '企业所有者', exact: true });
     assert.equal(await ownerSelect.inputValue(), '');
+    assert.equal(await ownerSelect.evaluate(element => getComputedStyle(element).appearance), 'none');
+    assert.match(await ownerSelect.evaluate(element => getComputedStyle(element).backgroundImage), /data:image\/svg\+xml/);
+    assert.equal(await page.locator('.admin-chevron').count(), 0);
     await ownerSelect.selectOption(operator.user.id);
     await page.getByLabel('查找所有者').fill(owner.user.email);
     await ownerSelect.selectOption(owner.user.id);

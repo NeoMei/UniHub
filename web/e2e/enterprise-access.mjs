@@ -15,5 +15,13 @@ export async function verifyEnterpriseAccess(page, origin, operator) {
   await page.getByRole('button', { name: '分配席位' }).first().waitFor();
   await page.getByRole('link', { name: 'API Key', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: '创建 API Key' }).isDisabled(), false);
+  const select = page.locator('main select').first();
+  const appearance = await select.evaluate(element => {
+    const style = getComputedStyle(element);
+    return { appearance: style.appearance, arrow: style.backgroundImage, paddingRight: style.paddingRight };
+  });
+  assert.equal(appearance.appearance, 'none');
+  assert.match(appearance.arrow, /data:image\/svg\+xml/);
+  assert.equal(appearance.paddingRight, '36px');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 }
