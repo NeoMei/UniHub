@@ -103,9 +103,16 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
     { href: '/console/security', label: '授权安全', icon: ShieldCheck },
   ];
   const activeAccount = session?.activeAccount;
-  const roleLabel = activeAccount?.kind === 'enterprise'
+  const isEnterprise = activeAccount?.kind === 'enterprise';
+  const roleLabel = isEnterprise
     ? ROLE_LABELS[activeAccount.role] ?? '企业成员'
-    : '个人账户所有者';
+    : '所有者';
+  const formatAccountOption = (acc) => {
+    if (acc.kind === 'enterprise') return `企业 · ${acc.name}`;
+    const name = acc.name?.trim();
+    if (!name || name.startsWith('个人')) return name || '个人账户';
+    return `个人 · ${name}`;
+  };
   const userLabel = session.user?.name || session.user?.email || 'UniHub 用户';
   const userInitial = Array.from(userLabel.trim())[0] || 'U';
   const userAvatarSrc = session.profile?.avatarAvailable
@@ -125,22 +132,31 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 rounded-lg border border-[#DEE8EC] bg-[#F3F8FA] px-2.5 py-1.5">
-              <span className="text-xs text-[#142B35]/70">付款账户</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex h-9 max-w-full items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-[#F6FAFB] pl-2.5 pr-1.5 transition-colors hover:border-[#B6CBD2] focus-within:border-[#087F8C] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#087F8C]/15">
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-[#536D77]">
+                {isEnterprise ? (
+                  <Building2 aria-hidden="true" className="h-3.5 w-3.5 text-[#087F8C]" />
+                ) : (
+                  <Wallet aria-hidden="true" className="h-3.5 w-3.5 text-[#087F8C]" />
+                )}
+                <span className="hidden sm:inline">付款账户</span>
+              </span>
+              <span aria-hidden="true" className="hidden h-3.5 w-px shrink-0 bg-[#D7E4E8] sm:block" />
               <select
                 aria-label="切换付款账户"
+                data-select-variant="inline"
                 value={session.activeAccountId ?? ''}
                 onChange={(e) => onSwitchAccount(e.target.value)}
-                className="bg-transparent text-sm font-medium text-[#142B35] focus:outline-none"
+                className="h-full max-w-[180px] min-w-0 truncate bg-transparent pl-1 text-[13px] font-semibold text-[#142B35] focus:outline-none"
               >
                 {(session.accounts ?? []).map((acc) => (
                   <option key={acc.id} value={acc.id}>
-                    {acc.kind === 'enterprise' ? `企业 · ${acc.name}` : `个人 · ${acc.name}`}
+                    {formatAccountOption(acc)}
                   </option>
                 ))}
               </select>
-              <span className="rounded bg-white px-2 py-0.5 text-[11px] font-medium text-[#087F8C] border border-[#DEE8EC]">
+              <span className="shrink-0 rounded-md bg-[#087F8C]/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-[#087F8C]">
                 {roleLabel}
               </span>
             </div>
@@ -149,7 +165,7 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
               <NavLink
                 href="/admin"
                 onNavigate={onNavigate}
-                className="rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium hover:border-[#087F8C]"
+                className="inline-flex h-9 items-center rounded-lg border border-[#DEE8EC] bg-white px-3 text-xs font-medium text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
               >
                 运营管理后台
               </NavLink>
@@ -158,7 +174,7 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
             <NavLink
               href="/console/profile"
               onNavigate={onNavigate}
-              className="inline-flex items-center gap-2 rounded-lg border border-transparent px-2 py-1 text-xs font-medium text-[#142B35]/85 transition hover:border-[#DEE8EC] hover:bg-[#F3F8FA]"
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-transparent px-2 text-[13px] font-medium text-[#142B35] transition hover:border-[#DEE8EC] hover:bg-[#F6FAFB]"
               aria-label="编辑个人资料"
             >
               {userAvatarSrc ? (
@@ -174,7 +190,7 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
               <input type="hidden" name="csrf" value={session.csrf ?? ''} />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] px-2.5 py-1.5 text-xs text-[#142B35]/80 hover:bg-[#F3F8FA]"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 text-xs font-medium text-[#142B35]/80 transition hover:border-[#C5D6DC] hover:bg-[#F6FAFB] hover:text-[#142B35]"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 退出
