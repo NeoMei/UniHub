@@ -10,6 +10,34 @@ const replacements = new Map([
   ['baidu:paddleocr-vl', { modelId: 'PaddleOCR-VL-1.6', routeId: 'baidu:PaddleOCR-VL-1.6', meterVersion: 'm_baidu_ocr_16_v1' }],
 ]);
 
+const superWagieAudioRoutes = (currency) => {
+  const isUsd = currency === 'USD';
+  return [
+    {
+      modelId: 'qwen3-tts-flash',
+      routeId: 'ali:qwen3-tts-flash',
+      operation: 'speech',
+      unit: '1K 字符',
+      minBillableQty: '0.01',
+      meterVersion: 'm_ali_tts_flash_v1',
+      routerRateVersion: 'r_ali_v1',
+      baseAmountDecimal: isUsd ? '0.014' : '0.08',
+      unihubMultiplier: '1.15',
+    },
+    {
+      modelId: 'qwen3-asr-flash',
+      routeId: 'ali:qwen3-asr-flash',
+      operation: 'transcription',
+      unit: '秒',
+      minBillableQty: '1',
+      meterVersion: 'm_ali_asr_flash_v1',
+      routerRateVersion: 'r_ali_v1',
+      baseAmountDecimal: isUsd ? '0.000035' : '0.00022',
+      unihubMultiplier: '1.15',
+    },
+  ];
+};
+
 const args = process.argv.slice(2);
 if (args.some(arg => arg !== '--dry-run')) throw new Error('Expected --dry-run or no arguments');
 const dryRun = args.includes('--dry-run');
@@ -30,18 +58,31 @@ try {
         if (!to) return [r];
         return ids.has(to.routeId) ? [] : [{ ...r, ...to }];
       });
+      const addedRoutes = [];
       if (v.name === 'SuperWagie' && v.currency === 'CNY' && !ids.has(deepSeekFlashRoute.routeId)) {
         const prior = v.routes_snapshot.find(r => r.modelId.toLowerCase() === 'deepseek-v4-flash');
-        routes.push({ ...deepSeekFlashRoute, entitlementFilter: prior?.entitlementFilter ?? null });
+        const next = { ...deepSeekFlashRoute, entitlementFilter: prior?.entitlementFilter ?? null };
+        routes.push(next);
+        addedRoutes.push(next);
+      }
+      if (v.name === 'SuperWagie') {
+        for (const audioRoute of superWagieAudioRoutes(v.currency)) {
+          if (!ids.has(audioRoute.routeId)) {
+            const next = { ...audioRoute };
+            routes.push(next);
+            addedRoutes.push(next);
+          }
+        }
       }
       if (JSON.stringify(routes) === JSON.stringify(v.routes_snapshot)) continue;
-      const addedFlash = !ids.has(deepSeekFlashRoute.routeId) && routes.find(r => r.routeId === deepSeekFlashRoute.routeId);
-      if (addedFlash) {
+      if (addedRoutes.length > 0) {
         const parsed = validateRoutePricingPublishInput({
-          routes: [addedFlash], accountKind: v.account_kind, creditsPerCurrency: v.credits_per_currency, fxVersion: v.fx_version,
+          routes: addedRoutes, accountKind: v.account_kind, creditsPerCurrency: v.credits_per_currency, fxVersion: v.fx_version,
         });
         if (parsed.error) throw new Error(parsed.error);
-        Object.assign(addedFlash, parsed.value.routes[0]);
+        for (let i = 0; i < addedRoutes.length; i++) {
+          Object.assign(addedRoutes[i], parsed.value.routes[i]);
+        }
       }
       const { rows: [operator] } = await db.query(`
         SELECT user_id FROM oidc_identities WHERE issuer = $1 AND subject = ANY($2)
