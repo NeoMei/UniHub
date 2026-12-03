@@ -230,13 +230,12 @@ test('native device auth supports capability discovery, email/username login, an
   });
   t.after(() => app.close());
 
-  // 1. Capability discovery matches Logto sign-in-exp
+  // 1. Capability discovery filters out legacy username when signUp only uses email
   const methodsRes = await app.inject({ method: 'GET', url: `/api/device/native/methods?appId=${pinnedAppId}` });
   assert.equal(methodsRes.statusCode, 200);
   const methods = methodsRes.json();
   assert.deepEqual(methods.signIn.methods, [
     { identifier: 'email', password: true, verificationCode: true },
-    { identifier: 'username', password: true, verificationCode: false },
   ]);
   assert.deepEqual(methods.signUp, { enabled: true, identifiers: ['email'], password: true, verify: true });
   assert.equal(methods.forgotPassword.url, 'https://unihub.example.test/forgot-password');
@@ -254,13 +253,13 @@ test('native device auth supports capability discovery, email/username login, an
   assert.equal(emailLogin.json().status, 'issued');
   assert.deepEqual(logtoEvents.at(-1), { step: 'password', identifier: { type: 'email', value: 'alice@example.com' } });
 
-  // 3. Mixed-case username login + backward-compat auto-detected email in username field
+  // 3. Legacy username sign-in is rejected when username is not an active sign-up identifier,
+  // while backward-compat auto-detected email in username field continues to work.
   const userLogin = await app.inject({
     method: 'POST', url: '/api/device/native/login',
     payload: { appId: pinnedAppId, username: 'NeoMei', password: 'StrongPass9!' },
   });
-  assert.equal(userLogin.statusCode, 200, userLogin.body);
-  assert.deepEqual(logtoEvents.at(-1), { step: 'password', identifier: { type: 'username', value: 'NeoMei' } });
+  assert.equal(userLogin.statusCode, 422, userLogin.body);
 
   const legacyEmailLogin = await app.inject({
     method: 'POST', url: '/api/device/native/login',

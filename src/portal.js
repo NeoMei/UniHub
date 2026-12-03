@@ -63,8 +63,42 @@ const identifierMeta = {
 
 export const deviceBrand = '犇马';
 
+const webmailDomains = {
+  'gmail.com': { name: 'Gmail', url: 'https://mail.google.com' },
+  'googlemail.com': { name: 'Gmail', url: 'https://mail.google.com' },
+  'qq.com': { name: 'QQ 邮箱', url: 'https://mail.qq.com' },
+  'foxmail.com': { name: 'QQ 邮箱', url: 'https://mail.qq.com' },
+  '163.com': { name: '163 邮箱', url: 'https://mail.163.com' },
+  '126.com': { name: '126 邮箱', url: 'https://mail.126.com' },
+  'yeah.net': { name: 'Yeah 邮箱', url: 'https://mail.yeah.net' },
+  'outlook.com': { name: 'Outlook', url: 'https://outlook.live.com' },
+  'hotmail.com': { name: 'Outlook', url: 'https://outlook.live.com' },
+  'live.com': { name: 'Outlook', url: 'https://outlook.live.com' },
+  'icloud.com': { name: 'iCloud', url: 'https://www.icloud.com/mail' },
+  'me.com': { name: 'iCloud', url: 'https://www.icloud.com/mail' },
+  'feishu.cn': { name: '飞书邮箱', url: 'https://mail.feishu.cn' },
+  'aliyun.com': { name: '阿里邮箱', url: 'https://mail.aliyun.com' },
+};
+
+function resolveWebmailShortcut(email) {
+  if (typeof email !== 'string') return null;
+  const at = email.lastIndexOf('@');
+  if (at < 0) return null;
+  return webmailDomains[email.slice(at + 1).trim().toLowerCase()] ?? null;
+}
+
+function renderRegisterSteps(step) {
+  return `<div class="register-steps" aria-label="注册进度">
+<span class="register-step${step === 1 ? ' is-active' : ' is-done'}"><span class="register-step-dot">${step === 1 ? '1' : '✓'}</span>验证邮箱</span>
+<span class="register-step-line" aria-hidden="true"></span>
+<span class="register-step${step === 2 ? ' is-active' : ''}"><span class="register-step-dot">2</span>设置密码</span>
+</div>`;
+}
+
 function renderIdentityShell({ title, heading, subtitle = '', bodyHtml, brand = 'UniHub' }) {
-  const includePasswordScript = bodyHtml.includes('data-password-policy') || bodyHtml.includes('data-password-toggle');
+  const includePasswordScript = bodyHtml.includes('data-password-policy')
+    || bodyHtml.includes('data-password-toggle')
+    || bodyHtml.includes('data-otp-input');
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escape(title)}</title><link rel="stylesheet" href="/portal.css"><link rel="stylesheet" href="/assets/account-controls.css">${includePasswordScript ? '<script src="/portal-password.js" defer></script>' : ''}</head>
@@ -73,6 +107,7 @@ ${brand === deviceBrand ? '<p class="device-brand">犇马 SuperWagie</p>' : bran
 <h1>${escape(heading)}</h1>
 ${subtitle ? `<p class="identity-subtitle">${escape(subtitle)}</p>` : ''}
 ${bodyHtml}
+<p class="identity-trust">由 UniHub 统一账号提供安全认证</p>
 </main></body></html>`;
 }
 
@@ -238,8 +273,12 @@ ${feedback}
 <button type="button" class="password-toggle" data-password-toggle="password" aria-pressed="false">显示</button>
 </div>
 <div id="password-hint" class="password-rules" data-password-policy="${escape(JSON.stringify(normalized))}" data-password-user-info="${escape(identifierValue)}">
+<div class="password-strength" data-password-strength hidden><div class="password-strength-bars"><span></span><span></span><span></span></div><span class="password-strength-label"></span></div>
+<div class="password-rules-passed" data-password-passed hidden><span>✓ 密码符合安全要求</span><button type="button" class="password-rules-expand" data-password-expand>查看规则</button></div>
+<div class="password-rules-body" data-password-rules-body>
 <p class="password-rules-title">密码要求</p>
 <ul>${items.map((item) => `<li data-rule="${item.rule}" data-state="${item.state}">${escape(item.text)}</li>`).join('')}</ul>
+</div>
 </div>
 <label for="confirm-password">${confirmLabel}</label>
 <div class="password-input-wrap">
@@ -296,9 +335,16 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
     : authMode === 'code' && Boolean(currentSignInMethod?.verificationCode);
 
   const canSwitchAuthMode = !registering && currentSignInMethod?.password && currentSignInMethod?.verificationCode;
-  const toggleModeUrl = canSwitchAuthMode
-    ? buildPageUrl('/login', form, { method: identifierType, mode: useCodeFlow ? 'password' : 'code' })
+  const passwordModeUrl = canSwitchAuthMode
+    ? buildPageUrl('/login', form, { method: identifierType, mode: 'password' })
     : '';
+  const codeModeUrl = canSwitchAuthMode
+    ? buildPageUrl('/login', form, { method: identifierType, mode: 'code' })
+    : '';
+  const authModeTabsHtml = canSwitchAuthMode
+    ? `<nav class="auth-mode-tabs" aria-label="登录方式"><a href="${escape(passwordModeUrl)}"${!useCodeFlow ? ' aria-current="page"' : ''}>密码登录</a><a href="${escape(codeModeUrl)}"${useCodeFlow ? ' aria-current="page"' : ''}>验证码登录</a></nav>`
+    : '';
+  const registerStepsHtml = registering && useCodeFlow ? renderRegisterSteps(1) : '';
 
   const forgotEnabled = Boolean(capabilities.forgotPassword?.email || capabilities.forgotPassword?.phone);
   const forgotUrl = !registering && forgotEnabled ? buildPageUrl('/forgot-password', form) : '';
@@ -325,9 +371,9 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 <label for="${escape(inputName)}">${escape(meta.label)}</label>
 <input id="${escape(inputName)}" name="${escape(inputName)}" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
 ${registering ? `<p class="field-hint">${escape(meta.hint)}</p>` : ''}
-${registering ? newPasswordFields('设置密码', '确认密码', capabilities.passwordPolicy, field === 'password' ? message : '', { identifierValue }) : `<label for="password">密码</label>
+${registering ? newPasswordFields('设置密码', '确认密码', capabilities.passwordPolicy, field === 'password' ? message : '', { identifierValue }) : `<div class="field-label-row"><label for="password">密码</label>${forgotUrl ? `<a class="field-label-link" href="${escape(forgotUrl)}">忘记密码？</a>` : ''}</div>
 <div class="password-input-wrap">
-<input id="password" name="password" type="password" autocomplete="current-password" required>
+<input id="password" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" required>
 <button type="button" class="password-toggle" data-password-toggle="password" aria-pressed="false">显示</button>
 </div>`}
 <small>继续即表示同意 ${escape(brand)} 使用你的基本资料和邮箱识别账号。</small>
@@ -342,22 +388,19 @@ ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.p
 <input type="hidden" name="identifier" value="${escape(identifierValue)}">
 <button type="submit" class="button-secondary">向此${identifierType === 'phone' ? '手机号' : '邮箱'}发送登录验证码</button></form>` : '';
   const auxLinks = [];
-  if (toggleModeUrl && !recoveryForm) {
-    auxLinks.push(`<a href="${escape(toggleModeUrl)}">${useCodeFlow ? '改用密码登录' : '改用验证码登录'}</a>`);
-  }
-  if (forgotUrl) {
+  if (forgotUrl && useCodeFlow) {
     auxLinks.push(`<a href="${escape(forgotUrl)}">忘记密码？</a>`);
   }
   const auxHtml = auxLinks.length ? `<div class="identity-links">${auxLinks.join('')}</div>` : '';
   const footerHtml = registering || capabilities.registrationEnabled
-    ? `<p>${registering ? '已有账号？' : '还没有账号？'} <a href="${escape(switchUrl)}">${registering ? '登录' : '注册'}</a></p>`
+    ? `<p class="identity-switch">${registering ? '已有账号？' : '还没有账号？'} <a href="${escape(switchUrl)}">${registering ? '登录' : '注册'}</a></p>`
     : '';
 
   return renderIdentityShell({
     brand, title,
     heading: title,
     subtitle: registering && brand !== deviceBrand ? '一个 UniHub 账号通行全系应用、钱包与模型 API Key。' : '',
-    bodyHtml: `${tabsHtml}${alertsHtml}${formHtml}${recoveryForm}${auxHtml}${footerHtml}`,
+    bodyHtml: `${registerStepsHtml}${tabsHtml}${authModeTabsHtml}${alertsHtml}${formHtml}${recoveryForm}${auxHtml}${footerHtml}`,
   });
 }
 
@@ -454,28 +497,33 @@ export function renderCodeVerifyForm({
     : '';
 
   const targetText = verified ? `已验证${targetLabel}` : `验证码已发送至${targetLabel}`;
+  const webmail = !verified && identifierType === 'email' ? resolveWebmailShortcut(identifierValue) : null;
+  const webmailLink = webmail
+    ? `<a class="verify-webmail" href="${escape(webmail.url)}" target="_blank" rel="noopener noreferrer">去 ${escape(webmail.name)} 查收 ↗</a>`
+    : '';
   const account = passwordFields
-    ? `<label for="verified-account">${targetText}</label>
-<input id="verified-account" name="username" type="${identifierType === 'phone' ? 'tel' : 'email'}" value="${escape(identifierValue)}" autocomplete="username" readonly>`
-    : `<p class="verify-target">${targetText}：<strong>${escape(identifierValue)}</strong></p>`;
+    ? `<div class="verify-target verify-target-row"><span>${targetText}：<strong>${escape(identifierValue)}</strong></span>${webmailLink}</div>
+<input id="verified-account" class="sr-only" name="username" type="${identifierType === 'phone' ? 'tel' : 'email'}" value="${escape(identifierValue)}" autocomplete="username" readonly tabindex="-1">`
+    : `<div class="verify-target verify-target-row"><span>${targetText}：<strong>${escape(identifierValue)}</strong></span>${webmailLink}</div>`;
+  const registerStepsHtml = isRegister && !registered ? renderRegisterSteps(2) : '';
 
   return renderIdentityShell({
     brand, title,
     heading,
-    bodyHtml: `${registered ? `<p role="status">账号已创建。${requirePassword ? '注册密码已保存。' : ''}</p>` : ''}
-${verified && field === 'password' ? '<p>可以直接修改密码，无需重新获取验证码。</p>' : ''}
+    bodyHtml: `${registerStepsHtml}${registered ? `<p role="status">账号已创建。${requirePassword ? '注册密码已保存。' : ''}</p>` : ''}
+${verified && field === 'password' ? '<p class="field-hint">可以直接修改密码，无需重新获取验证码。</p>' : ''}
 ${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message && field !== 'password' ? `<p role="alert">${escape(message)}</p>` : ''}
 <form method="post" action="${escape(verifyAction)}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 ${account}
 ${verified ? '' : `<label for="verify-code">验证码</label>
-<input id="verify-code" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required>`}
+<input id="verify-code" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="6" data-otp-input="6"${intent === 'login' ? ' data-auto-submit="true"' : ''} required>`}
 ${passwordFields}
 <button type="submit">${submitLabel}</button></form>
 ${verified ? '' : `<form method="post" action="${escape(resendAction)}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <button type="submit" class="button-secondary">重新发送验证码</button></form>`}
-<p><a href="${escape(returnPath)}">${registered ? '前往登录页' : '返回修改账号'}</a></p>`,
+<p class="identity-switch"><a href="${escape(returnPath)}">${registered ? '前往登录页' : '返回修改账号'}</a></p>`,
   });
 }
 
