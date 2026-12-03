@@ -77,7 +77,10 @@ export function normalizeSignInExperience(raw) {
         verificationCode: Boolean(m.verificationCode),
       }))
     : [];
-  const signInMethods = rawMethods.length ? rawMethods : defaults.signIn.methods;
+  const filteredMethods = !signUpIdentifiers.includes('username') && rawMethods.some((m) => m.identifier !== 'username')
+    ? rawMethods.filter((m) => m.identifier !== 'username')
+    : rawMethods;
+  const signInMethods = filteredMethods.length ? filteredMethods : defaults.signIn.methods;
 
   const minLen = Number(raw.passwordPolicy?.length?.min);
   const maxLen = Number(raw.passwordPolicy?.length?.max);

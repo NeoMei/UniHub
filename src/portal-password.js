@@ -93,6 +93,21 @@
     var rejectSequences = policy.rejectSequences !== false;
     var rejectUserInfo = policy.rejectUserInfo !== false;
 
+    var strengthBox = container.querySelector('[data-password-strength]');
+    var strengthLabel = strengthBox ? strengthBox.querySelector('.password-strength-label') : null;
+    var passedBox = container.querySelector('[data-password-passed]');
+    var expandBtn = container.querySelector('[data-password-expand]');
+    var rulesBody = container.querySelector('[data-password-rules-body]');
+    var forceExpanded = false;
+
+    if (expandBtn) {
+      expandBtn.addEventListener('click', function () {
+        forceExpanded = !forceExpanded;
+        expandBtn.textContent = forceExpanded ? '收起' : '查看规则';
+        evaluate();
+      });
+    }
+
     function currentIdentifier() {
       if (identifierInput && identifierInput.value) return identifierInput.value;
       return container.getAttribute('data-password-user-info') || '';
@@ -101,6 +116,15 @@
     function setRuleState(name, state) {
       var item = container.querySelector('[data-rule="' + name + '"]');
       if (item) item.setAttribute('data-state', state);
+    }
+
+    function computeStrength(value, allOk) {
+      if (!value) return 0;
+      if (!allOk) return 1;
+      var types = countCharacterTypes(value);
+      if (value.length >= 12 && types >= 3) return 3;
+      if (value.length >= 10 && types >= 2) return 2;
+      return types >= 3 ? 2 : 1;
     }
 
     function evaluate() {
@@ -130,6 +154,28 @@
         passwordInput.setAttribute('aria-invalid', allOk ? 'false' : 'true');
       } else {
         passwordInput.removeAttribute('aria-invalid');
+      }
+
+      if (strengthBox) {
+        if (hasValue) {
+          var level = computeStrength(value, allOk);
+          strengthBox.hidden = false;
+          strengthBox.setAttribute('data-level', String(level));
+          if (strengthLabel) {
+            strengthLabel.textContent = level === 3 ? '强' : level === 2 ? '中' : '弱';
+          }
+        } else {
+          strengthBox.hidden = true;
+          strengthBox.removeAttribute('data-level');
+        }
+      }
+      if (passedBox && rulesBody) {
+        var collapse = hasValue && allOk && !forceExpanded;
+        passedBox.hidden = !(hasValue && allOk);
+        rulesBody.hidden = collapse;
+        if (container.setAttribute) {
+          container.setAttribute('data-collapsed', collapse ? 'true' : 'false');
+        }
       }
 
       if (confirmInput && confirmFeedback) {
@@ -173,12 +219,60 @@
     }
   }
 
+  function initOtpInputs() {
+    if (typeof document.createElement !== 'function') return;
+    var inputs = document.querySelectorAll('[data-otp-input]');
+    for (var i = 0; i < inputs.length; i += 1) {
+      (function (input) {
+        var len = Number(input.getAttribute('data-otp-input')) || 6;
+        var autoSubmit = input.getAttribute('data-auto-submit') === 'true';
+        var parent = input.parentNode;
+        if (!parent || typeof parent.insertBefore !== 'function') return;
+        var wrap = document.createElement('div');
+        wrap.className = 'otp-group';
+        parent.insertBefore(wrap, input);
+        wrap.appendChild(input);
+        input.className = (input.className ? input.className + ' ' : '') + 'otp-native-input';
+        var cells = [];
+        for (var c = 0; c < len; c += 1) {
+          var cell = document.createElement('div');
+          cell.className = 'otp-cell';
+          cell.setAttribute('aria-hidden', 'true');
+          wrap.appendChild(cell);
+          cells.push(cell);
+        }
+        var submitted = false;
+        function sync(focused) {
+          var raw = (input.value || '').replace(/\s+/g, '').slice(0, len);
+          if (raw !== input.value) input.value = raw;
+          var activeIdx = Math.min(raw.length, len - 1);
+          for (var j = 0; j < len; j += 1) {
+            var ch = raw.charAt(j);
+            cells[j].textContent = ch;
+            cells[j].setAttribute('data-filled', ch ? 'true' : 'false');
+            cells[j].setAttribute('data-active', focused && j === activeIdx ? 'true' : 'false');
+          }
+          if (autoSubmit && !submitted && /^\d{6}$/.test(raw) && input.form) {
+            submitted = true;
+            if (typeof input.form.requestSubmit === 'function') input.form.requestSubmit();
+            else input.form.submit();
+          }
+        }
+        input.addEventListener('input', function () { sync(true); });
+        input.addEventListener('focus', function () { sync(true); });
+        input.addEventListener('blur', function () { sync(false); });
+        sync(false);
+      })(inputs[i]);
+    }
+  }
+
   function init() {
     var containers = document.querySelectorAll('[data-password-policy]');
     for (var i = 0; i < containers.length; i += 1) {
       initPasswordField(containers[i]);
     }
     initToggles();
+    initOtpInputs();
   }
 
   if (document.readyState === 'loading') {
