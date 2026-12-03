@@ -39,8 +39,10 @@ var pathMappings = map[string]routeMapping{
 	"/v1/images/generations":                                                {DefaultModel: "doubao-seedream-5-5-261028", Operation: "image_generation"},
 	"/v1/multimodal/embeddings":                                             {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
 	"/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding": {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
-	"/v1/ocr/parse": {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
-	"/v1/ocr":       {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+	"/v1/ocr/parse":            {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+	"/v1/ocr":                  {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+	"/v1/audio/speech":         {DefaultModel: "doubao-tts", Operation: "speech"},
+	"/v1/audio/transcriptions": {DefaultModel: "doubao-asr", Operation: "transcription"},
 }
 
 // StartGateway owns the production workers in both embedded and standalone hosts.
@@ -142,9 +144,21 @@ func handleUniHubRequest(c *gin.Context, client *Client) {
 		handleCatalogModels(c, client, apiKey)
 		return
 	}
+	if c.Request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/ocr/") {
+		handleOcrJobGet(c, client, apiKey)
+		return
+	}
 	mapping, supported := pathMappings[path]
 	if !supported || c.Request.Method != http.MethodPost {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "unsupported_billable_endpoint"})
+		return
+	}
+	if path == "/v1/ocr" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type"))), "multipart/form-data") {
+		handleMultipartOcrPost(c, client, apiKey, mapping)
+		return
+	}
+	if mapping.Operation == "speech" || mapping.Operation == "transcription" {
+		handleAudioModelCall(c, client, apiKey, mapping)
 		return
 	}
 	handleBillableModelCall(c, client, apiKey, mapping)
@@ -175,19 +189,29 @@ func handleCatalogModels(c *gin.Context, client *Client, apiKey string) {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "app_seat_required"})
 		return
 	}
+	ownedBy := "unihub"
+	if catalog.Provider != nil && strings.TrimSpace(catalog.Provider.ID) != "" {
+		ownedBy = strings.TrimSpace(catalog.Provider.ID)
+	} else if strings.TrimSpace(catalog.App.ProviderID) != "" {
+		ownedBy = strings.TrimSpace(catalog.App.ProviderID)
+	}
 	data := make([]gin.H, 0, len(catalog.Models))
 	for _, m := range catalog.Models {
-		data = append(data, gin.H{
+		item := gin.H{
 			"id":         m.ModelID,
 			"object":     "model",
 			"created":    time.Now().Unix(),
-			"owned_by":   "unihub",
+			"owned_by":   ownedBy,
 			"operations": m.Operations,
 			"pricing":    m.Pricing,
 			"routes":     m.Routes,
-		})
+		}
+		if len(m.InputModalities) > 0 {
+			item["input_modalities"] = m.InputModalities
+		}
+		data = append(data, item)
 	}
-	c.AbortWithStatusJSON(http.StatusOK, gin.H{
+	resp := gin.H{
 		"object":             "list",
 		"data":               data,
 		"app":                catalog.App,
@@ -196,7 +220,11 @@ func handleCatalogModels(c *gin.Context, client *Client, apiKey string) {
 		"currency":           catalog.Currency,
 		"pricingVersionId":   catalog.PricingVersionID,
 		"pricingVersionCode": catalog.PricingVersionCode,
-	})
+	}
+	if catalog.Provider != nil {
+		resp["provider"] = catalog.Provider
+	}
+	c.AbortWithStatusJSON(http.StatusOK, resp)
 }
 
 func randomHexID(prefix string) string {

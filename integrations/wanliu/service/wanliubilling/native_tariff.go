@@ -240,6 +240,12 @@ func (r nativePriceRow) operation(endpoints map[string]nativeEndpoint) string {
 		if has("image-generation", "/v1/images/generations") {
 			return "image_generation"
 		}
+		if has("audio-speech", "/v1/audio/speech") {
+			return "speech"
+		}
+		if has("audio-transcriptions", "/v1/audio/transcriptions") {
+			return "transcription"
+		}
 		if chat && len(r.Schema) == 0 {
 			return "chat"
 		}

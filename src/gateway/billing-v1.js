@@ -284,7 +284,7 @@ export function registerGatewayBillingRoutes(app, pool, {
         unihubMultiplier: route.unihubMultiplier,
         creditsPerCurrency: pricingVersion.creditsPerCurrency,
         ...(body.nativeReceiptRecovery === true && route.meterVersion === 'm_native_quota_v1'
-          && ['chat', 'image_generation', 'video_generation'].includes(route.operation) ? { nativeReceiptRecovery: true } : {}),
+          && ['chat', 'image_generation', 'video_generation', 'speech', 'transcription'].includes(route.operation) ? { nativeReceiptRecovery: true } : {}),
         officialAmount: body.officialAmount ?? null,
         baseAmount: String(body.baseAmount),
         items: Array.isArray(body.items) ? body.items : [],

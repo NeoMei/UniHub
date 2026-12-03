@@ -58,12 +58,15 @@ test('device keys are scoped to the authorized app and payer; usage comes only f
   assert.equal((await req('DELETE', 'keys/' + key.id)).statusCode, 404);
   const usage = await req('GET', 'activity');
   assert.deepEqual(usage.json().summary, { calls: 0, settled: 0, currency: 'CNY', charged: '0', spent: '0', toppedUp: '0' });
-  await pool.query('INSERT INTO credit_holds (id,account_id,app_id,user_id,request_id,status,authorized_units,settled_units,pricing_snapshot,actual_usage_json,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()+interval \'1 hour\')', [randomUUID(), accountId, appId, userId, 'request-1', 'settled', 2500000, 1800000, {}, { modelId: 'fixture-model', input: 12, output: 8 }]);
+  await pool.query('INSERT INTO credit_holds (id,account_id,app_id,user_id,request_id,status,authorized_units,settled_units,pricing_snapshot,actual_usage_json,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()+interval \'1 hour\')', [randomUUID(), accountId, appId, userId, 'request-1', 'settled', 2500000, 1800000, {}, { modelId: 'fixture-model', input: 12, output: 8, nativeUsage: { prompt_tokens: 12, completion_tokens: 8, details: { nested: true } } }]);
   const ledger = (await req('GET', 'activity')).json();
+  assert.deepEqual(ledger.provider, { id: 'app', name: 'App' });
   assert.equal(ledger.summary?.calls, 1, JSON.stringify(ledger));
   assert.equal(ledger.summary.calls, 1, JSON.stringify(ledger));
   assert.equal(ledger.summary.settled, 1);
   assert.equal(ledger.entries[0].usage.modelId, 'fixture-model');
+  assert.equal(ledger.entries[0].usage.prompt_tokens, 12);
+  assert.equal('nativeUsage' in ledger.entries[0].usage, false);
   assert.equal((await req('GET', 'activity')).json().accountId, accountId);
   const seeded = await applyDeclarativeSeed(pool, {
     appName: 'Commerce fixture', appDescription: 'Fixture', redirectUris: ['https://example.test/callback'],

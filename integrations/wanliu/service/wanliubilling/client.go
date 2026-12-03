@@ -111,6 +111,8 @@ func DefaultRouteSpecs(regionCurrency string) map[string]RouteRateSpec {
 			"ali:qwen3-vl-embedding":          {RouteID: "ali:qwen3-vl-embedding", ModelID: "qwen3-vl-embedding", Operation: "multimodal_embedding", ProviderCurrency: "USD", RateDecimal: "0.00028", IsPer1KTokens: true},
 			"baidu:paddleocr-vl":              {RouteID: "baidu:paddleocr-vl", ModelID: "paddleocr-vl", Operation: "ocr_parse", ProviderCurrency: "USD", RateDecimal: "0.005", IsPer1KTokens: false},
 			"baidu:PaddleOCR-VL-1.6":          {RouteID: "baidu:PaddleOCR-VL-1.6", ModelID: "PaddleOCR-VL-1.6", Operation: "ocr_parse", ProviderCurrency: "USD", RateDecimal: "0.005", IsPer1KTokens: false},
+			"volc:doubao-tts":                 {RouteID: "volc:doubao-tts", ModelID: "doubao-tts", Operation: "speech", ProviderCurrency: "USD", RateDecimal: "0.065", IsPer1KTokens: true},
+			"volc:doubao-asr":                 {RouteID: "volc:doubao-asr", ModelID: "doubao-asr", Operation: "transcription", ProviderCurrency: "USD", RateDecimal: "0.0002", IsPer1KTokens: false},
 		}
 	}
 	return map[string]RouteRateSpec{
@@ -121,6 +123,8 @@ func DefaultRouteSpecs(regionCurrency string) map[string]RouteRateSpec {
 		"ali:qwen3-vl-embedding":          {RouteID: "ali:qwen3-vl-embedding", ModelID: "qwen3-vl-embedding", Operation: "multimodal_embedding", ProviderCurrency: "CNY", RateDecimal: "0.002", IsPer1KTokens: true},
 		"baidu:paddleocr-vl":              {RouteID: "baidu:paddleocr-vl", ModelID: "paddleocr-vl", Operation: "ocr_parse", ProviderCurrency: "CNY", RateDecimal: "0.03", IsPer1KTokens: false},
 		"baidu:PaddleOCR-VL-1.6":          {RouteID: "baidu:PaddleOCR-VL-1.6", ModelID: "PaddleOCR-VL-1.6", Operation: "ocr_parse", ProviderCurrency: "CNY", RateDecimal: "0.03", IsPer1KTokens: false},
+		"volc:doubao-tts":                 {RouteID: "volc:doubao-tts", ModelID: "doubao-tts", Operation: "speech", ProviderCurrency: "CNY", RateDecimal: "0.45", IsPer1KTokens: true},
+		"volc:doubao-asr":                 {RouteID: "volc:doubao-asr", ModelID: "doubao-asr", Operation: "transcription", ProviderCurrency: "CNY", RateDecimal: "0.0012", IsPer1KTokens: false},
 		flashRoute:                        {RouteID: flashRoute, ModelID: deepSeekFlash, Operation: "chat", ProviderCurrency: "CNY", RateDecimal: "0.008", IsPer1KTokens: true},
 		"deepseek:deepseek-v4-flash": {
 			RouteID: "deepseek:deepseek-v4-flash", ModelID: "deepseek-v4-flash", Operation: "chat",
@@ -156,19 +160,28 @@ type CatalogRoute struct {
 }
 
 type CatalogModel struct {
-	ModelID    string          `json:"modelId"`
-	Operations []string        `json:"operations"`
-	Pricing    json.RawMessage `json:"pricing"`
-	Routes     []CatalogRoute  `json:"routes"`
+	ModelID         string          `json:"modelId"`
+	Operations      []string        `json:"operations"`
+	InputModalities []string        `json:"input_modalities,omitempty"`
+	Pricing         json.RawMessage `json:"pricing"`
+	Routes          []CatalogRoute  `json:"routes"`
+}
+
+type CatalogProvider struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type CatalogResponse struct {
 	nativeRates map[string]nativeTariff
 	App         struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		ProviderID   string `json:"providerId,omitempty"`
+		ProviderName string `json:"providerName,omitempty"`
 	} `json:"app"`
-	AccountKind        string         `json:"accountKind"`
+	Provider           *CatalogProvider `json:"provider,omitempty"`
+	AccountKind        string           `json:"accountKind"`
 	Region             string         `json:"region"`
 	Currency           string         `json:"currency"`
 	HasAppSeat         bool           `json:"hasAppSeat"`
@@ -256,6 +269,7 @@ type Client struct {
 	routes            map[string]RouteRateSpec
 	mu                sync.RWMutex
 	cache             map[string]catalogCacheEntry
+	ocrJobs           map[string]ocrJobCacheEntry
 	syncCount         int64
 }
 
@@ -274,6 +288,7 @@ func NewClient(cfg Config) *Client {
 		upstreamClient: &http.Client{Timeout: 180 * time.Second, CheckRedirect: noRedirect},
 		routes:         DefaultRouteSpecs(cfg.Currency),
 		cache:          make(map[string]catalogCacheEntry),
+		ocrJobs:        make(map[string]ocrJobCacheEntry),
 	}
 }
 

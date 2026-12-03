@@ -85,6 +85,16 @@ export async function seedSuperWagie(pool, { operatorUserId, region, currency })
         unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1',
         baseAmountDecimal: isUs ? '0.005' : '0.03', unihubMultiplier: '1.20',
       },
+      {
+        modelId: 'doubao-tts', routeId: 'volc:doubao-tts', operation: 'speech',
+        unit: '1K 字符', minBillableQty: '0.01', meterVersion: 'm_volc_tts_v1', routerRateVersion: 'r_volc_v1',
+        baseAmountDecimal: isUs ? '0.065' : '0.45', unihubMultiplier: '1.15',
+      },
+      {
+        modelId: 'doubao-asr', routeId: 'volc:doubao-asr', operation: 'transcription',
+        unit: '秒', minBillableQty: '1', meterVersion: 'm_volc_asr_v1', routerRateVersion: 'r_volc_v1',
+        baseAmountDecimal: isUs ? '0.0002' : '0.0012', unihubMultiplier: '1.15',
+      },
     ],
   });
 }
