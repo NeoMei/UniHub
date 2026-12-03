@@ -1,5 +1,6 @@
 import { createDeviceKeyHandlers } from './gateway/keys.js';
 import { requireDeviceGrant } from './device-auth.js';
+import { normalizeActivityUsage, productProviderForApp } from './product-provider.js';
 
 export function registerDeviceAccountActivity(app, pool, { region, currency, routerAdminConfig }) {
   const auth = { preHandler: requireDeviceGrant(pool) };
@@ -15,7 +16,8 @@ export function registerDeviceAccountActivity(app, pool, { region, currency, rou
   });
   app.post('/api/device/keys/:keyId/rotate', auth, (request, reply) => keys.rotateKey(request, reply));
   app.get('/api/device/activity', auth, async request => {
-    const { accountId, appId, userId } = request.deviceGrant;
+    const { accountId, appId, appName, provider, userId } = request.deviceGrant;
+    const resolvedProvider = provider ?? productProviderForApp({ id: appId, name: appName });
     const { rows: holds } = await pool.query(`SELECT id, request_id AS "requestId", status, authorized_units AS "authorizedUnits",
       settled_units AS "settledUnits", actual_usage_json AS usage, created_at AS "createdAt", settled_at AS "settledAt"
       FROM credit_holds WHERE account_id = $1 AND app_id = $2 AND user_id = $3 ORDER BY created_at DESC, id DESC LIMIT 200`, [accountId, appId, userId]);
@@ -33,10 +35,10 @@ export function registerDeviceAccountActivity(app, pool, { region, currency, rou
       WHERE l.account_id = $1 AND ((o.buyer_user_id = $2 AND o.app_id = $3) OR (p.initiator_user_id = $2 AND p.device_app_id = $3) OR (returned.buyer_user_id = $2 AND returned.app_id = $3) OR (refunded.initiator_user_id = $2 AND refunded.device_app_id = $3))
       GROUP BY l.entry_type`, [accountId, userId, appId]);
     const ledgerEntries = entries.map(row => ({ ...row, deltaAvailable: row.deltaAvailable.toString(), deltaSettled: row.deltaSettled.toString(), deltaHeld: row.deltaHeld.toString(), deltaExpired: row.deltaExpired.toString() }));
-    const usage = holds.map(row => ({ ...row, authorizedUnits: row.authorizedUnits.toString(), settledUnits: row.settledUnits.toString(), entries: ledgerEntries.filter(entry => entry.holdId === row.id) }));
+    const usage = holds.map(row => ({ ...row, usage: normalizeActivityUsage(row.usage), authorizedUnits: row.authorizedUnits.toString(), settledUnits: row.settledUnits.toString(), entries: ledgerEntries.filter(entry => entry.holdId === row.id) }));
     const charged = cash.filter(row => row.type !== 'recharge' && !row.deltaMinor.startsWith('-')).reduce((sum, row) => sum + BigInt(row.deltaMinor), 0n);
     const spent = cash.filter(row => row.deltaMinor.startsWith('-')).reduce((sum, row) => sum + BigInt(row.deltaMinor), 0n);
     const toppedUp = cash.filter(row => row.type === 'recharge' && !row.deltaMinor.startsWith('-')).reduce((sum, row) => sum + BigInt(row.deltaMinor), 0n);
-    return { accountId, appId, summary: { calls: usage.length, settled: usage.filter(row => row.status === 'settled').length, currency, charged: charged.toString(), spent: (-spent).toString(), toppedUp: toppedUp.toString() }, entries: usage };
+    return { accountId, appId, provider: resolvedProvider, summary: { calls: usage.length, settled: usage.filter(row => row.status === 'settled').length, currency, charged: charged.toString(), spent: (-spent).toString(), toppedUp: toppedUp.toString() }, entries: usage };
   });
 }

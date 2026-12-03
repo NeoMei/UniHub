@@ -3,6 +3,7 @@ import { BillingError } from './billing/errors.js';
 import { accountContext } from './accounts.js';
 import { isUuid, transaction } from './database.js';
 import { renderDeviceResult, renderDeviceVerification } from './portal.js';
+import { productProviderForApp } from './product-provider.js';
 
 const verifyPrefix = '/device/verify/';
 const challengeSeconds = 600;
@@ -193,7 +194,7 @@ export function requireDeviceGrant(pool) {
     const token = bearerToken(request);
     if (token) {
       const { rows: [grant] } = await pool.query(`
-        SELECT d.id AS "grantId", d.app_id AS "appId", d.account_id AS "accountId", d.user_id AS "userId",
+        SELECT d.id AS "grantId", d.app_id AS "appId", a.name AS "appName", d.account_id AS "accountId", d.user_id AS "userId",
           COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, LEAST(s.expires_at, d.expires_at) AS "expiresAt",
           COALESCE(em.access_tier, 'paid') AS "accessTier",
           COALESCE(d.profile_sharing, false) AS "profileSharing", ua.revoked_at IS NULL AS "appAuthorized"
@@ -201,7 +202,8 @@ export function requireDeviceGrant(pool) {
         WHERE d.access_token_hash = $1 AND d.app_id = $2 AND d.state = 'issued' AND d.expires_at > statement_timestamp()`,
       [hash(token), request.server.deviceAppId]);
       if (grant) {
-        request.deviceGrant = { ...grant, expiresAt: grant.expiresAt.toISOString(),
+        request.deviceGrant = { ...grant, provider: productProviderForApp({ id: grant.appId, name: grant.appName }),
+          expiresAt: grant.expiresAt.toISOString(),
           lockForWrite: db => lockDeviceGrant(db, grant.grantId), appAuthorized: grant.appAuthorized };
         return;
       }
@@ -268,9 +270,9 @@ export function registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey,
 
   const bearer = { preHandler: requireDeviceGrant(pool) };
   app.get('/api/device/session', bearer, async request => {
-    const { userId: id, name, email, accountId, accessTier, expiresAt } = request.deviceGrant;
+    const { userId: id, name, email, accountId, accessTier, expiresAt, provider } = request.deviceGrant;
     return { user: { id, name, email }, accountId, accessTier,
-      usageMode: accessTier === 'free' ? 'included' : 'paid', expiresAt };
+      usageMode: accessTier === 'free' ? 'included' : 'paid', provider, expiresAt };
   });
   app.post('/api/device/logout', async (request, reply) => {
     const token = bearerToken(request);

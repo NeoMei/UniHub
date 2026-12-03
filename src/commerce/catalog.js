@@ -3,6 +3,7 @@ import { LEDGER_UNITS_PER_CREDIT, parseEffectiveAt } from './validation.js';
 import { resolveRoutePricingVersion } from './versions.js';
 import { matchesRouterContract, readRouterCatalog } from './router-catalog.js';
 import { deepSeekPrices } from './deepseek-pricing.js';
+import { inferInputModalities, productProviderForApp } from '../product-provider.js';
 
 function formatCreditsFromUnits(unitsBigInt) {
   const whole = unitsBigInt / LEDGER_UNITS_PER_CREDIT;
@@ -29,6 +30,7 @@ export async function resolveCatalogModels(pool, {
 }) {
   const { rows: [appRow] } = await pool.query('SELECT id, name, enabled FROM apps WHERE id = $1', [appId]);
   if (!appRow || !appRow.enabled) return { error: 'app_unavailable' };
+  const provider = productProviderForApp(appRow);
 
   // Per-app seat check for enterprise accounts: prefer Stage 2b active subscription seats,
   // falling back to Stage 2a seat contracts / legacy flag when no active subscription exists.
@@ -67,7 +69,8 @@ export async function resolveCatalogModels(pool, {
   const pricingVersion = await resolveRoutePricingVersion(pool, { appId, accountKind, region, at });
   if (!pricingVersion) {
     return {
-      app: { id: appRow.id, name: appRow.name },
+      app: { id: appRow.id, name: appRow.name, providerId: provider.id, providerName: provider.name },
+      provider,
       accountKind,
       region,
       hasAppSeat,
@@ -79,7 +82,8 @@ export async function resolveCatalogModels(pool, {
 
   if (!hasAppSeat) {
     return {
-      app: { id: appRow.id, name: appRow.name },
+      app: { id: appRow.id, name: appRow.name, providerId: provider.id, providerName: provider.name },
+      provider,
       accountKind,
       region,
       hasAppSeat: false,
@@ -143,9 +147,12 @@ export async function resolveCatalogModels(pool, {
           : `${formatCreditsFromUnits(min)} ~ ${formatCreditsFromUnits(max)} 积分 / ${unit}`,
       });
     }
+    const operations = [...new Set(routes.map((r) => r.operation))];
+    const inputModalities = inferInputModalities(modelId, operations);
     models.push({
       modelId,
-      operations: [...new Set(routes.map((r) => r.operation))],
+      operations,
+      ...(inputModalities ? { input_modalities: inputModalities } : {}),
       pricing,
       routes: routes.map((r) => ({
         routeId: r.routeId,
@@ -161,7 +168,8 @@ export async function resolveCatalogModels(pool, {
   }
 
   return {
-    app: { id: appRow.id, name: appRow.name },
+    app: { id: appRow.id, name: appRow.name, providerId: provider.id, providerName: provider.name },
+    provider,
     accountKind,
     region,
     currency: pricingVersion.currency,

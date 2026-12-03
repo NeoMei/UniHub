@@ -11,8 +11,9 @@ import { readLagoEnabled } from './integrations/runtime-controls.js';
 import { choosePaymentChannel, readChannelPolicy } from './payments/channel-policy.js';
 import { configuredMerchant } from './payments/providers.js';
 import { prepareDeviceTopup, qrConfigured, readDeviceTopup } from './payments/device-topups.js';
+import { productProviderForApp } from './product-provider.js';
 
-async function readStore(pool, { accountId, userId, appId }, { region, currency, paymentConfig }) {
+async function readStore(pool, { accountId, userId, appId, appName, provider }, { region, currency, paymentConfig }) {
   const { activeAccount: account } = await accountContext(pool, { userId, activeAccountId: accountId });
   if (!account) throw new BillingError('account_forbidden', 403);
   if (account.kind === 'enterprise') account.canPurchase = (await readPurchaseAccount(pool, accountId, userId, appId)).canPurchase;
@@ -58,7 +59,8 @@ async function readStore(pool, { accountId, userId, appId }, { region, currency,
     try { return [name, await read()]; }
     catch { errors.push(name); return [name, null]; }
   }));
-  return { account, user, appId, currency, ...Object.fromEntries(entries), errors };
+  const resolvedProvider = provider ?? productProviderForApp({ id: appId, name: appName });
+  return { account, user, appId, provider: resolvedProvider, currency, ...Object.fromEntries(entries), errors };
 }
 
 function onlyFields(body, fields) {
