@@ -2,12 +2,15 @@ package unihub
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,3 +151,72 @@ func TestCatalogModelsExposesProductProviderAndModalities(t *testing.T) {
 	require.Equal(t, "superwagie", resp.Data[0].OwnedBy)
 	require.Equal(t, []string{"text", "image"}, resp.Data[0].InputModalities)
 }
+
+func TestBailianAudioHelpersAndDispatch(t *testing.T) {
+	require.True(t, trustedBailianAudioURL("https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a/b.wav?Expires=123"))
+	require.True(t, trustedBailianAudioURL("https://dashscope.oss-cn-beijing.aliyuncs.com/a/b.wav"))
+	require.False(t, trustedBailianAudioURL("http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav"))
+	require.False(t, trustedBailianAudioURL("https://evil.example.com/a.wav"))
+
+	require.Equal(t, "Cherry", mapBailianTTSVoice("alloy"))
+	require.Equal(t, "Cherry", mapBailianTTSVoice(""))
+	require.Equal(t, "Ethan", mapBailianTTSVoice("Ethan"))
+
+	flat, err := parseSpeechRequest([]byte(`{"model":"qwen3-tts-flash","input":"你好","voice":"alloy"}`))
+	require.NoError(t, err)
+	require.Equal(t, "qwen3-tts-flash", flat.Model)
+	require.Equal(t, "你好", flat.Text)
+	require.Equal(t, "alloy", flat.Voice)
+
+	nested, err := parseSpeechRequest([]byte(`{"model":"qwen3-tts-flash","input":{"text":"测试","voice":"Cherry","language_type":"Chinese"}}`))
+	require.NoError(t, err)
+	require.Equal(t, "测试", nested.Text)
+	require.Equal(t, "Cherry", nested.Voice)
+	require.Equal(t, "Chinese", nested.LanguageType)
+
+	wav := buildTestWav(1)
+	client := NewClient(Config{
+		BailianAudioUpstreamBaseURL: bailianDefaultOrigin,
+		BailianAudioUpstreamAPIKey:  "sk-test-bailian",
+	})
+
+	// Test TTS dispatch (JSON + OSS WAV fetch)
+	calls := 0
+	client.upstreamClient.Transport = paddleTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			require.Equal(t, "Bearer sk-test-bailian", r.Header.Get("Authorization"))
+			require.Equal(t, bailianGenPath, r.URL.Path)
+			body := `{"request_id":"req-tts-1","output":{"audio":{"url":"https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/out.wav"}},"usage":{"characters":12}}`
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		require.Empty(t, r.Header.Get("Authorization"))
+		require.Equal(t, "dashscope-result-bj.oss-cn-beijing.aliyuncs.com", r.URL.Host)
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(wav))}, nil
+	})
+	audio, nid, chars, status, _, err := client.callBailianTTS(context.Background(), bailianTTSModel, flat, "up-1")
+	require.NoError(t, err)
+	require.Equal(t, 200, status)
+	require.Equal(t, "req-tts-1", nid)
+	require.Equal(t, int64(12), chars)
+	require.Equal(t, wav, audio)
+
+	// Test ASR dispatch (multipart WAV -> DashScope multimodal generation)
+	client.upstreamClient.Transport = paddleTransport(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "Bearer sk-test-bailian", r.Header.Get("Authorization"))
+		require.Equal(t, bailianGenPath, r.URL.Path)
+		rawReq, _ := io.ReadAll(r.Body)
+		require.Contains(t, string(rawReq), "data:audio/wav;base64,")
+		body := `{"request_id":"req-asr-1","output":{"choices":[{"message":{"content":[{"text":"你好世界"}]}}]},"usage":{"seconds":2}}`
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	text, asrID, secs, asrStatus, _, err := client.callBailianASR(context.Background(), bailianASRModel, multipartAudioRequest{
+		Model: bailianASRModel, File: wav, MimeType: "audio/wav", Seconds: 2,
+	}, "up-2")
+	require.NoError(t, err)
+	require.Equal(t, 200, asrStatus)
+	require.Equal(t, "req-asr-1", asrID)
+	require.Equal(t, int64(2), secs)
+	require.Equal(t, "你好世界", text)
+}
+
