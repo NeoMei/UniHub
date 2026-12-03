@@ -23,5 +23,21 @@ export async function verifyEnterpriseAccess(page, origin, operator) {
   assert.equal(appearance.appearance, 'none');
   assert.match(appearance.arrow, /data:image\/svg\+xml/);
   assert.equal(appearance.paddingRight, '36px');
+  const headerPayer = page.getByRole('combobox', { name: '切换付款账户' });
+  const headerMetrics = await headerPayer.evaluate(element => {
+    const style = getComputedStyle(element);
+    const wrapper = element.parentElement.getBoundingClientRect();
+    const logout = element.closest('header').querySelector('button[type="submit"]').getBoundingClientRect();
+    return {
+      appearance: style.appearance,
+      borderTopWidth: style.borderTopWidth,
+      paddingLeft: parseFloat(style.paddingLeft),
+      heightDelta: Math.abs(wrapper.height - logout.height),
+    };
+  });
+  assert.equal(headerMetrics.appearance, 'none');
+  assert.equal(headerMetrics.borderTopWidth, '0px');
+  assert.ok(headerMetrics.paddingLeft >= 4);
+  assert.ok(headerMetrics.heightDelta <= 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 }
