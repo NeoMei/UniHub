@@ -86,6 +86,16 @@ export async function seedSuperWagie(pool, { operatorUserId, region, currency })
         baseAmountDecimal: isUs ? '0.005' : '0.03', unihubMultiplier: '1.20',
       },
       {
+        modelId: 'qwen3-tts-flash', routeId: 'ali:qwen3-tts-flash', operation: 'speech',
+        unit: '1K 字符', minBillableQty: '0.01', meterVersion: 'm_ali_tts_flash_v1', routerRateVersion: 'r_ali_v1',
+        baseAmountDecimal: isUs ? '0.014' : '0.08', unihubMultiplier: '1.15',
+      },
+      {
+        modelId: 'qwen3-asr-flash', routeId: 'ali:qwen3-asr-flash', operation: 'transcription',
+        unit: '秒', minBillableQty: '1', meterVersion: 'm_ali_asr_flash_v1', routerRateVersion: 'r_ali_v1',
+        baseAmountDecimal: isUs ? '0.000035' : '0.00022', unihubMultiplier: '1.15',
+      },
+      {
         modelId: 'doubao-tts', routeId: 'volc:doubao-tts', operation: 'speech',
         unit: '1K 字符', minBillableQty: '0.01', meterVersion: 'm_volc_tts_v1', routerRateVersion: 'r_volc_v1',
         baseAmountDecimal: isUs ? '0.065' : '0.45', unihubMultiplier: '1.15',

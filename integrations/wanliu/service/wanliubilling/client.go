@@ -30,11 +30,13 @@ type Config struct {
 	UpstreamBaseURL    string
 	UpstreamAPIKey     string
 	NativeUsageToken   string
-	OCRUpstreamBaseURL string
-	OCRUpstreamAPIKey  string
-	OCRUpstreamPath    string
-	OCRMaxPages        int
-	CatalogCacheTTL    time.Duration
+	OCRUpstreamBaseURL          string
+	OCRUpstreamAPIKey           string
+	OCRUpstreamPath             string
+	OCRMaxPages                 int
+	BailianAudioUpstreamBaseURL string
+	BailianAudioUpstreamAPIKey  string
+	CatalogCacheTTL             time.Duration
 }
 
 func ConfigFromEnv() Config {
@@ -72,23 +74,30 @@ func ConfigFromEnv() Config {
 	if ocrPath == "" {
 		ocrPath = "/v1/ocr/parse"
 	}
+	bailianAudioBase := strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_BAILIAN_AUDIO_BASE_URL")), "/")
+	bailianAudioKey := strings.TrimSpace(os.Getenv("UNIHUB_BAILIAN_AUDIO_API_KEY"))
+	if bailianAudioKey != "" && bailianAudioBase == "" {
+		bailianAudioBase = bailianDefaultOrigin
+	}
 	return Config{
-		Enabled:            strings.TrimSpace(os.Getenv("UNIHUB_V2_BILLING_ENABLED")) == "true",
-		InternalURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_INTERNAL_URL")), "/"),
-		ServiceToken:       strings.TrimSpace(os.Getenv("UNIHUB_GATEWAY_SERVICE_TOKEN")),
-		GatewayVersion:     gwVer,
-		Region:             region,
-		Currency:           currency,
-		ExecutorID:         execID,
-		UpstreamSimulator:  strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_SIMULATOR")) == "true",
-		UpstreamBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_BASE_URL")), "/"),
-		UpstreamAPIKey:     strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_API_KEY")),
-		NativeUsageToken:   strings.TrimSpace(os.Getenv("UNIHUB_NATIVE_USAGE_TOKEN")),
-		OCRUpstreamBaseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_BASE_URL")), "/"),
-		OCRUpstreamAPIKey:  strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_API_KEY")),
-		OCRUpstreamPath:    ocrPath,
-		OCRMaxPages:        ocrMaxPages,
-		CatalogCacheTTL:    time.Duration(ttlMs) * time.Millisecond,
+		Enabled:                     strings.TrimSpace(os.Getenv("UNIHUB_V2_BILLING_ENABLED")) == "true",
+		InternalURL:                 strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_INTERNAL_URL")), "/"),
+		ServiceToken:                strings.TrimSpace(os.Getenv("UNIHUB_GATEWAY_SERVICE_TOKEN")),
+		GatewayVersion:              gwVer,
+		Region:                      region,
+		Currency:                    currency,
+		ExecutorID:                  execID,
+		UpstreamSimulator:           strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_SIMULATOR")) == "true",
+		UpstreamBaseURL:             strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_BASE_URL")), "/"),
+		UpstreamAPIKey:              strings.TrimSpace(os.Getenv("UNIHUB_UPSTREAM_API_KEY")),
+		NativeUsageToken:            strings.TrimSpace(os.Getenv("UNIHUB_NATIVE_USAGE_TOKEN")),
+		OCRUpstreamBaseURL:          strings.TrimRight(strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_BASE_URL")), "/"),
+		OCRUpstreamAPIKey:           strings.TrimSpace(os.Getenv("UNIHUB_OCR_UPSTREAM_API_KEY")),
+		OCRUpstreamPath:             ocrPath,
+		OCRMaxPages:                 ocrMaxPages,
+		BailianAudioUpstreamBaseURL: bailianAudioBase,
+		BailianAudioUpstreamAPIKey:  bailianAudioKey,
+		CatalogCacheTTL:             time.Duration(ttlMs) * time.Millisecond,
 	}
 }
 
@@ -111,6 +120,8 @@ func DefaultRouteSpecs(regionCurrency string) map[string]RouteRateSpec {
 			"ali:qwen3-vl-embedding":          {RouteID: "ali:qwen3-vl-embedding", ModelID: "qwen3-vl-embedding", Operation: "multimodal_embedding", ProviderCurrency: "USD", RateDecimal: "0.00028", IsPer1KTokens: true},
 			"baidu:paddleocr-vl":              {RouteID: "baidu:paddleocr-vl", ModelID: "paddleocr-vl", Operation: "ocr_parse", ProviderCurrency: "USD", RateDecimal: "0.005", IsPer1KTokens: false},
 			"baidu:PaddleOCR-VL-1.6":          {RouteID: "baidu:PaddleOCR-VL-1.6", ModelID: "PaddleOCR-VL-1.6", Operation: "ocr_parse", ProviderCurrency: "USD", RateDecimal: "0.005", IsPer1KTokens: false},
+			"ali:qwen3-tts-flash":             {RouteID: "ali:qwen3-tts-flash", ModelID: "qwen3-tts-flash", Operation: "speech", ProviderCurrency: "USD", RateDecimal: "0.014", IsPer1KTokens: true},
+			"ali:qwen3-asr-flash":             {RouteID: "ali:qwen3-asr-flash", ModelID: "qwen3-asr-flash", Operation: "transcription", ProviderCurrency: "USD", RateDecimal: "0.000035", IsPer1KTokens: false},
 			"volc:doubao-tts":                 {RouteID: "volc:doubao-tts", ModelID: "doubao-tts", Operation: "speech", ProviderCurrency: "USD", RateDecimal: "0.065", IsPer1KTokens: true},
 			"volc:doubao-asr":                 {RouteID: "volc:doubao-asr", ModelID: "doubao-asr", Operation: "transcription", ProviderCurrency: "USD", RateDecimal: "0.0002", IsPer1KTokens: false},
 		}
@@ -123,6 +134,8 @@ func DefaultRouteSpecs(regionCurrency string) map[string]RouteRateSpec {
 		"ali:qwen3-vl-embedding":          {RouteID: "ali:qwen3-vl-embedding", ModelID: "qwen3-vl-embedding", Operation: "multimodal_embedding", ProviderCurrency: "CNY", RateDecimal: "0.002", IsPer1KTokens: true},
 		"baidu:paddleocr-vl":              {RouteID: "baidu:paddleocr-vl", ModelID: "paddleocr-vl", Operation: "ocr_parse", ProviderCurrency: "CNY", RateDecimal: "0.03", IsPer1KTokens: false},
 		"baidu:PaddleOCR-VL-1.6":          {RouteID: "baidu:PaddleOCR-VL-1.6", ModelID: "PaddleOCR-VL-1.6", Operation: "ocr_parse", ProviderCurrency: "CNY", RateDecimal: "0.03", IsPer1KTokens: false},
+		"ali:qwen3-tts-flash":             {RouteID: "ali:qwen3-tts-flash", ModelID: "qwen3-tts-flash", Operation: "speech", ProviderCurrency: "CNY", RateDecimal: "0.08", IsPer1KTokens: true},
+		"ali:qwen3-asr-flash":             {RouteID: "ali:qwen3-asr-flash", ModelID: "qwen3-asr-flash", Operation: "transcription", ProviderCurrency: "CNY", RateDecimal: "0.00022", IsPer1KTokens: false},
 		"volc:doubao-tts":                 {RouteID: "volc:doubao-tts", ModelID: "doubao-tts", Operation: "speech", ProviderCurrency: "CNY", RateDecimal: "0.45", IsPer1KTokens: true},
 		"volc:doubao-asr":                 {RouteID: "volc:doubao-asr", ModelID: "doubao-asr", Operation: "transcription", ProviderCurrency: "CNY", RateDecimal: "0.0012", IsPer1KTokens: false},
 		flashRoute:                        {RouteID: flashRoute, ModelID: deepSeekFlash, Operation: "chat", ProviderCurrency: "CNY", RateDecimal: "0.008", IsPer1KTokens: true},
@@ -502,6 +515,11 @@ func (c *Client) enabledModels(ctx context.Context, managed bool) (map[string]bo
 	ocr := c.cfg.OCRUpstreamBaseURL != "" && c.cfg.OCRUpstreamAPIKey != "" && !strings.HasPrefix(c.cfg.OCRUpstreamAPIKey, "uh_live_")
 	enabled[paddleModel] = ocr
 	enabled["paddleocr-vl"] = ocr && !c.cfg.usesPaddleJobs()
+	// Alibaba Bailian audio dispatch (qwen3-tts-flash / qwen3-asr-flash) can also use its own DashScope credential.
+	if c.cfg.usesBailianAudio() {
+		enabled[bailianTTSModel] = true
+		enabled[bailianASRModel] = true
+	}
 	return enabled, models, nil
 }
 

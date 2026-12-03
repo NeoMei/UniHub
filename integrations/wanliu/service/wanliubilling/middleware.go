@@ -39,10 +39,11 @@ var pathMappings = map[string]routeMapping{
 	"/v1/images/generations":                                                {DefaultModel: "doubao-seedream-5-5-261028", Operation: "image_generation"},
 	"/v1/multimodal/embeddings":                                             {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
 	"/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding": {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
-	"/v1/ocr/parse":            {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
-	"/v1/ocr":                  {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
-	"/v1/audio/speech":         {DefaultModel: "doubao-tts", Operation: "speech"},
-	"/v1/audio/transcriptions": {DefaultModel: "doubao-asr", Operation: "transcription"},
+	"/v1/ocr/parse":                {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+	"/v1/ocr":                      {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+	"/v1/audio/speech":             {DefaultModel: "qwen3-tts-flash", Operation: "speech"},
+	"/v1/native/bailian/audio/speech": {DefaultModel: "qwen3-tts-flash", Operation: "speech"},
+	"/v1/audio/transcriptions":     {DefaultModel: "qwen3-asr-flash", Operation: "transcription"},
 }
 
 // StartGateway owns the production workers in both embedded and standalone hosts.

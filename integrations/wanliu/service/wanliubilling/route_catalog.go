@@ -20,6 +20,8 @@ var productionContracts = map[string]productionContract{
 	"ali:qwen3-vl-embedding":          {"m_ali_vl_emb_v1", "r_ali_v1", "1K tokens", "0.1"},
 	"baidu:paddleocr-vl":              {"m_baidu_ocr_vl_v1", "r_baidu_v1", "页", "1"},
 	"baidu:PaddleOCR-VL-1.6":          {"m_baidu_ocr_16_v1", "r_baidu_v1", "页", "1"},
+	"ali:qwen3-tts-flash":             {"m_ali_tts_flash_v1", "r_ali_v1", "1K 字符", "0.01"},
+	"ali:qwen3-asr-flash":             {"m_ali_asr_flash_v1", "r_ali_v1", "秒", "1"},
 	"volc:doubao-tts":                 {"m_volc_tts_v1", "r_volc_v1", "1K 字符", "0.01"},
 	"volc:doubao-asr":                 {"m_volc_asr_v1", "r_volc_v1", "秒", "1"},
 }
