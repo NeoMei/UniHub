@@ -156,6 +156,11 @@ func parseProChat(raw []byte) (chat proChat, err error) {
 			}
 		}
 		chat.inputBound += len(b)
+		if len(schema) > 0 {
+			// Providers inject a built-in tool-use system prompt wrapper when
+			// tools are present (~200-400 tokens plus per-tool framing).
+			chat.inputBound += 512 + 64*len(schema)
+		}
 	}
 	if b, ok := fields["tool_choice"]; ok {
 		chat.inputBound += len(b)
