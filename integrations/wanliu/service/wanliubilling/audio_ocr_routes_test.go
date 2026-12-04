@@ -155,7 +155,10 @@ func TestCatalogModelsExposesProductProviderAndModalities(t *testing.T) {
 func TestBailianAudioHelpersAndDispatch(t *testing.T) {
 	require.True(t, trustedBailianAudioURL("https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a/b.wav?Expires=123"))
 	require.True(t, trustedBailianAudioURL("https://dashscope.oss-cn-beijing.aliyuncs.com/a/b.wav"))
-	require.False(t, trustedBailianAudioURL("http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav"))
+	upgraded, ok := normalizeBailianAudioURL("http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav?Expires=123")
+	require.True(t, ok)
+	require.Equal(t, "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav?Expires=123", upgraded)
+	require.False(t, trustedBailianAudioURL("ftp://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.wav"))
 	require.False(t, trustedBailianAudioURL("https://evil.example.com/a.wav"))
 
 	require.Equal(t, "Cherry", mapBailianTTSVoice("alloy"))
@@ -187,10 +190,11 @@ func TestBailianAudioHelpersAndDispatch(t *testing.T) {
 		if calls == 1 {
 			require.Equal(t, "Bearer sk-test-bailian", r.Header.Get("Authorization"))
 			require.Equal(t, bailianGenPath, r.URL.Path)
-			body := `{"request_id":"req-tts-1","output":{"audio":{"url":"https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/out.wav"}},"usage":{"characters":12}}`
+			body := `{"request_id":"req-tts-1","output":{"audio":{"url":"http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/out.wav"}},"usage":{"characters":12}}`
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 		}
 		require.Empty(t, r.Header.Get("Authorization"))
+		require.Equal(t, "https", r.URL.Scheme)
 		require.Equal(t, "dashscope-result-bj.oss-cn-beijing.aliyuncs.com", r.URL.Host)
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(wav))}, nil
 	})

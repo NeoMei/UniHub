@@ -43,12 +43,21 @@ func isBailianAudioModel(modelID string) bool {
 	return modelID == bailianTTSModel || modelID == bailianASRModel
 }
 
-func trustedBailianAudioURL(raw string) bool {
+func normalizeBailianAudioURL(raw string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" {
-		return false
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Port() != "" || u.Fragment != "" {
+		return "", false
 	}
-	return bailianAudioArtifactHost.MatchString(strings.ToLower(u.Host))
+	if !bailianAudioArtifactHost.MatchString(strings.ToLower(u.Host)) {
+		return "", false
+	}
+	u.Scheme = "https"
+	return u.String(), true
+}
+
+func trustedBailianAudioURL(raw string) bool {
+	_, ok := normalizeBailianAudioURL(raw)
+	return ok
 }
 
 func mapBailianTTSVoice(voice string) string {
@@ -279,8 +288,8 @@ func (c *Client) callBailianTTS(ctx context.Context, modelID string, reqData spe
 		}
 		return decoded, nativeID, usedChars, http.StatusOK, nil, nil
 	}
-	audioURL := strings.TrimSpace(parsed.Output.Audio.URL)
-	if !trustedBailianAudioURL(audioURL) {
+	audioURL, ok := normalizeBailianAudioURL(strings.TrimSpace(parsed.Output.Audio.URL))
+	if !ok {
 		return nil, nativeID, usedChars, http.StatusBadGateway, nil, errNativeUsage
 	}
 	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, audioURL, nil)
