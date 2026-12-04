@@ -31,9 +31,9 @@ const (
 	proRoute      = "deepseek:deepseek-v4-pro"
 	proMeter      = "deepseek-v4-pro-chat-v1"
 	proRate       = "deepseek-v4-pro-cn-20261017-v1"
-	// Bound the accepted plain-text chat envelope before reserving it.
+	// Bound the accepted chat envelope before reserving it.
 	proInputLimit    = 1 << 20
-	proOutputLimit   = 8192
+	proOutputLimit   = 32768
 	proOutputDefault = 256
 )
 
@@ -130,7 +130,7 @@ func parseProChat(raw []byte) (chat proChat, err error) {
 	}
 	for k := range fields {
 		switch k {
-		case "model", "messages", "max_tokens", "max_completion_tokens", "stream", "stream_options", "n", "temperature", "top_p", "stop", "thinking", "reasoning_effort", "presence_penalty", "frequency_penalty", "logprobs", "top_logprobs", "seed", "user", "response_format":
+		case "model", "messages", "tools", "tool_choice", "parallel_tool_calls", "max_tokens", "max_completion_tokens", "stream", "stream_options", "n", "temperature", "top_p", "stop", "thinking", "reasoning_effort", "presence_penalty", "frequency_penalty", "logprobs", "top_logprobs", "seed", "user", "response_format":
 		default:
 			return chat, invalid
 		}
@@ -141,41 +141,94 @@ func parseProChat(raw []byte) (chat proChat, err error) {
 			return chat, invalid
 		}
 	}
-	var messages []map[string]json.RawMessage
-	if common.Unmarshal(fields["messages"], &messages) != nil || len(messages) == 0 {
-		return chat, invalid
-	}
 	// Byte-level tokenization uses at most one token per UTF-8 byte. Reserve
 	// 32 special/template tokens per message and 64 framing tokens per chat.
 	// Any actual usage outside this envelope requires reconciliation.
 	chat.inputBound = 64
-	for _, msg := range messages {
-		if len(msg) < 2 || len(msg) > 3 {
+	if b, ok := fields["tools"]; ok {
+		var schema []struct{ Type string }
+		if common.Unmarshal(b, &schema) != nil {
 			return chat, invalid
+		}
+		for _, tool := range schema {
+			if tool.Type != "function" {
+				return chat, invalid
+			}
+		}
+		chat.inputBound += len(b)
+	}
+	if b, ok := fields["tool_choice"]; ok {
+		chat.inputBound += len(b)
+	}
+	var messages []map[string]json.RawMessage
+	if common.Unmarshal(fields["messages"], &messages) != nil || len(messages) == 0 {
+		return chat, invalid
+	}
+	for _, msg := range messages {
+		if len(msg) < 2 {
+			return chat, invalid
+		}
+		for k := range msg {
+			switch k {
+			case "role", "name", "content", "tool_calls", "tool_call_id", "reasoning_content":
+			default:
+				return chat, invalid
+			}
 		}
 		var role string
 		if common.Unmarshal(msg["role"], &role) != nil {
 			return chat, invalid
 		}
 		switch role {
-		case "system", "developer", "user", "assistant":
+		case "system", "developer", "user", "assistant", "tool":
 		default:
 			return chat, invalid
 		}
 		chat.inputBound += 32 + len(role)
-		if len(msg) == 3 {
+		if b, ok := msg["name"]; ok {
 			var name string
-			if common.Unmarshal(msg["name"], &name) != nil || name == "" {
+			if common.Unmarshal(b, &name) != nil || name == "" {
 				return chat, invalid
 			}
 			chat.inputBound += len(name) + 8
 		}
-		content := msg["content"]
+		if b, ok := msg["tool_call_id"]; ok {
+			var id string
+			if common.Unmarshal(b, &id) != nil || id == "" {
+				return chat, invalid
+			}
+			chat.inputBound += len(id) + 8
+		}
+		if b, ok := msg["tool_calls"]; ok {
+			if common.GetJsonType(b) != "array" {
+				return chat, invalid
+			}
+			chat.inputBound += len(b) + 8
+		}
+		if b, ok := msg["reasoning_content"]; ok && string(b) != "null" {
+			var rc string
+			if common.Unmarshal(b, &rc) != nil {
+				return chat, invalid
+			}
+			chat.inputBound += len(rc) + 8
+		}
+		content, hasContent := msg["content"]
+		if !hasContent || string(content) == "null" {
+			if _, hasToolCalls := msg["tool_calls"]; !hasToolCalls {
+				return chat, invalid
+			}
+			continue
+		}
 		switch common.GetJsonType(content) {
 		case "string":
 			var value string
-			if common.Unmarshal(content, &value) != nil || value == "" {
+			if common.Unmarshal(content, &value) != nil {
 				return chat, invalid
+			}
+			if value == "" {
+				if _, hasToolCalls := msg["tool_calls"]; !hasToolCalls && role != "tool" {
+					return chat, invalid
+				}
 			}
 			chat.inputBound += len(value)
 		case "array":
@@ -301,6 +354,19 @@ func handleDeepSeekChat(c *gin.Context, client *Client, apiKey string, catalog *
 	if err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	if modelID == deepSeekFlash {
+		if upstreamModel := strings.TrimSpace(os.Getenv("UNIHUB_DEEPSEEK_FLASH_UPSTREAM_MODEL")); upstreamModel != "" && upstreamModel != deepSeekFlash {
+			var fields map[string]json.RawMessage
+			if common.Unmarshal(chat.body, &fields) == nil {
+				if encoded, mErr := common.Marshal(upstreamModel); mErr == nil {
+					fields["model"] = encoded
+					if rewritten, mErr := common.Marshal(fields); mErr == nil {
+						chat.body = rewritten
+					}
+				}
+			}
+		}
 	}
 	requestID := strings.TrimSpace(c.GetHeader("X-Request-Id"))
 	if requestID == "" {

@@ -2,8 +2,81 @@ package unihub
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
+	"unicode/utf8"
 )
+
+// estimateTextTokenBound returns a conservative BPE token upper bound for text.
+// It is substantially tighter than 1 byte = 1 token on English/JSON/CJK agent
+// payloads while staying safely above actual token counts (including long digit
+// runs and adversarial punctuation).
+func estimateTextTokenBound(raw []byte) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var count float64
+	i := 0
+	n := len(raw)
+	for i < n {
+		b := raw[i]
+		if b < utf8.RuneSelf {
+			if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+				j := i + 1
+				for j < n && ((raw[j] >= 'a' && raw[j] <= 'z') || (raw[j] >= 'A' && raw[j] <= 'Z')) {
+					j++
+				}
+				length := float64(j - i)
+				if length/3.0 > 1.0 {
+					count += length / 3.0
+				} else {
+					count += 1.0
+				}
+				i = j
+				continue
+			}
+			if b >= '0' && b <= '9' {
+				j := i + 1
+				for j < n && raw[j] >= '0' && raw[j] <= '9' {
+					j++
+				}
+				length := float64(j - i)
+				if length/2.0 > 1.0 {
+					count += length / 2.0
+				} else {
+					count += 1.0
+				}
+				i = j
+				continue
+			}
+			switch b {
+			case '\n':
+				count += 1.0
+			case ' ', '\t', '\r':
+				count += 0.25
+			default:
+				count += 0.85
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(raw[i:])
+		if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x3040 && r <= 0x30FF) || (r >= 0xAC00 && r <= 0xD7A3) {
+			count += 1.5
+		} else {
+			count += 2.0
+		}
+		i += size
+	}
+	est := int64(math.Ceil(count * 1.25))
+	if est < 1 {
+		est = 1
+	}
+	if est > int64(len(raw)) {
+		return int64(len(raw))
+	}
+	return est
+}
 
 // New routes reserve against the native tariff. Bound only the payload that
 // will actually be dispatched; tool definitions and tool results count as input.
@@ -56,9 +129,10 @@ func prepareNativeChat(raw []byte) (nativeRequest, error) {
 			}
 		}
 	}
-	// Count serialized bytes for text and control metadata. Inline image data
-	// is charged by dimensions; do not count its base64 text a second time.
-	bound := int64(len(raw) + 64 + 32*len(messages))
+	// Estimate tokens conservatively for text and control metadata. Inline image
+	// data is charged by dimensions; subtract its estimated base64 text so it is
+	// not counted twice.
+	bound := estimateTextTokenBound(raw) + int64(64+32*len(messages))
 	images := 0
 	for _, message := range messages {
 		for k := range message {
@@ -89,7 +163,7 @@ func prepareNativeChat(raw []byte) (nativeRequest, error) {
 				if err != nil || images > maxMultimodalImages {
 					return nativeRequest{}, errUnboundedRequest
 				}
-				bound += tokens - int64(len(part.Image.URL))
+				bound += tokens - estimateTextTokenBound([]byte(part.Image.URL))
 			default:
 				return nativeRequest{}, errUnboundedRequest
 			}

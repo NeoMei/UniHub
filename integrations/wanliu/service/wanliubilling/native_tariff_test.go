@@ -65,10 +65,11 @@ func TestNativeTariffPinAndExactAmounts(t *testing.T) {
 	require.Equal(t, "0.0000146", base.Meter.BaseAmountDecimal)
 	require.Equal(t, "14.6000146", base.amount(1000001))
 	require.Equal(t, "134661231738079.696969", base.amount(9223372036854773765))
-	// All four cache terms may each consume the entire input bound.
+	// Cache write buckets are mutually exclusive; OpenAI overlap can pair cr
+	// with the highest non-1h input bucket: max(cc1h=4, cr=2 + max(p=0.2, cc=3, cc12h=5)) = 7.
 	q, err := base.reserve(map[string]float64{"p": 10, "c": 5, "cr": 0})
 	require.NoError(t, err)
-	require.EqualValues(t, 187, q) // ceil((10*(0.2+2+3+4+5) + 5*1.5) * 1.25)
+	require.EqualValues(t, 97, q) // ceil((10*7 + 5*1.5) * 1.25)
 	require.Equal(t, base.Meter, fetch().Meter)
 
 	previous := base
@@ -304,20 +305,63 @@ func TestNativeTariffLivePublicCoverage(t *testing.T) {
 					ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), ExprVersion: billingexpr.ExprVersion(expr),
 					GroupRatio: maxRatio, QuotaPerUnit: status.Data.QuotaPerUnit, TaskUsageBilling: operation != "chat",
 				}
-				params := billingexpr.TokenParams{P: 1000, C: 800, Len: 1000, CR: 1000, CC: 1000, CC1h: 1000, CC12h: 1000}
+				scenarios := []billingexpr.TokenParams{
+					{P: 1000, C: 800, Len: 1000},
+					{CR: 1000, C: 800, Len: 1000},
+					{CC: 1000, C: 800, Len: 1000},
+					{CC1h: 1000, C: 800, Len: 1000},
+					{CC12h: 1000, C: 800, Len: 1000},
+					{CR: 1000, CC: 1000, C: 800, Len: 1000},
+					{CR: 1000, CC12h: 1000, C: 800, Len: 1000},
+				}
 				usage := map[string]any{"seconds": 15.0, "tokens": 10000.0, "image_count": 2.0, "input_image_count": 1.0,
 					"output_image_type": "qima_output_2k", "video_input": "none", "served_model": model, "resolution": "1080P"}
 				if strings.HasPrefix(model, "doubao-seedance") {
 					usage["resolution"] = "1080p"
 				}
-				actual, err := billingexpr.ComputeTieredQuotaWithRequest(&snap, params, billingexpr.RequestInput{Usage: usage})
-				require.NoError(t, err)
-				require.Positive(t, actual.ActualQuotaAfterGroup)
-				require.GreaterOrEqual(t, q, int64(actual.ActualQuotaAfterGroup))
+				for _, params := range scenarios {
+					actual, err := billingexpr.ComputeTieredQuotaWithRequest(&snap, params, billingexpr.RequestInput{Usage: usage})
+					require.NoError(t, err)
+					require.Positive(t, actual.ActualQuotaAfterGroup)
+					require.GreaterOrEqual(t, q, int64(actual.ActualQuotaAfterGroup))
+				}
 			})
 		}
 		t.Logf("%s: %d", operation, len(models))
 		total += len(models)
 	}
 	require.Equal(t, 33, total)
+}
+
+func TestNativeTariffKimiCacheBoundsAndRequestEstimate(t *testing.T) {
+	status := nativeTestStatus
+	prices := nativeTestPricing(`tier("standard", p * 1.78082191780822 + c * 9.31506849315068 + cr * 0.178082191780822 + cc * 1.78082191780822 + cc1h * 3.56164383561644)`)
+	client := nativeTestClient(t, &prices, &status)
+	rates, err := client.nativeTariffs(t.Context())
+	require.NoError(t, err)
+	rate := rates["test/Chat"]
+
+	// Input bound must use max(cc1h=3.56, cr=0.18 + max(p=1.78, cc=1.78, cc12hFallback=3.56)) = 3.74,
+	// not the additive sum 9.08.
+	bigSys := strings.Repeat("You are an expert software engineer assisting in a workspace. ", 1300)
+	raw, err := json.Marshal(map[string]any{
+		"model":      "kimi-k3.1-pro",
+		"messages":   []map[string]any{{"role": "system", "content": bigSys}, {"role": "user", "content": "Reply OK only."}},
+		"max_tokens": 32768,
+		"stream":     true,
+	})
+	require.NoError(t, err)
+	prepared, err := prepareNativeChat(raw)
+	require.NoError(t, err)
+	require.Greater(t, prepared.facts["p"], float64(25000))
+	require.Less(t, prepared.facts["p"], float64(45000))
+
+	q, err := rate.reserve(prepared.facts)
+	require.NoError(t, err)
+	// Previously ~1,300,000+ quota (~3,800 credits); tight sound bound stays under ~600,000 quota (~1,750 credits).
+	require.Less(t, q, int64(600000))
+
+	// Adversarial punctuation still stays bounded >= 1 token/byte.
+	punct := strings.Repeat("!@#$%^&*()_+{}|:<>?~", 50)
+	require.Equal(t, int64(len(punct)), estimateTextTokenBound([]byte(punct)))
 }

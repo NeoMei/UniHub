@@ -43,6 +43,9 @@ func TestProCalendarAndPrices(t *testing.T) {
 	require.Equal(t, "0.00304", chatTariffs[deepSeekFlash].amount(2000, 1000, 500, "off_peak"))
 	require.Equal(t, "0.00608", chatTariffs[deepSeekFlash].amount(2000, 1000, 500, "peak"))
 	require.True(t, chatModelMatches(deepSeekFlash, "DeepSeek-V4.1-Flash-1017"))
+	require.True(t, chatModelMatches(deepSeekFlash, "deepseek-v4-1-flash-261017"))
+	require.True(t, chatModelMatches(deepSeekFlash, "vanchin/deepseek-v4.1-flash-1017"))
+	require.True(t, chatModelMatches(deepSeekFlash, "deepseek-v4.1-flash"))
 	require.False(t, chatModelMatches(deepSeekFlash, deepSeekPro))
 	t.Setenv("UNIHUB_DEEPSEEK_CN_CALENDAR_JSON", `{"days":{"2028-01-04":"workday"}}`)
 	_, err = readProCalendar()
@@ -50,11 +53,27 @@ func TestProCalendarAndPrices(t *testing.T) {
 }
 
 func TestProRejectsUnboundedAndConflictingUsage(t *testing.T) {
-	for _, param := range []string{`"max_tokens":0`, `"max_tokens":-1`, `"max_tokens":1.1`, `"max_tokens":8193`, `"max_tokens":18446744073709551615`,
+	for _, param := range []string{`"max_tokens":0`, `"max_tokens":-1`, `"max_tokens":1.1`, `"max_tokens":32769`, `"max_tokens":18446744073709551615`,
 		`"max_tokens":4,"max_completion_tokens":5`, `"n":2`, `"tools":[{}]`, `"max_output_tokens":900000`} {
 		_, err := parseProChat([]byte(`{"messages":[{"role":"user","content":"你好"}],` + param + `}`))
 		require.Error(t, err, param)
 	}
+	agentChat, err := parseProChat([]byte(`{
+		"model":"deepseek-flash",
+		"max_tokens":32768,
+		"tools":[{"type":"function","function":{"name":"read_file","parameters":{"type":"object"}}}],
+		"tool_choice":"auto",
+		"parallel_tool_calls":true,
+		"messages":[
+			{"role":"system","content":"You are an agent."},
+			{"role":"user","content":"Read README.md"},
+			{"role":"assistant","content":null,"reasoning_content":"need file","tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{}"}}]},
+			{"role":"tool","tool_call_id":"call_1","content":"hello"}
+		]
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, 32768, agentChat.maxTokens)
+	require.Greater(t, agentChat.inputBound, 200)
 	chat, err := parseProChat([]byte(`{"messages":[{"role":"user","content":"你好"}],"stream":true,"stream_options":{"include_usage":false},"max_completion_tokens":8}`))
 	require.NoError(t, err)
 	chat.model = deepSeekPro
