@@ -1,0 +1,248 @@
+# UniHub HTTP API 参考手册
+
+本文档按功能域汇总 UniHub 控制面后端及配套模型网关的全部 HTTP 接口、鉴权方式与核心语义。如需按场景逐步完成业务集成，请先阅读 [UniHub 应用接入指南](app-integration.md)。
+
+---
+
+## 1. 鉴权方式速查
+
+| 标记 | 鉴权方式 | 说明 |
+| --- | --- | --- |
+| `Public` | 无需认证 | 公开只读或回调入口 |
+| `Session` | 门户 Session Cookie | 通过 `/login` 登录后由 UniHub 下发的加密 HttpOnly Cookie |
+| `Session + CSRF` | 门户 Session Cookie + `X-CSRF-Token` | 门户写入接口均需在请求头携带 `GET /api/session` 返回的 `csrf`（原生 HTML 表单使用 `csrf` 字段） |
+| `Basic (App)` | `Authorization: Basic base64(appId:clientSecret)` | 接入应用后端凭据 |
+| `Device Bearer` | `Authorization: Bearer <43位设备令牌>` | 原生设备认证或设备码流签发的短期令牌（最长 8 小时，无 Cookie、无 CSRF） |
+| `Model Key` | `Authorization: Bearer uh_live_<key>` | 面向模型网关 `/v1/*` 的统一 API Key |
+| `Platform Op` | `Session`（写操作需 `+ CSRF`）且主体在 `UNIHUB_OPERATOR_SUBJECTS` 中 | 平台级运营管理员 |
+| `App Op` | `Platform Op` 或已被授权为该应用 `app_operators` 的用户 | 单应用运营人员 |
+| `Gateway Token` | `X-UniHub-Service-Token`（或 `Bearer`）+ `X-Gateway-Version` | 网关与 UniHub 间的内网计费服务凭据 |
+
+---
+
+## 2. 公开与基础信息接口
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/health` | `Public` | 服务健康检查，返回 `{ status: "ok", region, currency }` |
+| `GET` | `/api/apps/public` | `Public` | 返回当前已启用的公开应用列表（不含密钥与回调白名单）及 `region`、`currency` |
+| `GET` | `/api/public/gateway-endpoint` | `Public` | 返回当前对外展示的模型网关根地址 `{ origin }`（`Cache-Control: no-store`） |
+| `GET` | `/api/handoff` | `Public` | 校验并解析 `/handoff` 参数，返回交接详情及 `returnUrl` |
+| `GET` | `/api/invites/:token` | `Public` | 预览企业邀请信息（企业名、邀请人名称、状态、角色与付费类型） |
+| `GET` | `/api/invites/:token/inviter-avatar` | `Public` | 读取企业邀请人的头像图片 |
+
+---
+
+## 3. 浏览器页面、登录交接与 Handoff 路由
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` / `POST` | `/login` | 门户登录与 Web 应用登录交接入口（支持 `app_id`、`redirect_uri`、`state`、`return_to`、`portal`、`method`） |
+| `GET` / `POST` | `/register` | 门户注册与 Web 应用注册交接入口（参数同 `/login`） |
+| `GET` | `/forgot-password` | 同域找回密码入口（动态感知 Logto 邮箱/短信配置） |
+| `POST` | `/auth/code/send` | 门户表单发送邮箱/短信验证码 |
+| `POST` | `/auth/code/resend` | 门户表单重发验证码（60 秒冷却） |
+| `POST` | `/auth/code/verify` | 门户表单校验验证码（登录/注册/重置密码） |
+| `POST` | `/login/mfa` | 门户表单提交两步验证（`Totp` / `BackupCode`） |
+| `GET` | `/auth/callback` | UniHub 自身 Logto OIDC 回调地址 |
+| `POST` | `/logout` | 退出门户会话（同时失效关联设备授权） |
+| `GET` | `/handoff` | Web 应用业务交接入口（`action`: `checkout` / `recharge` / `issue_key`，未登录自动衔接 `/login`） |
+| `GET` / `POST` | `/device/verify/:id` | 传统设备码浏览器核对与确认授权页 |
+| `GET` | `/`, `/docs`, `/about`, `/brand`, `/invite/:token`, `/console/*`, `/admin/*` | UniHub SPA（带首屏 SSR 注水与严格 CSP） |
+
+---
+
+## 4. 接入应用后端接口
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `POST` | `/api/apps/login/exchange` | `Basic (App)` | 用 `{ code, redirectUri }` 兑换 UniHub `userId`（及可选 `localUserId`、`registrationEmail`），2 分钟有效、一次性消费 |
+
+---
+
+## 5. 原生设备与客户端接口（`/api/device/*`）
+
+### 5.1 原生 JSON 认证流
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/device/native/methods` | `Public`（校验 pinned `appId`） | 探测当前启用的登录/注册标识、验证码、找回密码 URL 与密码策略 |
+| `POST` | `/api/device/native/login` | `Public`（限流 30/分） | 邮箱/手机/用户名密码登录，返回 `issued`、`account_required` 或 `mfa_required` |
+| `POST` | `/api/device/native/code/send` | `Public`（限流 30/分） | 发送邮箱或短信验证码（`intent`: `login` \| `register`），返回 `verificationId` |
+| `POST` | `/api/device/native/code/resend` | `Public`（限流 30/分 + 60s 冷却） | 重发验证码 |
+| `POST` | `/api/device/native/code/verify` | `Public` | 核验验证码（注册需密码时一并提交 `password`），返回 `issued` / `account_required` / `mfa_required` |
+| `POST` | `/api/device/native/mfa` | `Public` | 提交 `Totp` 或 `BackupCode`，成功后返回 `issued` 或 `account_required` |
+| `POST` | `/api/device/native/authorize` | `Public` | 多账户场景确认付款 `accountId` 与 `shareProfile`，原子签发 `accessToken` |
+| `POST` | `/api/device/native/register` | `Public`（限流 30/分） | 用户名+密码幂等注册（`idempotencyKey`），返回 `201 CREATED` 或 `202 UNKNOWN` |
+
+### 5.2 传统设备码浏览器认证流
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `POST` | `/api/device/start` | `Public`（限流 30/分，池上限 10,000） | 发起设备授权，返回 `verificationUrl`、`userCode`、`deviceCode`、`interval`、`expiresIn` |
+| `POST` | `/api/device/token` | `Public` | 轮询兑换 `accessToken` 与 `expiresAt`（一次性兑换） |
+
+### 5.3 设备会话、商店、资料、Key 与活动
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/device/session` | `Device Bearer` | 返回 `user`、`accountId`、`accessTier`、`usageMode`、`provider`、`expiresAt` |
+| `POST` | `/api/device/logout` | `Device Bearer` | 吊销当前设备令牌（HTTP 204） |
+| `GET` | `/api/device/store` | `Device Bearer` | 拉取商品目录、钱包、积分、订阅、订单、可用扫码渠道与充值单 |
+| `POST` | `/api/device/checkout` | `Device Bearer` | 购买会员/席位/积分包；`operation: "quote"` 查询个人升级报价；含 `upgrade` 执行升级 |
+| `PUT` | `/api/device/subscriptions/:subscriptionId/auto-renew` | `Device Bearer` | 开关设备所属应用订阅的自动续费 |
+| `POST` | `/api/device/topups` | `Device Bearer` | 发起微信/支付宝扫码充值，返回二维码 `checkoutSession` |
+| `GET` | `/api/device/topups/:id` | `Device Bearer` | 查询设备充值单状态与有效二维码 |
+| `GET` | `/api/device/profile` | `Device Bearer` | 读取统一用户资料与 `canEditProfile` |
+| `PATCH` | `/api/device/profile` | `Device Bearer` + `shareProfile` | 修改统一用户 `displayName` |
+| `GET` | `/api/device/profile/avatar` | `Device Bearer` | 读取统一用户头像二进制图 |
+| `PUT` / `DELETE` | `/api/device/profile/avatar` | `Device Bearer` + `shareProfile` | 上传（≤ 512 KiB PNG/JPEG → 256×256 PNG）或删除头像 |
+| `GET` / `POST` | `/api/device/keys` | `Device Bearer` | 列出或创建当前设备应用与付款方下的模型 API Key |
+| `POST` | `/api/device/keys/:keyId/rotate` | `Device Bearer` | 轮换模型 API Key |
+| `DELETE` | `/api/device/keys/:keyId` | `Device Bearer` | 吊销模型 API Key |
+| `GET` | `/api/device/activity` | `Device Bearer` | 查询当前应用与付款方下本人的调用预扣/结算明细与现金汇总 |
+
+---
+
+## 6. 门户用户、账户、企业成员与分组接口
+
+### 6.1 会话、资料与授权安全
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/session` | `Session` | 返回 `user`、可用账户列表、`activeAccount`、`csrf`、`region`、`currency`、运营权限 |
+| `POST` | `/api/session/account` | `Session + CSRF` | 切换门户当前付款账户（`{ accountId }`） |
+| `GET` / `PATCH` | `/api/me/profile` | `Session` / `+ CSRF` | 读取或修改统一用户 `displayName` |
+| `GET` / `PUT` / `DELETE` | `/api/me/avatar` | `Session` / `+ CSRF` | 读取、上传或删除统一用户头像 |
+| `GET` | `/api/me/authorized-apps` | `Session` | 列出当前用户已授权的应用 |
+| `DELETE` | `/api/me/authorized-apps/:appId` | `Session + CSRF` | 撤销指定应用授权（同时清除未兑换授权码与设备资料授权） |
+
+### 6.2 企业账户、成员、席位、邀请与多层分组
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `POST` | `/api/accounts/enterprises` | `Session + CSRF` | 创建企业账户，当前用户成为 `owner` |
+| `GET` | `/api/active-account/permissions/:action` | `Session` | 校验当前付款账户权限（`recharge` / `purchase` / `issue-key`） |
+| `GET` | `/api/accounts/:accountId/members` | `Session`（企业 owner/admin） | 查询企业成员及角色、权限、席位与 `accessTier` |
+| `PUT` / `DELETE` | `/api/accounts/:accountId/members/:userId` | `Session + CSRF`（企业 owner/admin） | 新增/更新成员权限与免费/付费类型，或移除成员（降为 `free` 立即释放席位并吊销 Key） |
+| `GET` / `POST` | `/api/accounts/:accountId/apps/:appId/seats` | `Session` / `+ CSRF` | 查询或按订阅分配企业应用席位 |
+| `DELETE` | `/api/accounts/:accountId/apps/:appId/seats/:userId` | `Session + CSRF` | 撤销成员在指定应用的席位 |
+| `PUT` | `/api/accounts/:accountId/apps/:appId/members/:userId/limit` | `Session + CSRF` | 设置企业成员在指定应用的周期积分消费上限（`cycleLimitUnits`） |
+| `POST` | `/api/accounts/:accountId/invites` | `Session + CSRF` | 生成一次性企业邀请链接（指定 `role`、`accessTier`、`expiresAt`） |
+| `POST` | `/api/invites/:token/claim` | `Session + CSRF` | 当前登录用户认领企业邀请 |
+| `GET` / `POST` | `/api/accounts/:accountId/groups` | `Session` / `+ CSRF` | 查询可见分组树或创建企业分组（支持 `parentId`） |
+| `PUT` / `DELETE` | `/api/accounts/:accountId/groups/:groupId` | `Session + CSRF` | 重命名/移动分组，或删除叶子分组 |
+| `PUT` / `DELETE` | `/api/accounts/:accountId/groups/:groupId/members/:userId` | `Session + CSRF` | 将企业成员加入或移出分组 |
+
+---
+
+## 7. 商店、钱包、支付、订阅与门户 Key 接口
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/storefront/products` | `Session` | 按当前付款账户类型、地区与时刻解析已上架商品卡（可选 `appId`、`at`） |
+| `GET` | `/api/catalog/models` | `Session` | 查询指定 `appId` 对当前付款账户可见的模型目录与售价（与网关同源） |
+| `GET` | `/api/wallet`（兼容 `/api/billing/wallet`） | `Session` | 查询当前账户钱包余额、冻结状态及可用支付渠道 |
+| `GET` | `/api/wallet/payment-orders` | `Session` | 列出充值支付单 |
+| `GET` | `/api/wallet/payment-orders/:paymentOrderId` | `Session` | 查询单笔充值支付单（兼容 `/api/billing/payment-orders/:id`） |
+| `POST` | `/api/wallet/recharges` | `Session + CSRF` | 发起钱包充值并创建第三方收银台/二维码会话（兼容 `/api/billing/recharges`） |
+| `POST` | `/api/wallet/payment-orders/:paymentOrderId/sandbox-settle` | `Session + CSRF` | 仅隔离测试环境（`UNIHUB_ALLOW_SANDBOX_SETTLE=true`）模拟到账 |
+| `DELETE` | `/api/wallet/payment-orders/:paymentOrderId/pending-checkout` | `Session + CSRF` | 清除充值单绑定的待恢复结账上下文 |
+| `GET` | `/api/wallet/ledger` | `Session` | 查询现金账本流水 |
+| `POST` | `/api/webhooks/payments/:provider` | `Public`（渠道验签） | 微信（V3）、支付宝（RSA2）、Stripe 支付回调入账 |
+| `GET` | `/api/billing/overview` | `Session` | 钱包余额与各应用积分池总览 |
+| `POST` | `/api/billing/checkout` | `Session + CSRF` | 钱包余额结账（余额不足时返回 402 并附带待恢复充值单） |
+| `GET` | `/api/billing/orders` / `/api/billing/orders/:orderId` | `Session` | 查询商品订单与历史快照 |
+| `GET` | `/api/billing/subscriptions` | `Session` | 查询当前付款账户全部应用订阅 |
+| `POST` | `/api/billing/upgrades/quote` / `/api/billing/upgrades` | `Session + CSRF` | 个人套餐升级折算报价与执行 |
+| `POST` | `/api/billing/subscriptions/:subscriptionId/seats/expand-quote` / `expand` | `Session + CSRF` | 企业订阅加席位按剩余周期折算报价与执行 |
+| `PUT` / `DELETE` | `/api/billing/subscriptions/:subscriptionId/scheduled-change` | `Session + CSRF` | 预约或取消次周期生效的降档/减席/换期变更 |
+| `PUT` | `/api/billing/subscriptions/:subscriptionId/auto-renew` | `Session + CSRF` | 开关自动续费及更新授权价格上限 |
+| `GET` | `/api/billing/credits` / `/api/billing/credits/ledger` | `Session` | 查询应用积分余额与积分流水 |
+| `POST` | `/api/billing/credits/holds` / `/:holdId/settle` / `/:holdId/release` | `Session + CSRF` | 门户调试/测试用积分预扣、结算与释放 |
+| `GET` / `POST` | `/api/keys` | `Session` / `+ CSRF` | 列出或创建模型 API Key（`uh_live_...`） |
+| `POST` | `/api/keys/:keyId/rotate` | `Session + CSRF` | 轮换模型 API Key |
+| `DELETE` | `/api/keys/:keyId` | `Session + CSRF` | 吊销模型 API Key |
+
+---
+
+## 8. 统一 AI 模型网关公开接口（`/v1/*`）
+
+以下接口由模型网关（LLMRouter / 万流计费桥）对外暴露，全部使用 `Authorization: Bearer uh_live_<key>` 鉴权，建议携带 `X-Request-Id` 实现幂等：
+
+| 方法 | 路径 | 能力 |
+| --- | --- | --- |
+| `GET` | `/v1/models` | 获取当前 API Key 绑定应用与账户可见的模型清单与定价 |
+| `POST` | `/v1/chat/completions`、`/v1/completions`、`/v1/responses` | 对话与文本补全（支持流式 SSE） |
+| `POST` | `/v1/embeddings`、`/compatible-mode/v1/embeddings` | 文本向量化 |
+| `POST` | `/v1/rerank`、`/api/v1/services/rerank/text-rerank/text-rerank` | 语义重排序 |
+| `POST` | `/v1/images/generations` | 图像生成（`n` 1–8） |
+| `POST` | `/v1/multimodal/embeddings`、`/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding` | 多模态向量化 |
+| `POST` | `/v1/audio/speech`、`/v1/native/bailian/audio/speech` | 语音合成（TTS） |
+| `POST` | `/v1/audio/transcriptions` | 语音识别（ASR，multipart） |
+| `POST` | `/v1/ocr/parse`、`/v1/ocr`；`GET /v1/ocr/{taskId}` | 文档解析（JSON Base64 / Multipart）与作业结果查询 |
+| `POST` | `/v1/videos`；`GET /v1/videos/{id}`；`GET /v1/videos/{id}/content` | 异步视频生成提交、状态轮询与视频下载 |
+
+---
+
+## 9. 运营管理后台接口（`/api/admin/*`）
+
+### 9.1 应用、商品卡与模型定价
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/admin/apps` | `App Op` | 列出有权限管理的应用 |
+| `POST` | `/api/admin/apps` | `Platform Op` | 登记新应用（返回一次性 `clientSecret`） |
+| `GET` | `/api/admin/apps/:appId` | `App Op` | 读取应用详情 |
+| `PUT` | `/api/admin/apps/:appId` | `Platform Op` | 更新应用名称、描述、回调白名单与启用状态 |
+| `POST` | `/api/admin/apps/:appId/rotate-secret` | `Platform Op` | 轮换应用 `clientSecret` |
+| `GET` / `POST` | `/api/admin/apps/:appId/operators` | `Platform Op` | 列出或按邮箱添加应用运营人员 |
+| `PUT` / `DELETE` | `/api/admin/apps/:appId/operators/:userId` | `Platform Op` | 按 `userId` 授予或移除应用运营权限 |
+| `GET` / `POST` | `/api/admin/apps/:appId/product-drafts` | `App Op` | 查询或新增商品卡草稿 |
+| `PUT` / `DELETE` | `/api/admin/apps/:appId/product-drafts/:cardId` | `App Op` | 修改或删除商品卡草稿 |
+| `POST` | `/api/admin/apps/:appId/product-drafts/:cardId/publish`（或 `unpublish`） | `App Op` | 单卡发布或下架，生成不可变 `commerce_versions` 快照 |
+| `GET` | `/api/admin/apps/:appId/route-pricing/catalog` | `App Op` | 拉取当前网关可计量路由清单 |
+| `POST` | `/api/admin/apps/:appId/route-pricing/validate-catalog` | `App Op` | 离线校验导入的计量清单 JSON |
+| `GET` | `/api/admin/apps/:appId/route-pricing` | `App Op` | 查询当前生效的模型路由售价版本 |
+| `POST` | `/api/admin/apps/:appId/route-pricing/publish` | `App Op` | 发布不可变 `route_pricing_versions` 快照 |
+| `GET` | `/api/admin/apps/:appId/versions` | `App Op` | 列出历史商品与定价版本 |
+| `GET` | `/api/commerce/versions/:versionId` / `/api/pricing/versions/:versionId` | `App Op` | 按版本 ID 回读不可变商品或定价快照 |
+
+### 9.2 平台运维、用户、企业、支付与对账
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/admin/overview` | `Platform Op` | 平台运营总览指标 |
+| `GET` | `/api/admin/operations/users` | `Platform Op` | 统一用户目录分页搜索（姓名、邮箱、手机号、UUID） |
+| `GET` / `POST` | `/api/admin/enterprises` | `Platform Op` | 企业目录搜索与代建企业 |
+| `GET` / `PATCH` | `/api/admin/enterprises/:id` | `Platform Op` | 查看企业成员与修改企业名称 |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/admin/enterprises/:accountId/groups...` | `Platform Op` | 平台代管企业多层分组与成员归属 |
+| `POST` | `/api/admin/payment-channels/:provider` | `Platform Op` | 启停支付渠道（`wechat` / `alipay` / `stripe`） |
+| `POST` | `/api/admin/billing/payments/:paymentOrderId/refund` | `Platform Op` | 发起原路退款 |
+| `POST` | `/api/admin/billing/payments/:paymentOrderId/chargeback` | `Platform Op` | 记录拒付冲正与欠款冻结 |
+| `GET` | `/api/admin/billing/reconciliation` | `Platform Op` | 运行现金与积分批次全量守恒对账 |
+| `GET` | `/api/admin/reconciling-holds` / `/api/admin/holds/:holdId/evidence` | `Platform Op` | 查看待核查预扣与证据详情 |
+| `GET` / `POST` | `/api/admin/platform-differences` / `/:id/route-limit-review` | `Platform Op` | 审查平台成本差异并标记路由上限复核 |
+| `GET` / `POST` | `/api/admin/lago/queue` / `failed` / `retry/:orderId` | `Platform Op` | 管理 Lago 异步出账队列 |
+| `GET` | `/api/admin/operations/lago/organizations` / `/:orgId/invoices` | `Platform Op` | 只读查询已配置 Lago 组织及发票 |
+| `GET` / `PUT` | `/api/admin/runtime-controls`（`lago` / `proxy` / `lago/sample`） | `Platform Op` | 动态切换 Lago 同步开关与对外网关展示域名 |
+| `GET` / `PUT` | `/api/admin/settings`、`/api/admin/integrations/health`、`status` | `Platform Op` | 平台集成设置与子系统健康探测 |
+| `POST` | `/api/internal/billing/outbox/process`、`renewals/process`、`holds/reconcile` | `Platform Op` | 手动触发 Outbox 发放、续费周期或过期预扣巡检 |
+
+---
+
+## 10. 内网计费协议与运营反代接口（仅内网访问）
+
+> 生产环境 Nginx 必须阻止公网直接访问 `/internal/*`。
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `POST` | `/internal/billing/v1/catalog` | `Gateway Token` | 网关按 `apiKey` 请求 UniHub 过滤后的可路由模型目录 |
+| `POST` | `/internal/billing/v1/holds` | `Gateway Token` | 原子校验权限、席位、成员周期上限并预扣积分（按 `requestId` 幂等） |
+| `POST` | `/internal/billing/v1/holds/:holdId/commit` | `Gateway Token` | 网关取得唯一派发提交权（推进到 `dispatching` / `in_flight`） |
+| `POST` | `/internal/billing/v1/holds/:holdId/extend` | `Gateway Token` | 在途请求追加预扣预算（重新校验实时权限与额度） |
+| `POST` | `/internal/billing/v1/holds/:holdId/settle` | `Gateway Token` | 按实耗结算并释放多余预扣（超额按授权上限封顶并记平台差异） |
+| `POST` | `/internal/billing/v1/holds/:holdId/release` | `Gateway Token` | 确认无应扣用量时幂等释放预扣 |
+| `POST` | `/internal/billing/v1/holds/:holdId/native-receipt-timeout` | `Gateway Token` | 计费桥在达到证据截止时间后移交超时释放与审计差异 |
+| `GET` | `/internal/billing/v1/holds/:holdId` | `Gateway Token` | 查询预扣当前状态与定价快照 |
+| `GET` | `/internal/portals/operator` / `/internal/portals/login` | `Session`（Nginx `auth_request`） | 供反代统一保护 `/auth`、`/paylab`、`/llmrouter` 原生运维后台 |
