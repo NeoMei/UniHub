@@ -19,9 +19,23 @@ function initialProfileFromSession(session) {
     name: session?.user?.name ?? '',
     displayName: session?.user?.name ?? '',
     email: session?.user?.email ?? '',
+    phone: session?.user?.phone ?? '',
     avatarAvailable: Boolean(session?.profile?.avatarAvailable),
     version: String(session?.profile?.version ?? '1'),
   };
+}
+
+function formatMaskedPhone(phone) {
+  if (!phone || typeof phone !== 'string') return '';
+  const hasPlus = phone.trim().startsWith('+');
+  const digits = phone.trim().replace(/[\s\-()+]+/g, '');
+  if (!/^\d{7,15}$/.test(digits)) return '';
+  const cn = /^86(1[3-9]\d{9})$/.exec(digits);
+  if (cn) return `${cn[1].slice(0, 3)}****${cn[1].slice(-4)}`;
+  if (!hasPlus && /^1[3-9]\d{9}$/.test(digits)) return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+  if (digits.length >= 11) return `+${digits.slice(0, 4)}****${digits.slice(-4)}`;
+  if (digits.length <= 7) return `${digits.slice(0, 2)}****${digits.slice(-2)}`;
+  return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
 }
 
 function bytesToBase64(bytes) {
@@ -290,10 +304,14 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
             基本资料
           </div>
 
-          <dl className="grid gap-4 rounded-xl border border-[#DEE8EC] bg-[#F3F8FA]/70 p-4 text-sm sm:grid-cols-2">
+          <dl className="grid gap-4 rounded-xl border border-[#DEE8EC] bg-[#F3F8FA]/70 p-4 text-sm sm:grid-cols-3">
             <div>
               <dt className="text-xs text-[#142B35]/60">绑定邮箱</dt>
               <dd className="mt-1 font-medium text-[#142B35] break-all">{profile.email || '未绑定'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-[#142B35]/60">绑定手机号</dt>
+              <dd className="mt-1 font-medium text-[#142B35] break-all">{formatMaskedPhone(profile.phone) || '未绑定'}</dd>
             </div>
             <div>
               <dt className="text-xs text-[#142B35]/60">UniHub 用户 ID</dt>

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import fastify from 'fastify';
+import { maskPhoneDisplay, normalizeStoredPhone } from '../src/identity.js';
 import { clearSignInExperienceCache, fetchSignInExperience } from '../src/logto-experience.js';
 import { registerNativeDeviceAuth } from '../src/native-device-auth.js';
 
@@ -433,4 +434,154 @@ test('portal-password.js evaluates UniHub password rules and confirm-password ma
   toggleBtn.emit('click');
   assert.equal(passwordInput.type, 'password');
   assert.equal(toggleBtn.textContent, '显示');
+
+  // Phone number identifier triggers userInfo rule even when typed with +86 prefix
+  identifierInput.value = '+86 138 0013 8000';
+  passwordInput.value = 'My13800138000!Pass';
+  passwordInput.emit('input');
+  assert.equal(rules.userInfo.getAttribute('data-state'), 'fail');
+});
+
+test('phone normalization, masking, and native device passwordless SMS registration/login flow', async (t) => {
+  assert.equal(normalizeStoredPhone('+86 138-0013-8000'), '8613800138000');
+  assert.equal(normalizeStoredPhone('13800138000'), '13800138000');
+  assert.equal(normalizeStoredPhone('abc'), '');
+  assert.equal(maskPhoneDisplay('8613800138000'), '138****8000');
+  assert.equal(maskPhoneDisplay('+86 138 0013 8000'), '138****8000');
+  assert.equal(maskPhoneDisplay('13800138000'), '138****8000');
+  assert.equal(maskPhoneDisplay('+1 415 555 0100'), '+1415****0100');
+  assert.equal(maskPhoneDisplay('1234567'), '12****67');
+  assert.equal(maskPhoneDisplay(''), '');
+
+  clearSignInExperienceCache();
+  const capturedSessions = [];
+  const logtoEvents = [];
+  let lastAuth = null;
+
+  const provider = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+    const send = (status, data) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(data === undefined ? '' : JSON.stringify(data));
+    };
+
+    if (url.pathname === '/api/.well-known/sign-in-exp') {
+      return send(200, {
+        signInMode: 'SignInAndRegister',
+        signIn: {
+          methods: [
+            { identifier: 'phone', password: false, verificationCode: true },
+            { identifier: 'email', password: true, verificationCode: true },
+          ],
+        },
+        signUp: { identifiers: ['phone', 'email'], password: false, verify: true },
+        forgotPassword: { email: true, phone: true },
+      });
+    }
+    if (url.pathname === '/oidc/auth') {
+      lastAuth = url;
+      res.writeHead(303, { location: '/sign-in', 'set-cookie': 'interaction=sms; Path=/; HttpOnly' }).end();
+      return;
+    }
+    if (url.pathname === '/oidc/auth/resume') {
+      const target = new URL(lastAuth.searchParams.get('redirect_uri'));
+      target.search = new URLSearchParams({ state: lastAuth.searchParams.get('state'), code: 'sms-auth-code' });
+      res.writeHead(303, { location: target.href }).end();
+      return;
+    }
+    if (url.pathname === '/api/experience' && req.method === 'PUT') {
+      logtoEvents.push({ step: 'interaction', event: body.interactionEvent });
+      return send(204);
+    }
+    if (url.pathname === '/api/experience/verification/verification-code') {
+      logtoEvents.push({ step: 'code_send', event: body.interactionEvent, identifier: body.identifier });
+      return send(200, { verificationId: 'sms-verif-1' });
+    }
+    if (url.pathname === '/api/experience/verification/verification-code/verify') {
+      logtoEvents.push({ step: 'code_verify', identifier: body.identifier, code: body.code });
+      return send(200, { verificationId: 'sms-verified-1' });
+    }
+    if (url.pathname === '/api/experience/identification') return send(204);
+    if (url.pathname === '/api/experience/submit') return send(200, { redirectTo: '/oidc/auth/resume' });
+    return send(404, { code: 'not_found' });
+  });
+
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => provider.close(resolve)));
+
+  const issuer = new URL(`http://127.0.0.1:${provider.address().port}/oidc`);
+  const origin = new URL('https://unihub.example.test');
+  const callback = new URL('/auth/callback', origin);
+  const pool = createMockPool();
+  const app = fastify();
+
+  registerNativeDeviceAuth(app, pool, {
+    deviceAppId: pinnedAppId,
+    origin,
+    issuer,
+    callback,
+    sessionKey: randomBytes(32),
+    region: 'cn',
+    readCapabilities: () => fetchSignInExperience(issuer),
+    createAttempt: async () => {
+      const capabilities = await fetchSignInExperience(issuer);
+      const state = randomBytes(12).toString('base64url');
+      const auth = new URL('/oidc/auth', issuer);
+      auth.searchParams.set('client_id', 'test-client');
+      auth.searchParams.set('redirect_uri', callback.href);
+      auth.searchParams.set('state', state);
+      return { capabilities, authorization: auth, verifier: 'v', state, nonce: 'n' };
+    },
+    exchangeAuthorization: async () => ({
+      iss: issuer.href, sub: 'sub-sms-user', phone_number: '+8613800138000',
+    }),
+    createPortalSession: input => {
+      capturedSessions.push(input);
+      return pool.registerSession(input);
+    },
+  });
+  t.after(() => app.close());
+
+  const methodsRes = await app.inject({ method: 'GET', url: `/api/device/native/methods?appId=${pinnedAppId}` });
+  assert.equal(methodsRes.statusCode, 200);
+  assert.deepEqual(methodsRes.json().signUp, { enabled: true, identifiers: ['phone', 'email'], password: false, verify: true });
+  assert.equal(methodsRes.json().forgotPassword.phone, true);
+
+  // Send SMS code for passwordless registration with CN 11-digit phone number
+  const sendRes = await app.inject({
+    method: 'POST', url: '/api/device/native/code/send',
+    payload: { appId: pinnedAppId, intent: 'register', identifierType: 'phone', identifier: '138 0013-8000' },
+  });
+  assert.equal(sendRes.statusCode, 200, sendRes.body);
+  const sent = sendRes.json();
+  assert.equal(sent.identifierType, 'phone');
+  assert.equal(sent.identifier, '8613800138000');
+  assert.equal(sent.requirePassword, false);
+
+  // Verify SMS code without password -> issues bearer and masks fallback display name + stores phone
+  const verifyRes = await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: { appId: pinnedAppId, verificationId: sent.verificationId, code: '654321' },
+  });
+  assert.equal(verifyRes.statusCode, 200, verifyRes.body);
+  assert.equal(verifyRes.json().status, 'issued');
+  assert.equal(capturedSessions.length, 1);
+  assert.equal(capturedSessions[0].phone, '+8613800138000');
+  assert.equal(capturedSessions[0].fallbackName, '138****8000');
+
+  // Verify SMS code login also works cleanly
+  const loginSend = await app.inject({
+    method: 'POST', url: '/api/device/native/code/send',
+    payload: { appId: pinnedAppId, intent: 'login', identifierType: 'phone', identifier: '13800138000' },
+  });
+  assert.equal(loginSend.statusCode, 200, loginSend.body);
+  const loginVerify = await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: { appId: pinnedAppId, verificationId: loginSend.json().verificationId, code: '654321' },
+  });
+  assert.equal(loginVerify.statusCode, 200, loginVerify.body);
+  assert.equal(loginVerify.json().status, 'issued');
 });

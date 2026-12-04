@@ -37,9 +37,9 @@ async function sendUserAvatar(pool, userId, reply) {
 }
 
 async function serialize(pool, userId) {
-  const { rows: [user] } = await pool.query('SELECT id, name, email, (avatar_bytes IS NOT NULL) AS "avatarAvailable", profile_version AS version FROM users WHERE id = $1', [userId]);
+  const { rows: [user] } = await pool.query('SELECT id, name, email, phone, (avatar_bytes IS NOT NULL) AS "avatarAvailable", profile_version AS version FROM users WHERE id = $1', [userId]);
   if (!user) denied('profile_not_found', 404);
-  return { ...user, username: '', displayName: user.name, avatarAvailable: Boolean(user.avatarAvailable), version: user.version.toString() };
+  return { ...user, phone: user.phone ?? '', username: '', displayName: user.name, avatarAvailable: Boolean(user.avatarAvailable), version: user.version.toString() };
 }
 
 async function hasSharingGrant(db, userId, appId) {

@@ -67,10 +67,10 @@ function UserResults({ users, query, page, setPage, csrf, onNavigate }) {
     {notice && <p className="ops-feedback" role="status">{notice}</p>}
     <ReadState resource={users} title={query ? '匹配的用户' : '平台用户'} empty={users.data?.users.length === 0}>
       {users.data && <div className="ap-table-scroll"><table><thead><tr>
-        {['用户', '邮箱', 'UniHub 用户 ID', '所属企业与角色', '运营权限', '操作'].map(h => <th key={h}>{h}</th>)}
+        {['用户', '邮箱 / 手机', 'UniHub 用户 ID', '所属企业与角色', '运营权限', '操作'].map(h => <th key={h}>{h}</th>)}
       </tr></thead><tbody>{users.data.users.map(user => <React.Fragment key={user.id}>
         <tr>
-          <td>{user.name || '—'}</td><td>{user.email || '—'}</td><td><code>{user.id}</code></td>
+          <td>{user.name || '—'}</td><td>{[user.email, user.phone ? `+${user.phone}` : ''].filter(Boolean).join(' / ') || '—'}</td><td><code>{user.id}</code></td>
           <td>{user.memberships.length ? <ul>{user.memberships.map(m => <li key={m.id}><Link className="ops-link" href={'/admin/enterprises/' + m.id} onNavigate={onNavigate}>{m.name}</Link> · {ROLE_LABELS[m.role]} · {m.accessTier === 'free' ? '免费成员' : '付费成员'}</li>)}</ul> : '未加入企业'}</td>
           <td>{user.platformOperator && <div>全平台管理员</div>}
             {user.operatorApps > 0 ? user.operatorApps + ' 个应用运营授权' : !user.platformOperator && '普通用户'}</td>

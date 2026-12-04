@@ -9,6 +9,7 @@ function createMemoryProfilePool(initial) {
     id: '11111111-1111-4111-8111-111111111111',
     name: '初始用户',
     email: 'user@example.test',
+    phone: '',
     avatar_bytes: null,
     avatar_content_type: null,
     profile_version: 1n,
@@ -19,13 +20,14 @@ function createMemoryProfilePool(initial) {
     user,
     async query(sql, params) {
       const normalized = sql.replace(/\s+/g, ' ').trim();
-      if (normalized.startsWith('SELECT id, name, email, (avatar_bytes IS NOT NULL)')) {
+      if (normalized.startsWith('SELECT id, name, email, phone, (avatar_bytes IS NOT NULL)')) {
         if (params[0] !== user.id) return { rows: [] };
         return {
           rows: [{
             id: user.id,
             name: user.name,
             email: user.email,
+            phone: user.phone,
             avatarAvailable: user.avatar_bytes !== null,
             version: user.profile_version,
           }],
@@ -104,6 +106,7 @@ test('portal self-profile APIs support reading/editing displayName and uploading
     name: '初始用户',
     displayName: '初始用户',
     email: 'user@example.test',
+    phone: '',
     username: '',
     avatarAvailable: false,
     version: '1',
@@ -157,7 +160,7 @@ test('SSR renders /console/profile with avatar editor, display name form, and he
   const { renderPage } = await import('../web/dist/server/entry-server.cjs');
   const html = renderPage({
     session: {
-      user: { id: 'u-1', name: '林远', email: 'linyuan@xinghe.cn' },
+      user: { id: 'u-1', name: '林远', email: 'linyuan@xinghe.cn', phone: '8613800138000' },
       profile: { avatarAvailable: true, version: '5' },
       activeAccountId: 'acc-1',
       activeAccount: { id: 'acc-1', kind: 'personal', name: '个人账户', role: null },
@@ -173,6 +176,8 @@ test('SSR renders /console/profile with avatar editor, display name form, and he
   assert.match(html, /个人资料/);
   assert.match(html, /更换头像/);
   assert.match(html, /移除头像/);
+  assert.match(html, /绑定手机号/);
+  assert.match(html, /138\*\*\*\*8000/);
   assert.match(html, /src="\/api\/me\/avatar\?v=5"/);
   assert.match(html, /id="unihub-display-name"/);
   assert.match(html, /value="林远"/);

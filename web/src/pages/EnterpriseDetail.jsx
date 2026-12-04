@@ -37,7 +37,7 @@ export function EnterpriseDetail({ enterpriseId, session, onRefreshSession }) {
     {enterprise && <>
       <Panel title={enterprise.name} note={'企业 ID · ' + enterpriseId}
         action={draft === null && <button className="admin-action" onClick={() => setDraft(enterprise.name)}>修改名称</button>}>
-        <div className="ops-pad">所有者 · {enterprise.owner.name}（{enterprise.owner.email}）</div>
+        <div className="ops-pad">所有者 · {enterprise.owner.name}{enterprise.owner.email || enterprise.owner.phone ? `（${[enterprise.owner.email, enterprise.owner.phone ? `+${enterprise.owner.phone}` : ''].filter(Boolean).join(' / ')}）` : ''}</div>
         {draft !== null && <form className="ops-pad ap-actions" onSubmit={rename}>
           <AdminField label="新企业名称"><input required maxLength={160} value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} /></AdminField>
           <button className="admin-action primary" disabled={busy || !draft.trim()}>保存名称</button>
@@ -47,9 +47,9 @@ export function EnterpriseDetail({ enterpriseId, session, onRefreshSession }) {
       </Panel>
       <Panel title="企业成员" note={'共 ' + enterprise.memberCount + ' 人'}>
         <div className="ap-table-scroll"><table>
-          <thead><tr><th>姓名</th><th>邮箱</th><th>企业角色</th><th>成员类型</th></tr></thead>
+          <thead><tr><th>姓名</th><th>邮箱 / 手机</th><th>企业角色</th><th>成员类型</th></tr></thead>
           <tbody>{detail.data.members.map(member => <tr key={member.id}>
-            <td>{member.name}</td><td>{member.email}</td><td>{ROLE_LABELS[member.role]}</td><td>{member.accessTier === 'free' ? '免费成员' : '付费成员'}</td>
+            <td>{member.name}</td><td>{[member.email, member.phone ? `+${member.phone}` : ''].filter(Boolean).join(' / ') || '—'}</td><td>{ROLE_LABELS[member.role]}</td><td>{member.accessTier === 'free' ? '免费成员' : '付费成员'}</td>
           </tr>)}</tbody>
         </table></div>
         {(page > 1 || detail.data.hasNext) && <DirectoryPager page={page} setPage={setPage} hasNext={detail.data.hasNext} />}

@@ -298,6 +298,7 @@ test('忘记密码流程通过验证码重置密码并正确映射各类 Logto �
     [{ status: 422, body: { code: 'password_rejected.character_types' } }, /密码复杂度不足/],
     [{ status: 422, body: { code: 'password_rejected.pwned' } }, /泄露风险/],
     [{ status: 501, body: { code: 'session.connector_not_found' } }, /尚未配置对应的邮件或短信/],
+    [{ status: 500, body: { code: 'connector.send_message_failed' } }, /验证码发送失败/],
   ];
   for (const [failure, pattern] of errorCases) {
     mock.setState({ failAt: { path: '/api/experience/verification/new-password-identity', ...failure } });
@@ -314,6 +315,19 @@ test('忘记密码流程通过验证码重置密码并正确映射各类 Logto �
       (err) => err instanceof ExperienceError && pattern.test(err.message),
     );
   }
+
+  mock.setState({ failAt: { path: '/api/experience/verification/verification-code', status: 404, body: { code: 'user.user_not_exist' } } });
+  await assert.rejects(
+    () => startVerificationCodeFlow({
+      issuer: mock.issuer,
+      authorization: mock.makeAuth(),
+      interactionEvent: 'SignIn',
+      identifierType: 'phone',
+      identifierValue: '8613800138000',
+    }),
+    (err) => err instanceof ExperienceError && /未找到该手机号对应的账号/.test(err.message),
+  );
+  mock.setState({ failAt: null });
 });
 
 test('服务端渲染注册/找回密码/验证码页面与前端构建产物严格符合 CSP 且包含注册入口', async () => {

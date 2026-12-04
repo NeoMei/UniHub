@@ -38,7 +38,7 @@ import { registerAdminIntegrationRoutes } from './integrations/admin.js';
 import { registerPaymentRoutes } from './payments/index.js';
 import { defaultDeviceAppId } from './config.js';
 import { migrateDatabase } from './database.js';
-import { createSession, readSession, revokeSession } from './identity.js';
+import { createSession, maskPhoneDisplay, readSession, revokeSession } from './identity.js';
 import {
   authenticateWithLogto,
   completeVerificationCodeFlow,
@@ -973,9 +973,10 @@ export async function buildApp({
       return failed();
     }
     const rawName = [claims.name, claims.username, claims.preferred_username].find(v => typeof v === 'string' && v.trim());
+    const phone = typeof claims.phone_number === 'string' ? claims.phone_number : '';
     const sessionId = await createSession(pool, {
-      issuer: claims.iss, subject: claims.sub, name: rawName ?? '', email: verifiedEmail ?? claims.email ?? '',
-      fallbackName: claims.email ?? claims.phone_number ?? '', wikiProof: proof && { ...proof, appId: wikiLogin.appId },
+      issuer: claims.iss, subject: claims.sub, name: rawName ?? '', email: verifiedEmail ?? claims.email ?? '', phone,
+      fallbackName: verifiedEmail || claims.email || maskPhoneDisplay(phone) || '', wikiProof: proof && { ...proof, appId: wikiLogin.appId },
       csrf: oidc.randomState(), lifetime: sessionLifetime,
     });
     request.session.set('sessionId', sessionId);

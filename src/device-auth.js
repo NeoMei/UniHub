@@ -194,8 +194,13 @@ export function requireDeviceGrant(pool) {
     const token = bearerToken(request);
     if (token) {
       const { rows: [grant] } = await pool.query(`
+<<<<<<< HEAD
         SELECT d.id AS "grantId", d.app_id AS "appId", a.name AS "appName", d.account_id AS "accountId", d.user_id AS "userId",
           COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, LEAST(s.expires_at, d.expires_at) AS "expiresAt",
+=======
+        SELECT d.id AS "grantId", d.app_id AS "appId", d.account_id AS "accountId", d.user_id AS "userId",
+          COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, COALESCE(u.phone, '') AS phone, LEAST(s.expires_at, d.expires_at) AS "expiresAt",
+>>>>>>> 6ea4c56 (feat(auth): add users.phone storage, masked phone display, and SMS auth UX)
           COALESCE(em.access_tier, 'paid') AS "accessTier",
           COALESCE(d.profile_sharing, false) AS "profileSharing", ua.revoked_at IS NULL AS "appAuthorized"
         ${liveGrantFrom}
@@ -270,8 +275,8 @@ export function registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey,
 
   const bearer = { preHandler: requireDeviceGrant(pool) };
   app.get('/api/device/session', bearer, async request => {
-    const { userId: id, name, email, accountId, accessTier, expiresAt, provider } = request.deviceGrant;
-    return { user: { id, name, email }, accountId, accessTier,
+    const { userId: id, name, email, phone = '', accountId, accessTier, expiresAt, provider } = request.deviceGrant;
+    return { user: { id, name, email, phone }, accountId, accessTier,
       usageMode: accessTier === 'free' ? 'included' : 'paid', provider, expiresAt };
   });
   app.post('/api/device/logout', async (request, reply) => {

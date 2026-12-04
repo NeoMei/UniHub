@@ -1,7 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import { isUuid, transaction } from './database.js';
 
-export async function createSession(pool, { issuer, subject, name, email, csrf, lifetime, fallbackName, wikiProof }) {
+export function normalizeStoredPhone(value) {
+  if (typeof value !== 'string') return '';
+  let digits = value.replaceAll('\0', '').trim().replace(/[\s\-()]+/g, '');
+  if (digits.startsWith('+')) digits = digits.slice(1);
+  return /^\d{7,15}$/.test(digits) ? digits : '';
+}
+
+export function maskPhoneDisplay(value) {
+  if (typeof value !== 'string') return '';
+  const hasPlus = value.replaceAll('\0', '').trim().startsWith('+');
+  const digits = normalizeStoredPhone(value);
+  if (!digits) return '';
+  const cnMatch = /^86(1[3-9]\d{9})$/.exec(digits);
+  if (cnMatch) {
+    const local = cnMatch[1];
+    return `${local.slice(0, 3)}****${local.slice(-4)}`;
+  }
+  if (!hasPlus && /^1[3-9]\d{9}$/.test(digits)) {
+    return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+  }
+  if (digits.length >= 11) {
+    return `+${digits.slice(0, 4)}****${digits.slice(-4)}`;
+  }
+  if (digits.length <= 7) {
+    return `${digits.slice(0, 2)}****${digits.slice(-2)}`;
+  }
+  return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+}
+
+export async function createSession(pool, { issuer, subject, name, email, phone = '', csrf, lifetime, fallbackName, wikiProof }) {
   return transaction(pool, async (connection) => {
     await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([issuer, subject])]);
     const { rows: [identity] } = await connection.query(
@@ -15,17 +44,19 @@ export async function createSession(pool, { issuer, subject, name, email, csrf, 
       [wikiProof.appId, issuer, wikiProof.localId, wikiProof.name || wikiProof.sourceEmail, subject]);
       if (inserted.rowCount !== 1) throw new Error('AgentWiki identity binding conflict');
     }
+    const normalizedPhone = normalizeStoredPhone(phone);
     if (!name) {
       const { rows: [binding] } = await connection.query('SELECT display_name FROM agentwiki_login_bindings WHERE issuer=$1 AND subject=$2 LIMIT 1', [issuer, subject]);
-      name = binding?.display_name || fallbackName || '';
+      name = binding?.display_name || fallbackName || email || maskPhoneDisplay(normalizedPhone) || '';
     }
     name = name.replaceAll('\0', '').slice(0, 160);
     email = typeof email === 'string' ? email.replaceAll('\0', '').slice(0, 254) : '';
     const userId = identity?.user_id ?? randomUUID();
     await connection.query(`
-      INSERT INTO users (id, name, email) VALUES ($1, $2, $3)
+      INSERT INTO users (id, name, email, phone) VALUES ($1, $2, $3, $4)
       ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email,
-        name = CASE WHEN users.display_name_customized THEN users.name ELSE EXCLUDED.name END`, [userId, name, email]);
+        phone = CASE WHEN EXCLUDED.phone <> '' THEN EXCLUDED.phone ELSE users.phone END,
+        name = CASE WHEN users.display_name_customized THEN users.name ELSE EXCLUDED.name END`, [userId, name, email, normalizedPhone]);
     if (!identity) {
       await connection.query('INSERT INTO oidc_identities (issuer, subject, user_id) VALUES ($1, $2, $3)', [issuer, subject, userId]);
       await connection.query(`
@@ -44,7 +75,7 @@ export async function readSession(pool, id) {
   if (!isUuid(id)) return null;
   const { rows: [session] } = await pool.query(`
     SELECT s.id, s.issuer, s.subject, s.csrf, s.active_account_id AS "activeAccountId",
-      u.id AS "userId", u.name, u.email,
+      u.id AS "userId", u.name, u.email, u.phone,
       (u.avatar_bytes IS NOT NULL) AS "avatarAvailable",
       u.profile_version AS "profileVersion"
     FROM portal_sessions s
