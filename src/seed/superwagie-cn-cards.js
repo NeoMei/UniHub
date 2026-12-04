@@ -23,23 +23,59 @@ function membership(plan, yearly) {
   };
 }
 
-function pack(credits, price, enterprise, rank) {
-  const months = enterprise ? 6 : 1;
+function personalPack({ credits, price, memberPrice, discountLabel, summary, rank }) {
+  const hasMemberPrice = memberPrice != null && memberPrice < price;
   return {
-    tierId: (enterprise ? 'ent_pack_' : 'pack_') + credits, tierRank: rank, productType: 'credit_pack',
-    rule: { packCredits: credits, priceMinor: price * 100, validMonths: months, packEligibility: 'active_member' },
+    tierId: 'pack_' + credits,
+    tierRank: rank,
+    productType: 'credit_pack',
+    rule: {
+      packCredits: credits,
+      priceMinor: price * 100,
+      ...(hasMemberPrice ? { memberPriceMinor: memberPrice * 100 } : {}),
+      validMonths: 1,
+      packEligibility: 'any_user',
+    },
     display: {
-      name: (enterprise ? '企业共享池积分包 ' : '加量积分包 ') + credits.toLocaleString('en-US'),
-      description: '有效会员可加购，有效期 ' + months + ' 个月',
-      benefits: [enterprise ? '团队共享使用' : '到账即可使用', '先到期先扣'],
+      name: '加量积分包 ' + credits.toLocaleString('en-US'),
+      description: hasMemberPrice
+        ? `${summary}，会员享 ${discountLabel}，有效期 1 个月`
+        : `${summary}，有效期 1 个月`,
+      benefits: [
+        '到账即可使用',
+        ...(hasMemberPrice ? [`有效会员享 ¥${memberPrice} 专享价（${discountLabel}）`] : []),
+        '不限会员状态，先到期先扣',
+      ],
     },
   };
 }
 
+function enterprisePack(credits, price, rank) {
+  return {
+    tierId: 'ent_pack_' + credits, tierRank: rank, productType: 'credit_pack',
+    rule: { packCredits: credits, priceMinor: price * 100, validMonths: 6, packEligibility: 'active_member' },
+    display: {
+      name: '企业共享池积分包 ' + credits.toLocaleString('en-US'),
+      description: '有效会员可加购，有效期 6 个月',
+      benefits: ['团队共享使用', '先到期先扣'],
+    },
+  };
+}
+
+const personalPacks = [
+  { credits: 200, price: 10, summary: '灵活补充', rank: 80 },
+  { credits: 1000, price: 50, summary: '日常加量', rank: 90 },
+  { credits: 5000, price: 250, memberPrice: 220, discountLabel: '8.8 折', summary: '高频使用', rank: 100 },
+  { credits: 10000, price: 500, memberPrice: 420, discountLabel: '8.4 折', summary: '重度使用', rank: 110 },
+];
+
 const enterprisePacks = [[2000, 100], [5000, 245], [10000, 480], [50000, 2375], [200000, 9200]];
 
 export const superWagieCnCards = {
-  personalCards: [...plans.flatMap(plan => [membership(plan, false), membership(plan, true)]), pack(1000, 50, false, 90)],
+  personalCards: [
+    ...plans.flatMap(plan => [membership(plan, false), membership(plan, true)]),
+    ...personalPacks.map(personalPack),
+  ],
   enterpriseCards: [
     ...['monthly', 'yearly'].map(cycle => ({
       tierId: cycle === 'monthly' ? 'ent_monthly' : 'ent_yearly', tierRank: cycle === 'monthly' ? 100 : 110,
@@ -51,6 +87,6 @@ export const superWagieCnCards = {
         benefits: ['每席每月 2,000 基础积分', '支持席位分配与成员限额'],
       },
     })),
-    ...enterprisePacks.map(([credits, price], index) => pack(credits, price, true, 170 + index * 10)),
+    ...enterprisePacks.map(([credits, price], index) => enterprisePack(credits, price, 170 + index * 10)),
   ],
 };

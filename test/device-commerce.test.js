@@ -265,18 +265,39 @@ test('store returns the published SuperWagie catalog descriptions, perks and eli
   assert.equal(pro.rule.priceMinor, 9900);
   assert.equal(pro.rule.recurringPriceMinor, 7000);
   assert.equal(pro.rule.bonusCredits, 2000);
-  const personalPack = catalog.cards.find(card => card.tierId === 'pack_1000');
-  assert.equal(personalPack.rule.priceMinor, 5000);
-  assert.equal(personalPack.rule.validMonths, 1);
-  assert.equal(personalPack.rule.packEligibility, 'active_member');
+  const personalPacks = catalog.cards.filter(card => card.productType === 'credit_pack');
+  assert.deepEqual(personalPacks.map(card => ({
+    tierId: card.tierId,
+    packCredits: card.rule.packCredits,
+    priceMinor: card.rule.priceMinor,
+    memberPriceMinor: card.rule.memberPriceMinor ?? null,
+    validMonths: card.rule.validMonths,
+    packEligibility: card.rule.packEligibility,
+  })), [
+    { tierId: 'pack_200', packCredits: 200, priceMinor: 1000, memberPriceMinor: null, validMonths: 1, packEligibility: 'any_user' },
+    { tierId: 'pack_1000', packCredits: 1000, priceMinor: 5000, memberPriceMinor: null, validMonths: 1, packEligibility: 'any_user' },
+    { tierId: 'pack_5000', packCredits: 5000, priceMinor: 25000, memberPriceMinor: 22000, validMonths: 1, packEligibility: 'any_user' },
+    { tierId: 'pack_10000', packCredits: 10000, priceMinor: 50000, memberPriceMinor: 42000, validMonths: 1, packEligibility: 'any_user' },
+  ]);
+
+  await pool.query('UPDATE wallet_accounts SET available_minor = 100000 WHERE account_id = $1', [grant.accountId]);
+  const nonMemberPack = await checkout({ tierId: 'pack_5000', versionId: catalog.versionId, idempotencyKey: randomUUID() });
+  assert.equal(nonMemberPack.statusCode, 201);
+  assert.equal(nonMemberPack.json().order.paidMinor, '25000');
 
   const input = { tierId: 'pro_monthly', versionId: catalog.versionId, autoRenew: true, idempotencyKey: randomUUID() };
-  await pool.query('UPDATE wallet_accounts SET available_minor = 20000 WHERE account_id = $1', [grant.accountId]);
   assert.equal((await checkout(input)).json().order.paidMinor, '7000');
   assert.equal((await checkout({ ...input, autoRenew: false })).json().error, 'idempotency_conflict');
   await processPendingOutbox(pool);
   const { rows: [sub] } = await pool.query('SELECT auto_renew, authorized_renew_price_minor FROM app_subscriptions WHERE account_id = $1', [grant.accountId]);
   assert.deepEqual(sub, { auto_renew: true, authorized_renew_price_minor: '7000' });
+
+  const memberPack = await checkout({ tierId: 'pack_5000', versionId: catalog.versionId, idempotencyKey: randomUUID() });
+  assert.equal(memberPack.statusCode, 201);
+  assert.equal(memberPack.json().order.paidMinor, '22000');
+  const memberLargePack = await checkout({ tierId: 'pack_10000', versionId: catalog.versionId, idempotencyKey: randomUUID() });
+  assert.equal(memberLargePack.statusCode, 201);
+  assert.equal(memberLargePack.json().order.paidMinor, '42000');
 
   const enterpriseId = randomUUID();
   await pool.query("INSERT INTO accounts VALUES ($1, 'enterprise', 'Team', $2)", [enterpriseId, grant.userId]);

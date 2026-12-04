@@ -13,6 +13,8 @@ test('商品表单匹配服务端规则，金额可精确往返，字段错误�
   for (const product of [pack, {
     ...pack, rule: { priceMinor: 5000, packCredits: 1000, validMonths: 1 },
   }, {
+    ...pack, rule: { priceMinor: 25000, memberPriceMinor: 22000, packCredits: 5000, validMonths: 1, packEligibility: 'any_user' },
+  }, {
     ...pack, accountKind: 'enterprise', productType: 'membership',
     rule: { priceMinor: Number.MAX_SAFE_INTEGER, recurringPriceMinor: 67200, billingCycle: 'yearly', baseCredits: 0, entitlementKeys: ['app:key=on'] },
   }]) {
@@ -30,6 +32,8 @@ test('商品表单匹配服务端规则，金额可精确往返，字段错误�
   const copy = copyProductForm(form, new Set(['a'.repeat(59) + '_copy']));
   assert.equal(copy.tierId, 'a'.repeat(58) + '_copy2');
   assert.deepEqual(readProductForm(copy, 'personal').errors, {});
+  const badMemberPrice = readProductForm({ ...toProductForm(pack), price: '250.00', memberPrice: '251.00' }, 'personal');
+  assert.match(badMemberPrice.errors.memberPrice, /会员专享价/);
 });
 
 test('最低会员档位须显式填写，切换购买资格移除门槛，旧配置允许纠正', () => {

@@ -402,7 +402,10 @@ test('continuous subscription consent determines the amount charged at checkout,
   assert.equal(recurring.statusCode, 402, recurring.body);
   assert.equal(recurring.json().amountMinor, '672000');
   assert.equal(recurring.json().pendingCheckout.autoRenew, true);
-  await ctx.topUp(customer, 200000, 'discounts');
+  await ctx.topUp(customer, 260000, 'discounts');
+  const nonMemberPack = await buy('pack_5000');
+  assert.equal(nonMemberPack.statusCode, 201, nonMemberPack.body);
+  assert.equal(nonMemberPack.json().order.paidMinor, '25000');
   const start = await buy('pro_monthly', true);
   assert.equal(start.statusCode, 201, start.body);
   assert.equal(start.json().order.paidMinor, '7000');
@@ -422,6 +425,9 @@ test('continuous subscription consent determines the amount charged at checkout,
   const pack = await buy('pack_1000');
   assert.equal(pack.statusCode, 201, pack.body);
   assert.equal(pack.json().order.paidMinor, '5000');
+  const memberPack = await buy('pack_5000');
+  assert.equal(memberPack.statusCode, 201, memberPack.body);
+  assert.equal(memberPack.json().order.paidMinor, '22000');
   await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
   const expiry = await ctx.pool.query("SELECT abs(extract(epoch from (expires_at - (created_at + interval '1 month')))) AS drift FROM credit_batches WHERE source_order_id=$1", [pack.json().order.id]);
   assert.ok(Number(expiry.rows[0].drift) < 2);

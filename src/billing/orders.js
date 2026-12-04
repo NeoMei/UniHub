@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { normalizePackEligibility, subscriptionPriceMinor } from '../commerce/validation.js';
+import { creditPackPriceMinor, normalizePackEligibility, subscriptionPriceMinor } from '../commerce/validation.js';
 import { resolveCommerceVersion } from '../commerce/versions.js';
 import { transaction } from '../database.js';
 import { BillingError } from './errors.js';
@@ -104,8 +104,10 @@ function priceToStore(snapshot, order) {
   return (BigInt(order.paid_minor) / BigInt(order.quantity || 1)).toString();
 }
 
-function readPrice(card, autoRenew) {
-  const price = subscriptionPriceMinor(card.rule, autoRenew);
+function readPrice(card, { autoRenew = false, hasActiveMembership = false } = {}) {
+  const price = card.productType === 'credit_pack'
+    ? creditPackPriceMinor(card.rule, hasActiveMembership)
+    : subscriptionPriceMinor(card.rule, autoRenew);
   return Number.isSafeInteger(price) && price >= 0 ? BigInt(price) : null;
 }
 
@@ -284,8 +286,6 @@ export async function createCheckout(pool, {
     }
     const card = cardFromVersion(version, normalized.tierId);
     if (!card) throw new BillingError('product_not_found', 404);
-    const price = readPrice(card, normalized.autoRenew);
-    if (price === null) throw new BillingError('invalid_product_price', 409);
     const productType = card.productType;
     const expectedOrderType = productType === 'credit_pack' ? 'credit_pack' : normalized.orderType;
     if (productType === 'credit_pack' && normalized.orderType !== 'subscribe' && normalized.orderType !== 'credit_pack') {
@@ -326,6 +326,11 @@ export async function createCheckout(pool, {
         }
       }
     }
+    const price = readPrice(card, {
+      autoRenew: normalized.autoRenew,
+      hasActiveMembership: Boolean(activeSubscription?.in_period),
+    });
+    if (price === null) throw new BillingError('invalid_product_price', 409);
     const total = price * BigInt(normalized.quantity);
     const { rows: [wallet] } = await connection.query(
       'SELECT * FROM wallet_accounts WHERE account_id = $1 FOR UPDATE', [accountId],
