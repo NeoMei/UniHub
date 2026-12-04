@@ -30,8 +30,8 @@ type routeMapping struct {
 
 var pathMappings = map[string]routeMapping{
 	"/v1/chat/completions":           {DefaultModel: deepSeekFlash, Operation: "chat"},
-	"/v1/completions":                {DefaultModel: "deepseek-v4-flash", Operation: "chat"},
-	"/v1/responses":                  {DefaultModel: "deepseek-v4-flash", Operation: "responses"},
+	"/v1/completions":                {DefaultModel: deepSeekFlash, Operation: "chat"},
+	"/v1/responses":                  {DefaultModel: deepSeekFlash, Operation: "responses"},
 	"/v1/embeddings":                 {DefaultModel: "text-embedding-v4", Operation: "embedding"},
 	"/compatible-mode/v1/embeddings": {DefaultModel: "text-embedding-v4", Operation: "embedding"},
 	"/v1/rerank":                     {DefaultModel: "gte-rerank-v2", Operation: "rerank"},
@@ -49,6 +49,9 @@ var pathMappings = map[string]routeMapping{
 // StartGateway owns the production workers in both embedded and standalone hosts.
 func StartGateway(ctx context.Context, engine *gin.Engine, cfg Config) (func(), error) {
 	client := NewClient(cfg)
+	if cfg.Enabled && !cfg.UpstreamSimulator && cfg.UpstreamBaseURL != "" && cfg.NativeUsageToken == "" {
+		log.Printf("UniHub warning: UNIHUB_NATIVE_USAGE_TOKEN is not set; native receipt lookups fall back to /api/log/token which is subject to CriticalRateLimit (20 req / 20 min)")
+	}
 	var workers []io.Closer
 	if dir := os.Getenv("UNIHUB_RECEIPT_STATE_DIR"); dir != "" && cfg.Enabled && !cfg.UpstreamSimulator && cfg.UpstreamBaseURL != "" {
 		receipts, err := StartNativeReconciler(ctx, client, dir)
@@ -206,6 +209,9 @@ func handleCatalogModels(c *gin.Context, client *Client, apiKey string) {
 			"operations": m.Operations,
 			"pricing":    m.Pricing,
 			"routes":     m.Routes,
+		}
+		if m.ModelID == deepSeekFlash {
+			item["name"] = "DeepSeek V4.1 Flash"
 		}
 		if len(m.InputModalities) > 0 {
 			item["input_modalities"] = m.InputModalities

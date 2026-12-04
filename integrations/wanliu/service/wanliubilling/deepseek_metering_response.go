@@ -28,7 +28,11 @@ func boundedNativeBody(r io.Reader) ([]byte, error) {
 
 func chatModelMatches(expected, actual string) bool {
 	if expected == deepSeekFlash {
-		return actual == deepSeekFlash || strings.EqualFold(actual, "DeepSeek-V4.1-Flash-1017")
+		return actual == deepSeekFlash ||
+			strings.EqualFold(actual, "DeepSeek-V4.1-Flash-1017") ||
+			strings.EqualFold(actual, "deepseek-v4-1-flash-261017") ||
+			strings.EqualFold(actual, "vanchin/deepseek-v4.1-flash-1017") ||
+			strings.EqualFold(actual, "deepseek-v4.1-flash")
 	}
 	return expected == deepSeekPro && actual == deepSeekPro
 }

@@ -36,7 +36,7 @@ go build -o new-api .
 
 Kimi 高速档在两个目录中独立列出。Kimi K3.1 Pro Highspeed 使用 `k3.1-pro-highspeed`，Kimi K2.7 Code Highspeed 使用 `kimi-for-coding-highspeed`。型号归属见 [Kimi Code 模型配置](https://www.kimi.com/code/docs/kimi-code/models.html)。Qwen 0902 的快照定义见[百炼模型说明](https://help.aliyun.com/zh/model-studio/qwen3-8-max)。
 
-中国区使用 `deepseek-flash`、`deepseek-v4-pro`、`glm-5.3-flash`、`kimi-k2.7-code` 和 `kimi-k3.1-pro` 作为已核对型号的统一调用名。供应商的旧 ID 保留原渠道映射。部署新网关时，在万流原生 PostgreSQL 执行 `router-rc52-unify-kimi-channel.sql`，为 Kimi Coding Plan 增加 `kimi-k3.1-pro → k3.1-pro`，随后刷新渠道缓存或重启原生网关。火山和百炼已有该统一 ID。部署本次模型归并时，同库执行 `router-rc52-unify-kimi-code-channel.sql`，让 `kimi-k2.7-code` 同时可调度百炼和 Kimi Coding Plan（上游 `kimi-for-coding-highspeed`），再重启网关以载入配置。
+中国区使用 `deepseek-flash`、`deepseek-v4-pro`、`glm-5.3-flash`、`kimi-k2.7-code` 和 `kimi-k3.1-pro` 作为已核对型号的统一调用名。供应商的旧 ID 保留原渠道映射。部署新网关时，在万流原生 PostgreSQL 执行 `router-rc52-unify-kimi-channel.sql`，为 Kimi Coding Plan 增加 `kimi-k3.1-pro → k3.1-pro`，随后刷新渠道缓存或重启原生网关。火山和百炼已有该统一 ID。部署本次模型归并时，同库执行 `router-rc52-unify-kimi-code-channel.sql`，让 `kimi-k2.7-code` 同时可调度百炼和 Kimi Coding Plan（上游 `kimi-for-coding-highspeed`），并执行 `router-rc52-unify-deepseek-flash-channel.sql` 将 `deepseek-flash` 映射到 DeepSeek V4.1 Flash（`deepseek-v4.1-flash-1017` / `deepseek-v4-1-flash-261017` / `vanchin/deepseek-v4.1-flash-1017`），再重启网关以载入配置。
 
 rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启动时用该版本支持的 `SERVER_BIND_ADDRESS=127.0.0.1` 指定监听接口。rc.51 使用 `HOST=127.0.0.1`。原生实例、数据库和前端构建步骤沿用各自的发布流程。
 
@@ -49,7 +49,8 @@ rc.28 保留已有的私有管理、原生渠道、前端和数据存储。启�
 | `UNIHUB_REGION`、`UNIHUB_CURRENCY` | `cn`、`CNY` |
 | `UNIHUB_INTERNAL_URL` | UniHub 私有入口，根地址 |
 | `UNIHUB_GATEWAY_SERVICE_TOKEN` | 与 UniHub 配对的计费服务凭据 |
-| `UNIHUB_NATIVE_USAGE_TOKEN` | 可选。同一原生账户的 `usage:read` 令牌，用于按请求 ID 定向查询回执。默认使用中继 Key 自身的消费记录 |
+| `UNIHUB_NATIVE_USAGE_TOKEN` | **生产必配**（写入 `/etc/unihub-models/native.env`）。同一原生账户的 `usage:read` 令牌，用于通过 `GET /api/log/self?type=2&request_id=...` 定向查询回执。未配置时会回退到受 `CriticalRateLimit`（20 次 / 20 分钟）限制的 `/api/log/token`，高并发下会触发 `HTTP 429 gateway_receipt_rate_limited` |
+| `UNIHUB_DEEPSEEK_FLASH_UPSTREAM_MODEL` | 可选。显式覆盖 `deepseek-flash` 转发给原生网关的上游模型名（如 `deepseek-v4.1-flash-1017`）；默认保持 `deepseek-flash` 由原生渠道 `model_mapping` 分发到各 4.1 Flash 渠道 |
 | `UNIHUB_RECEIPT_STATE_DIR` | 计费桥专用的持久回执目录，随附 systemd 单元自动创建。已提交的请求在重启后继续核对 |
 | `UNIHUB_VIDEO_SPOOL_DIR` | 异步视频专用的持久目录，使用绝对路径，由网关账户独占（权限 0700）。随附 systemd 单元配置为 `/var/lib/unihub-billing-bridge/videos` |
 | `UNIHUB_EXECUTOR_ID` | 当前实例标识 |

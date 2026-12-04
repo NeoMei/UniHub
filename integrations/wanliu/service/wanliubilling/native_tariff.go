@@ -277,21 +277,32 @@ func (r nativePriceRow) upperRates(operation string) nativeRates {
 		if !rates["p"].IsPositive() || !rates["c"].IsPositive() {
 			return nil
 		}
-		// BuildTieredTokenParams folds an unpriced long write into cc (or p).
-		// The raw write count is at most total input, but its billed weight can
-		// exceed one. Only one provider's fallback applies to a given request.
+		// BuildTieredTokenParams partitions input tokens across prompt, cache
+		// read, and cache write buckets. Unpriced long cache writes (Claude 1h,
+		// OpenAI 12h) fall back to a multiple of cc (or p). Under Anthropic
+		// semantics all buckets are disjoint (p + cr + cc + cc1h = N). Under
+		// OpenAI semantics cc1h is unused, cc and cc12h are disjoint, and
+		// unadjusted prefix counts can report cr alongside cc/cc12h (with p
+		// clamped to 0). Bounding input by max(cc1hEff, cr + max(p, cc, cc12hEff))
+		// covers every valid BuildTieredTokenParams output without summing
+		// mutually exclusive cache tiers.
 		writeRate := rates["cc"]
 		if writeRate.IsZero() {
 			writeRate = rates["p"]
 		}
-		weight := decimal.NewFromInt(1)
-		if rates["cc1h"].IsZero() {
-			weight = decimal.NewFromFloat(types.ClaudeCacheCreation1hMultiplier)
+		cc1hRate := rates["cc1h"]
+		if cc1hRate.IsZero() {
+			cc1hRate = writeRate.Mul(decimal.NewFromFloat(types.ClaudeCacheCreation1hMultiplier))
 		}
-		if rates["cc12h"].IsZero() {
-			weight = decimal.Max(weight, decimal.NewFromFloat(types.OpenAICacheCreation12hMultiplier))
+		cc12hRate := rates["cc12h"]
+		if cc12hRate.IsZero() {
+			cc12hRate = writeRate.Mul(decimal.NewFromFloat(types.OpenAICacheCreation12hMultiplier))
 		}
-		rates["p"] = rates["p"].Add(writeRate.Mul(weight.Sub(decimal.NewFromInt(1))))
+		openAIBound := rates["cr"].Add(decimal.Max(rates["p"], decimal.Max(rates["cc"], cc12hRate)))
+		return nativeRates{
+			"p": decimal.Max(cc1hRate, openAIBound),
+			"c": rates["c"],
+		}
 	case "image_generation":
 		if !rates["image_count"].IsPositive() {
 			return nil

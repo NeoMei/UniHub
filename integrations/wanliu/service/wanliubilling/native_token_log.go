@@ -33,7 +33,7 @@ func (c *Client) relayUsageHistory(ctx context.Context, requiredID string, probe
 	for {
 		cache.Lock()
 		age := time.Since(cache.loaded)
-		reuse := age < 2*time.Second || probe && age < 5*time.Minute
+		reuse := age < 2*time.Second || probe && age < 15*time.Minute
 		if requiredID != "" && !reuse {
 			for _, r := range cache.records {
 				if r.RequestID == requiredID && r.Type == 2 {
