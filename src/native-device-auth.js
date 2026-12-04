@@ -292,13 +292,7 @@ export function registerNativeDeviceAuth(app, pool, {
       return sendError(reply, invalid());
     }
     const trimmedIdentifier = rawIdentifier.trim();
-    const requestedType = body.identifierType ?? (
-      trimmedIdentifier.includes('@')
-        ? 'email'
-        : /^[+\d][\d\s\-()]{6,31}$/.test(trimmedIdentifier)
-          ? 'phone'
-          : 'username'
-    );
+    const requestedType = body.identifierType ?? (trimmedIdentifier.includes('@') ? 'email' : 'username');
     if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
     const identifier = normalizeIdentifier(requestedType, rawIdentifier, region);
     if (!identifier.ok) return sendError(reply, invalid());
