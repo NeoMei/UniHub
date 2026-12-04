@@ -41,7 +41,7 @@ export function registerOperatorDirectory(app, pool, auth, isPlatformOperator, c
       const search = searchTerm(request.query.q);
       if (search === null) return reply.code(400).send({ error: 'invalid_user_search' });
       const { rows } = await pool.query(`
-        SELECT u.id, u.name, u.email,
+        SELECT u.id, u.name, u.email, u.phone,
           EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id AND i.issuer = $1
             AND i.subject = ANY($2::text[])) AS "platformOperator",
           ARRAY(SELECT o.app_id FROM app_operators o WHERE o.user_id = u.id ORDER BY o.app_id) AS "operatorAppIds",
@@ -49,9 +49,9 @@ export function registerOperatorDirectory(app, pool, auth, isPlatformOperator, c
             FROM enterprise_members m JOIN accounts a ON a.id = m.account_id
             WHERE m.user_id = u.id AND a.kind = 'enterprise' ORDER BY a.name, a.id) AS memberships
         FROM (
-          SELECT id, name, email FROM users
+          SELECT id, name, email, phone FROM users
           WHERE id = $4::uuid OR ($4 IS NULL AND
-            ($3 = '' OR strpos(lower(name), lower($3)) > 0 OR strpos(lower(email), lower($3)) > 0))
+            ($3 = '' OR strpos(lower(name), lower($3)) > 0 OR strpos(lower(email), lower($3)) > 0 OR strpos(lower(phone), lower($3)) > 0))
           ORDER BY id LIMIT $5 OFFSET $6
         ) u ORDER BY u.id`,
       [issuer?.href, [...(operatorSubjects ?? [])], search, isUuid(search) ? search : null, pageSize + 1, (page - 1) * pageSize]);

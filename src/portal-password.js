@@ -49,6 +49,11 @@
       raw.push(trimmed);
       var segs = trimmed.split(/[._+-]+/);
       for (var j = 0; j < segs.length; j += 1) raw.push(segs[j]);
+      var digits = trimmed.replace(/[\s\-()+]+/g, '');
+      if (/^\d{7,15}$/.test(digits)) {
+        raw.push(digits);
+        if (/^861[3-9]\d{9}$/.test(digits)) raw.push(digits.slice(2));
+      }
     }
     var seen = Object.create(null);
     var out = [];

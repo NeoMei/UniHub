@@ -4,7 +4,7 @@ import {
 import { CookieJar } from 'tough-cookie';
 import { accountContext } from './accounts.js';
 import { isUuid, transaction } from './database.js';
-import { readSession } from './identity.js';
+import { maskPhoneDisplay, readSession } from './identity.js';
 import {
   authenticateWithLogto, completeVerificationCodeFlow, ExperienceError, fetchSignInExperience,
   normalizeIdentifier, resendVerificationCode, startVerificationCodeFlow, verifyMfaWithLogto,
@@ -123,7 +123,7 @@ async function sessionResponse(pool, { appId, sessionId }) {
   const authorizationId = await transaction(pool, db => createPending(db, { appId, sessionId }));
   return {
     status: 'account_required', authorizationId,
-    user: { id: session.userId, name: session.name, email: session.email },
+    user: { id: session.userId, name: session.name, email: session.email, phone: session.phone ?? '' },
     accounts: context.accounts.map(({ id, name, kind }) => ({ id, name, kind })),
   };
 }
@@ -194,8 +194,10 @@ async function exchangeForSession({ target, attempt, issuer, exchangeAuthorizati
     throw new NativeError(502, { error: 'interaction_required' });
   }
   const name = [claims.name, claims.username, claims.preferred_username].find(value => typeof value === 'string' && value.trim()) ?? '';
+  const phone = typeof claims.phone_number === 'string' ? claims.phone_number : '';
   return createPortalSession({
-    issuer: claims.iss, subject: claims.sub, name, email: claims.email ?? '', fallbackName: claims.email ?? claims.phone_number ?? '',
+    issuer: claims.iss, subject: claims.sub, name, email: claims.email ?? '', phone,
+    fallbackName: claims.email || maskPhoneDisplay(phone) || '',
     csrf: secret(), lifetime: sessionLifetime,
   });
 }
@@ -289,7 +291,8 @@ export function registerNativeDeviceAuth(app, pool, {
     if (body.identifierType !== undefined && !['email', 'username', 'phone'].includes(body.identifierType)) {
       return sendError(reply, invalid());
     }
-    const requestedType = body.identifierType ?? (rawIdentifier.includes('@') ? 'email' : 'username');
+    const trimmedIdentifier = rawIdentifier.trim();
+    const requestedType = body.identifierType ?? (trimmedIdentifier.includes('@') ? 'email' : 'username');
     if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
     const identifier = normalizeIdentifier(requestedType, rawIdentifier, region);
     if (!identifier.ok) return sendError(reply, invalid());

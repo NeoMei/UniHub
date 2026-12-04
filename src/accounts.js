@@ -17,7 +17,7 @@ const accountQuery = `
 export async function accountContext(pool, session) {
   const { rows: accounts } = await pool.query(`${accountQuery} ORDER BY a.kind DESC, a.name, a.id`, [session.userId]);
   return {
-    user: { id: session.userId, name: session.name, email: session.email },
+    user: { id: session.userId, name: session.name, email: session.email, phone: session.phone ?? '' },
     activeAccountId: session.activeAccountId,
     activeAccount: accounts.find(({ id }) => id === session.activeAccountId) ?? null,
     accounts,

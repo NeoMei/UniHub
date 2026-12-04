@@ -225,6 +225,9 @@ function mapExperienceError(status, payload, { event = 'SignIn', identifierType 
   if (status === 501 || code === 'session.connector_not_found' || code.startsWith('connector.not_found')) {
     return new ExperienceError(502, '认证服务尚未配置对应的邮件或短信发送通道，请联系管理员或改用其他方式。', code);
   }
+  if (code.startsWith('connector.')) {
+    return new ExperienceError(502, '验证码发送失败，请稍后重试或联系管理员检查短信与邮件配置。', code);
+  }
   if (['user.username_already_in_use', 'user.identity_already_in_use'].includes(code)) {
     return new ExperienceError(422, '该用户名已被使用。', code);
   }
@@ -256,13 +259,25 @@ function mapExperienceError(status, payload, { event = 'SignIn', identifierType 
     const label = identifierType === 'email' ? '邮箱' : identifierType === 'phone' ? '手机号' : '用户名';
     return new ExperienceError(422, `${label}或密码不匹配，请核对后重试。`, code);
   }
-  if (code === 'user.user_not_exist' && event === 'ForgotPassword') {
+  if (code === 'user.user_not_exist' && (event === 'ForgotPassword' || event === 'SignIn')) {
+    if (identifierType === 'phone') {
+      return new ExperienceError(422, '未找到该手机号对应的账号，请确认输入是否正确或先注册新账号。', code);
+    }
+    if (identifierType === 'email') {
+      return new ExperienceError(422, '未找到该邮箱对应的账号，请确认输入是否正确或先注册新账号。', code);
+    }
     return new ExperienceError(422, '未找到该账号，请确认输入是否正确或先注册新账号。', code);
   }
   if (status >= 400 && status < 500) {
     if (mfa) return new ExperienceError(422, '两步验证码或备用码无效，请重试。', code);
-    if (event === 'Register') return new ExperienceError(422, '注册未完成，请检查用户名和密码是否符合要求。', code);
+    if (event === 'Register') {
+      if (identifierType === 'phone') return new ExperienceError(422, '注册未完成，请检查手机号、验证码和密码是否符合要求。', code);
+      if (identifierType === 'email') return new ExperienceError(422, '注册未完成，请检查邮箱、验证码和密码是否符合要求。', code);
+      return new ExperienceError(422, '注册未完成，请检查用户名和密码是否符合要求。', code);
+    }
     if (event === 'ForgotPassword') return new ExperienceError(422, '密码重置未完成，请检查验证码和新密码后重试。', code);
+    if (identifierType === 'phone') return new ExperienceError(422, '登录未完成，请检查手机号和验证码或密码。', code);
+    if (identifierType === 'email') return new ExperienceError(422, '登录未完成，请检查邮箱和验证码或密码。', code);
     return new ExperienceError(422, '登录未完成，请检查用户名和密码。', code);
   }
   return upstreamError();

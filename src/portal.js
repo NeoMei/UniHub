@@ -149,9 +149,9 @@ ${accounts.length > 1 ? `<label for="payer">设备付款账户</label>${payerSel
     brand: deviceBrand, title: '确认设备授权 · 犇马', heading: '确认设备授权',
     bodyHtml: `<dl>
 <dt>应用</dt><dd>${escape(challenge.appName)}</dd><dt>设备码</dt><dd><strong>${escape(userCode)}</strong></dd>
-<dt>登录用户</dt><dd>${escape(user.name || user.id)} ${escape(user.email)}</dd>
+<dt>登录用户</dt><dd>${escape(user.name || user.id)}${user.email ? ` ${escape(user.email)}` : ''}</dd>
 <dt>付款账户</dt><dd>${escape(payerLabel(account))}<br><small>${escape(account.id)}</small></dd>
-</dl><p>授权后，应用可以读取你的姓名、邮箱、钱包余额、积分、会员和订单，并按你在该账户的权限发起充值和购买。</p>
+</dl><p>授权后，应用可以读取你的姓名、邮箱或手机号、钱包余额、积分、会员和订单，并按你在该账户的权限发起充值和购买。</p>
 <p>请确认此设备码与犇马中显示的一致。</p>
 ${form}<input type="hidden" name="userCode" value="${escape(userCode)}">
 <input type="hidden" name="accountId" value="${escape(account.id)}">
@@ -252,7 +252,7 @@ function passwordRuleItems(policy) {
     items.push({ rule: 'sequence', state: 'idle', text: '不包含连续或重复的字符组合（如 123、abc、aaa、qwerty）' });
   }
   if (normalized.rejectUserInfo) {
-    items.push({ rule: 'userInfo', state: 'idle', text: '不包含账号或邮箱前缀信息' });
+    items.push({ rule: 'userInfo', state: 'idle', text: '不包含账号、邮箱前缀或手机号信息' });
   }
   if (normalized.rejectPwned) {
     items.push({ rule: 'pwned', state: 'info', text: '不能使用常见已泄露密码（提交时自动校验）' });
@@ -352,6 +352,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
   const alertsHtml = `${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message && field !== 'password' ? `<p role="alert">${escape(message)}</p>` : ''}`;
   const inputName = identifierType === 'username' ? 'username' : 'identifier';
   const inputPlaceholder = identifierType === 'phone' ? phonePlaceholder : meta.placeholder;
+  const consentAccountLabel = identifierType === 'phone' ? '手机号' : identifierType === 'email' ? '邮箱' : '账号信息';
 
   let formHtml;
   if (useCodeFlow) {
@@ -362,7 +363,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 <label for="identifier">${escape(meta.label)}</label>
 <input id="identifier" name="identifier" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
 <p class="field-hint">${escape(meta.hint)}</p>
-<small>继续即表示同意 ${escape(brand)} 使用你的基本资料和邮箱识别账号。</small>
+<small>继续即表示同意 ${escape(brand)} 使用你的基本资料和${consentAccountLabel}识别账号。</small>
 <button type="submit">获取验证码</button></form>`;
   } else {
     formHtml = `<form method="post" action="${escape(authFormAction(currentPath, form))}">
@@ -376,7 +377,7 @@ ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.p
 <input id="password" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" required>
 <button type="button" class="password-toggle" data-password-toggle="password" aria-pressed="false">显示</button>
 </div>`}
-<small>继续即表示同意 ${escape(brand)} 使用你的基本资料和邮箱识别账号。</small>
+<small>继续即表示同意 ${escape(brand)} 使用你的基本资料和${consentAccountLabel}识别账号。</small>
 <button type="submit">${registering ? '注册' : '登录'}</button></form>`;
   }
 
