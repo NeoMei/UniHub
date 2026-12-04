@@ -329,3 +329,16 @@ func TestProStreamForwardsContentBeforeUsage(t *testing.T) {
 	require.NotContains(t, string(tail), "[DONE]")
 	require.Equal(t, proCounts{input: 5, output: 1, miss: 5}, <-counts)
 }
+
+func TestParseProChatToolTemplateOverhead(t *testing.T) {
+	body := []byte(`{"model":"deepseek-flash","max_tokens":32768,"tools":[{"type":"function","function":{"name":"ping","description":"Returns pong","parameters":{"type":"object","properties":{}}}}],"tool_choice":"auto","messages":[{"role":"user","content":"Reply with OK (do not call tools)."}]}`)
+	chat, err := parseProChat(body)
+	require.NoError(t, err)
+	chat.model = deepSeekFlash
+	// DeepSeek official injects ~200+ template tokens when tools are enabled,
+	// producing prompt_tokens=278 for this exact minimal payload.
+	require.GreaterOrEqual(t, chat.inputBound, 278)
+	counts, err := readProFrame([]byte(`{"model":"deepseek-flash","usage":{"prompt_tokens":278,"completion_tokens":14,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":278}}`), chat)
+	require.NoError(t, err)
+	require.Equal(t, proCounts{input: 278, output: 14, hit: 0, miss: 278}, counts)
+}
