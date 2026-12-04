@@ -601,6 +601,15 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
           const isCurrent = currentSub?.tierId === card.tierId;
           const canRenewAtDiscount = card.productType === 'membership' && card.rule.recurringPriceMinor != null;
           const autoRenew = canRenewAtDiscount && renewCardId === card.cardId;
+          const hasMemberPackDiscount = card.productType === 'credit_pack'
+            && card.rule.memberPriceMinor != null
+            && card.rule.memberPriceMinor < card.rule.priceMinor;
+          const memberDiscountText = hasMemberPackDiscount && card.rule.priceMinor > 0
+            ? `${Number(((card.rule.memberPriceMinor * 10) / card.rule.priceMinor).toFixed(1))} 折`
+            : null;
+          const displayPriceMinor = card.productType === 'credit_pack'
+            ? (currentSub && hasMemberPackDiscount ? card.rule.memberPriceMinor : card.rule.priceMinor)
+            : (autoRenew ? card.rule.recurringPriceMinor : card.rule.priceMinor);
           const isHandoffProduct = handoff?.action === 'checkout'
             && (card.tierId === handoff.tierId || card.cardId === handoff.skuId);
           const canUpgrade = Boolean(
@@ -616,15 +625,30 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-base font-bold text-[#142B35]">{card.display.name}</span>
                   {isCurrent && <span className="rounded-full bg-[#35C4A3]/20 px-2.5 py-0.5 text-xs font-semibold text-[#087F8C]">当前套餐</span>}
+                  {hasMemberPackDiscount && currentSub && memberDiscountText && (
+                    <span className="rounded-full bg-[#35C4A3]/20 px-2.5 py-0.5 text-xs font-semibold text-[#087F8C]">
+                      会员 {memberDiscountText}
+                    </span>
+                  )}
                   {isHandoffProduct && <span className="rounded-full bg-[#087F8C]/10 px-2.5 py-0.5 text-xs font-semibold text-[#087F8C]">本次交接商品</span>}
                 </div>
                 <p className="text-xs text-[#142B35]/70">{card.display.description}</p>
                 <div className="pt-1 text-2xl font-bold tabular-nums text-[#087F8C]">
-                  {formatMoney(autoRenew ? card.rule.recurringPriceMinor : card.rule.priceMinor, session.currency)}
+                  {formatMoney(displayPriceMinor, session.currency)}
+                  {hasMemberPackDiscount && currentSub && (
+                    <span className="ml-2 text-sm font-normal text-[#142B35]/45 line-through">
+                      {formatMoney(card.rule.priceMinor, session.currency)}
+                    </span>
+                  )}
                   <span className="text-xs font-normal text-[#142B35]/60">
                     {card.productType === 'credit_pack' ? (card.rule.validMonths ? ' / ' + card.rule.validMonths + ' 个月' : ' / ' + card.rule.validDays + ' 天') : ` / ${card.rule.billingCycle === 'yearly' ? '年' : '月'}`}
                   </span>
                 </div>
+                {hasMemberPackDiscount && !currentSub && (
+                  <p className="text-xs font-medium text-[#087F8C]">
+                    升级会员仅需 {formatMoney(card.rule.memberPriceMinor, session.currency)}{memberDiscountText ? `（${memberDiscountText}）` : ''}
+                  </p>
+                )}
                 {canRenewAtDiscount && (!currentSub || canUpgrade) && (
                   <label className="flex items-center gap-2 text-sm">
                     <input type="checkbox" checked={autoRenew}

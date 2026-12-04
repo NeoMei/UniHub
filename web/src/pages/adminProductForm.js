@@ -8,7 +8,12 @@ export const byRank = (a, b) => a.tierRank - b.tierRank || a.id.localeCompare(b.
 export function priceLabel(card, kind, currency) {
   if (card.rule.priceMinor == null) return '待填写售价';
   const price = formatMoney(card.rule.priceMinor, currency);
-  if (card.productType === 'credit_pack') return price + ' · 一次性';
+  if (card.productType === 'credit_pack') {
+    if (card.rule.memberPriceMinor != null && card.rule.memberPriceMinor < card.rule.priceMinor) {
+      return `${price}（会员 ${formatMoney(card.rule.memberPriceMinor, currency)}）· 一次性`;
+    }
+    return price + ' · 一次性';
+  }
   return price + (kind === 'enterprise' ? ' / 席 / ' : ' / ') + (card.rule.billingCycle === 'yearly' ? '年' : '月');
 }
 
@@ -34,6 +39,7 @@ export function toProductForm(card) {
   return {
     productType: card.productType, tierId: card.tierId ?? '', tierRank: String(card.tierRank ?? 0),
     price: moneyText(rule.priceMinor), recurringPrice: moneyText(rule.recurringPriceMinor),
+    memberPrice: moneyText(rule.memberPriceMinor),
     billingCycle: rule.billingCycle ?? 'monthly', baseCredits: String(rule.baseCredits ?? ''),
     bonusCredits: String(rule.bonusCredits ?? 0), carryoverPolicy: rule.carryoverPolicy ?? 'expire_each_cycle',
     downgradePolicy: rule.downgradePolicy ?? 'period_end', packEligibility: rule.packEligibility ?? 'active_member',
@@ -77,6 +83,14 @@ export function readProductForm(form, accountKind) {
     else errors.packEligibility = '最低会员档位须在积分包上配置，请清除会员卡上的旧门槛。';
   }
   if (form.productType === 'credit_pack') {
+    if (form.memberPrice?.trim()) {
+      const memberPrice = parseMoney(form.memberPrice.trim());
+      if (memberPrice == null || (priceMinor != null && memberPrice > priceMinor)) {
+        errors.memberPrice = '会员专享价须为有效金额，且不超过原价';
+      } else {
+        rule.memberPriceMinor = memberPrice;
+      }
+    }
     rule.packCredits = integer('packCredits', '到账积分', 1);
     if (form.validityUnit === 'months') rule.validMonths = integer('validDays', '有效期（月）', 1, 120);
     else rule.validDays = integer('validDays', '有效期（天）', 1, 3650);

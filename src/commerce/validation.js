@@ -85,6 +85,10 @@ export function subscriptionPriceMinor(rule, autoRenew) {
   return autoRenew && rule.recurringPriceMinor != null ? rule.recurringPriceMinor : rule.priceMinor;
 }
 
+export function creditPackPriceMinor(rule, hasActiveMembership) {
+  return hasActiveMembership && rule.memberPriceMinor != null ? rule.memberPriceMinor : rule.priceMinor;
+}
+
 export function validateProductRule(productType, rule) {
   if (!PRODUCT_TYPES.has(productType) || !rule || typeof rule !== 'object' || Array.isArray(rule)) return null;
   const priceMinor = rule.priceMinor;
@@ -94,14 +98,16 @@ export function validateProductRule(productType, rule) {
   if (!eligibility) return null;
 
   if (productType === 'credit_pack') {
-    const { packCredits, validDays, validMonths } = rule;
+    const { packCredits, validDays, validMonths, memberPriceMinor } = rule;
     if (!Number.isSafeInteger(packCredits) || packCredits <= 0) return null;
+    if (memberPriceMinor != null && (!Number.isSafeInteger(memberPriceMinor) || memberPriceMinor < 0 || memberPriceMinor > priceMinor)) return null;
+    const memberPrice = memberPriceMinor == null ? {} : { memberPriceMinor };
     if (validMonths != null) {
       if (validDays != null || !Number.isSafeInteger(validMonths) || validMonths < 1 || validMonths > 120) return null;
-      return { priceMinor, packCredits, validMonths, ...eligibility };
+      return { priceMinor, ...memberPrice, packCredits, validMonths, ...eligibility };
     }
     if (!Number.isSafeInteger(validDays) || validDays < 1 || validDays > 3650) return null;
-    return { priceMinor, packCredits, validDays, ...eligibility };
+    return { priceMinor, ...memberPrice, packCredits, validDays, ...eligibility };
   }
 
   const { recurringPriceMinor } = rule;

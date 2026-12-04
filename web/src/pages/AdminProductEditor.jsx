@@ -88,6 +88,7 @@ export function ProductEditor({ card, form, errors, showErrors, fieldErrors, dir
           {!pack && field('billingCycle', '计费账期', { options: billingCycles })}
           {field('price', '售价（' + currency + (enterprise && !pack ? ' / 席' : '') + '）', { decimal: true })}
           {pack ? <>
+            {field('memberPrice', '会员专享价（可选，' + currency + '）', { decimal: true })}
             {field('packCredits', '到账积分', { numeric: true })}
             {field('validityUnit', '有效期单位', { options: { days: '天', months: '月' } })}
             {field('validDays', '有效期（' + (form.validityUnit === 'months' ? '月' : '天') + '）', { numeric: true })}
