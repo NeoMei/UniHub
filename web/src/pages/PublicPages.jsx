@@ -1,7 +1,7 @@
-import { GatewayEndpoint } from '../components/GatewayEndpoint.jsx';
 import React from 'react';
 import { ArrowRight, CheckCircle2, Globe2, Layers, Shield, Sparkles } from 'lucide-react';
 import { NavLink } from '../components/Layout.jsx';
+export { DocsPage } from './DocsPage.jsx';
 
 export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
   const regionText = regionInfo?.region === 'us' ? '北美服务区 (US · USD)' : '中国大陆服务区 (CN · CNY)';
@@ -53,7 +53,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
                 onNavigate={onNavigate}
                 className="inline-flex items-center gap-2 rounded-xl border border-[#DEE8EC] bg-[#F3F8FA] px-5 py-3 text-sm font-semibold text-[#142B35] hover:border-[#087F8C]"
               >
-                查看 API Key 文档
+                查看应用接入与 API 文档
               </NavLink>
             </div>
           </div>
@@ -125,57 +125,6 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
             ))}
           </div>
         )}
-      </section>
-    </div>
-  );
-}
-
-export function DocsPage() {
-  return (
-    <div className="mx-auto max-w-4xl space-y-8 px-4 py-10 sm:px-6">
-      <div className="space-y-2">
-        <h1 className="text-2xl font-bold text-[#142B35]">开发者接入与 API Key 使用文档</h1>
-        <p className="text-sm text-[#142B35]/75">面向客户端与接入应用：所有模型调用统一携带 UniHub API Key，按授权版本实时扣减对应应用积分池。</p>
-      </div>
-
-      <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
-        <h2 className="text-base font-bold text-[#142B35]">1. 统一鉴权与模型目录</h2>
-        <p className="text-sm text-[#142B35]/75">
-          在「控制台 → API Key」为当前个人账户或已获得应用席位的企业账户创建密钥（格式为 <code className="rounded bg-[#F3F8FA] px-1.5 py-0.5 font-mono text-xs">uh_live_...</code>）。
-        </p>
-        <GatewayEndpoint example />
-      </section>
-
-      <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-3">
-        <h2 className="text-base font-bold text-[#142B35]">2. 云端 API 能力与计量口径</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-[#DEE8EC] text-xs text-[#142B35]/65">
-                <th className="py-2 pr-4">模型标识</th>
-                <th className="py-2 pr-4">云端路由能力</th>
-                <th className="py-2">计量单位与口径</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#DEE8EC]">
-              <tr><td className="py-2.5 pr-4 font-mono text-xs">deepseek-flash</td><td className="py-2.5 pr-4">DeepSeek 4.1 Flash 聊天</td><td>输入与输出 tokens，按缓存命中和时段结算</td></tr>
-              <tr><td className="py-2.5 pr-4 font-mono text-xs">text-embedding-v4</td><td className="py-2.5 pr-4">文本向量化</td><td>1K tokens（按官方输入用量计量）</td></tr>
-              <tr><td className="py-2.5 pr-4 font-mono text-xs">gte-rerank-v2</td><td className="py-2.5 pr-4">语义重排序</td><td>1K tokens（按官方输入计费用量）</td></tr>
-              <tr><td className="py-2.5 pr-4 font-mono text-xs">doubao-seedream-5-5-261028</td><td className="py-2.5 pr-4">Seedream 5.5 图像生成</td><td>张（按实际成功生成张数结算）</td></tr>
-              <tr><td className="py-2.5 pr-4 font-mono text-xs">qwen3-vl-embedding</td><td className="py-2.5 pr-4">多模态向量</td><td>1K tokens（区分文本与视觉 Token）</td></tr>
-              <tr><td className="py-2.5 pr-4 font-mono text-xs">PaddleOCR-VL-1.6</td><td className="py-2.5 pr-4">文档解析（百度云 API）</td><td>页（按成功解析页数与官方单价结算）</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-2">
-        <h2 className="text-base font-bold text-[#142B35]">3. 常见业务响应码</h2>
-        <ul className="list-disc space-y-1.5 pl-5 text-sm text-[#142B35]/75">
-          <li><code className="font-mono text-xs">402 insufficient_credits</code>：积分池不足以覆盖当前请求授权上限（系统直接拒绝，绝不私自截断 <code className="font-mono text-xs">max_tokens</code>）。</li>
-          <li><code className="font-mono text-xs">403 app_seat_required</code>：企业账户成员尚未获配该应用的有效席位，或席位已被管理员收回。</li>
-          <li><code className="font-mono text-xs">409 member_cycle_limit</code>：企业成员已触达当期订阅周期内设定的个人消费上限。</li>
-        </ul>
       </section>
     </div>
   );
