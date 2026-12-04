@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/QuantumNous/new-api/types"
 	"github.com/expr-lang/expr/ast"
 	"github.com/expr-lang/expr/parser"
 	"github.com/shopspring/decimal"
@@ -277,30 +276,15 @@ func (r nativePriceRow) upperRates(operation string) nativeRates {
 		if !rates["p"].IsPositive() || !rates["c"].IsPositive() {
 			return nil
 		}
-		// BuildTieredTokenParams partitions input tokens across prompt, cache
-		// read, and cache write buckets. Unpriced long cache writes (Claude 1h,
-		// OpenAI 12h) fall back to a multiple of cc (or p). Under Anthropic
-		// semantics all buckets are disjoint (p + cr + cc + cc1h = N). Under
-		// OpenAI semantics cc1h is unused, cc and cc12h are disjoint, and
-		// unadjusted prefix counts can report cr alongside cc/cc12h (with p
-		// clamped to 0). Bounding input by max(cc1hEff, cr + max(p, cc, cc12hEff))
-		// covers every valid BuildTieredTokenParams output without summing
-		// mutually exclusive cache tiers.
-		writeRate := rates["cc"]
-		if writeRate.IsZero() {
-			writeRate = rates["p"]
-		}
-		cc1hRate := rates["cc1h"]
-		if cc1hRate.IsZero() {
-			cc1hRate = writeRate.Mul(decimal.NewFromFloat(types.ClaudeCacheCreation1hMultiplier))
-		}
-		cc12hRate := rates["cc12h"]
-		if cc12hRate.IsZero() {
-			cc12hRate = writeRate.Mul(decimal.NewFromFloat(types.OpenAICacheCreation12hMultiplier))
-		}
-		openAIBound := rates["cr"].Add(decimal.Max(rates["p"], decimal.Max(rates["cc"], cc12hRate)))
+		// prepareNativeChat only dispatches OpenAI /v1/chat/completions
+		// payloads and strictly rejects Anthropic cache_control (1h) and OpenAI
+		// prompt_cache_retention (12h), so cc1h and cc12h cannot be triggered.
+		// Standard input tokens partition across prompt (p), cache read (cr),
+		// and short cache write (cc). Because unadjusted OpenAI prefix counts
+		// can report cr alongside cc (with p clamped to 0), bound input by
+		// cr + max(p, cc).
 		return nativeRates{
-			"p": decimal.Max(cc1hRate, openAIBound),
+			"p": rates["cr"].Add(decimal.Max(rates["p"], rates["cc"])),
 			"c": rates["c"],
 		}
 	case "image_generation":

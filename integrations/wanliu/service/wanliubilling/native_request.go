@@ -27,8 +27,8 @@ func estimateTextTokenBound(raw []byte) int64 {
 					j++
 				}
 				length := float64(j - i)
-				if length/3.0 > 1.0 {
-					count += length / 3.0
+				if length/3.8 > 1.0 {
+					count += length / 3.8
 				} else {
 					count += 1.0
 				}
@@ -41,8 +41,8 @@ func estimateTextTokenBound(raw []byte) int64 {
 					j++
 				}
 				length := float64(j - i)
-				if length/2.0 > 1.0 {
-					count += length / 2.0
+				if length/2.5 > 1.0 {
+					count += length / 2.5
 				} else {
 					count += 1.0
 				}
@@ -51,24 +51,24 @@ func estimateTextTokenBound(raw []byte) int64 {
 			}
 			switch b {
 			case '\n':
-				count += 1.0
+				count += 0.5
 			case ' ', '\t', '\r':
-				count += 0.25
+				count += 0.05
 			default:
-				count += 0.85
+				count += 0.65
 			}
 			i++
 			continue
 		}
 		r, size := utf8.DecodeRune(raw[i:])
 		if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x3040 && r <= 0x30FF) || (r >= 0xAC00 && r <= 0xD7A3) {
-			count += 1.5
+			count += 1.15
 		} else {
-			count += 2.0
+			count += 1.8
 		}
 		i += size
 	}
-	est := int64(math.Ceil(count * 1.25))
+	est := int64(math.Ceil(count * 1.15))
 	if est < 1 {
 		est = 1
 	}

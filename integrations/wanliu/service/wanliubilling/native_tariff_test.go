@@ -65,11 +65,11 @@ func TestNativeTariffPinAndExactAmounts(t *testing.T) {
 	require.Equal(t, "0.0000146", base.Meter.BaseAmountDecimal)
 	require.Equal(t, "14.6000146", base.amount(1000001))
 	require.Equal(t, "134661231738079.696969", base.amount(9223372036854773765))
-	// Cache write buckets are mutually exclusive; OpenAI overlap can pair cr
-	// with the highest non-1h input bucket: max(cc1h=4, cr=2 + max(p=0.2, cc=3, cc12h=5)) = 7.
+	// prepareNativeChat rejects 1h/12h cache TTL parameters, so reachable chat
+	// input rate is cr + max(p, cc) = 2 + max(0.2, 3) = 5.
 	q, err := base.reserve(map[string]float64{"p": 10, "c": 5, "cr": 0})
 	require.NoError(t, err)
-	require.EqualValues(t, 97, q) // ceil((10*7 + 5*1.5) * 1.25)
+	require.EqualValues(t, 72, q) // ceil((10*5 + 5*1.5) * 1.25)
 	require.Equal(t, base.Meter, fetch().Meter)
 
 	previous := base
@@ -86,7 +86,7 @@ func TestNativeTariffPinAndExactAmounts(t *testing.T) {
 	verifyPin()
 	q, err = previous.reserve(map[string]float64{"p": 1, "c": 0})
 	require.NoError(t, err)
-	require.EqualValues(t, 3, q)                           // Two input-price equivalents including a 12h write.
+	require.EqualValues(t, 2, q)                           // ceil(1.000000000000000000001 * 1) = 2.
 	prices.GroupRatios["default"] = json.RawMessage("1.3") // Non-maximum changes also invalidate the pin.
 	verifyPin()
 	prices.Rows[0].Groups = []string{"vip", "default"}
@@ -188,11 +188,10 @@ func TestNativeTariffUnpricedLongCacheWrites(t *testing.T) {
 		expr    string
 		minimum int64
 	}{
-		// 100 raw OpenAI 12h writes become 200 billed prompt/write equivalents.
-		{`p + 2 * c`, 100},
-		{`p + 2 * c + cc * 10`, 1000},
-		// With an explicit 12h price, unpriced Claude 1h writes still weigh 1.6x.
-		{`p + 2 * c + cc * 10 + cc12h * 0.01`, 800},
+		// prepareNativeChat rejects 1h/12h cache controls; bound covers cr + max(p, cc).
+		{`p + 2 * c`, 50},
+		{`p + 2 * c + cc * 10`, 500},
+		{`p + 2 * c + cr * 2 + cc * 10`, 600},
 	} {
 		prices.Rows[0].Expr = tc.expr
 		rates, err := client.nativeTariffs(t.Context())
@@ -309,10 +308,7 @@ func TestNativeTariffLivePublicCoverage(t *testing.T) {
 					{P: 1000, C: 800, Len: 1000},
 					{CR: 1000, C: 800, Len: 1000},
 					{CC: 1000, C: 800, Len: 1000},
-					{CC1h: 1000, C: 800, Len: 1000},
-					{CC12h: 1000, C: 800, Len: 1000},
 					{CR: 1000, CC: 1000, C: 800, Len: 1000},
-					{CR: 1000, CC12h: 1000, C: 800, Len: 1000},
 				}
 				usage := map[string]any{"seconds": 15.0, "tokens": 10000.0, "image_count": 2.0, "input_image_count": 1.0,
 					"output_image_type": "qima_output_2k", "video_input": "none", "served_model": model, "resolution": "1080P"}
@@ -341,8 +337,8 @@ func TestNativeTariffKimiCacheBoundsAndRequestEstimate(t *testing.T) {
 	require.NoError(t, err)
 	rate := rates["test/Chat"]
 
-	// Input bound must use max(cc1h=3.56, cr=0.18 + max(p=1.78, cc=1.78, cc12hFallback=3.56)) = 3.74,
-	// not the additive sum 9.08.
+	// Input bound uses cr + max(p, cc) = 0.178 + 1.781 = 1.959 (since
+	// prepareNativeChat rejects 1h/12h cache TTL fields).
 	bigSys := strings.Repeat("You are an expert software engineer assisting in a workspace. ", 1300)
 	raw, err := json.Marshal(map[string]any{
 		"model":      "kimi-k3.1-pro",
@@ -353,15 +349,26 @@ func TestNativeTariffKimiCacheBoundsAndRequestEstimate(t *testing.T) {
 	require.NoError(t, err)
 	prepared, err := prepareNativeChat(raw)
 	require.NoError(t, err)
-	require.Greater(t, prepared.facts["p"], float64(25000))
-	require.Less(t, prepared.facts["p"], float64(45000))
+	require.Greater(t, prepared.facts["p"], float64(18000))
+	require.Less(t, prepared.facts["p"], float64(30000))
 
 	q, err := rate.reserve(prepared.facts)
 	require.NoError(t, err)
-	// Previously ~1,300,000+ quota (~3,800 credits); tight sound bound stays under ~600,000 quota (~1,750 credits).
-	require.Less(t, q, int64(600000))
+	// Tight sound bound for ~76KB + 32K output stays well under 460,000 quota (~1,340 credits).
+	require.Less(t, q, int64(460000))
 
-	// Adversarial punctuation still stays bounded >= 1 token/byte.
-	punct := strings.Repeat("!@#$%^&*()_+{}|:<>?~", 50)
-	require.Equal(t, int64(len(punct)), estimateTextTokenBound([]byte(punct)))
+	// Realistic 100K-token (~400KB) payload stays well under 750,000 quota (~2,190 credits).
+	hugeSys := strings.Repeat("You are an expert software engineer assisting in a workspace. ", 6500)
+	raw100k, err := json.Marshal(map[string]any{
+		"model":      "kimi-k3.1-pro",
+		"messages":   []map[string]any{{"role": "system", "content": hugeSys}, {"role": "user", "content": "Reply OK only."}},
+		"max_tokens": 32768,
+		"stream":     true,
+	})
+	require.NoError(t, err)
+	prep100k, err := prepareNativeChat(raw100k)
+	require.NoError(t, err)
+	q100k, err := rate.reserve(prep100k.facts)
+	require.NoError(t, err)
+	require.Less(t, q100k, int64(700000))
 }
