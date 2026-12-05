@@ -2,7 +2,10 @@ package unihub
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -341,4 +344,28 @@ func TestParseProChatToolTemplateOverhead(t *testing.T) {
 	counts, err := readProFrame([]byte(`{"model":"deepseek-flash","usage":{"prompt_tokens":278,"completion_tokens":14,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":278}}`), chat)
 	require.NoError(t, err)
 	require.Equal(t, proCounts{input: 278, output: 14, hit: 0, miss: 278}, counts)
+}
+
+func TestParseProChatMultimodalImageURL(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, img))
+	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+
+	body := fmt.Sprintf(`{"model":"deepseek-flash","max_tokens":512,"messages":[{"role":"user","content":[{"type":"text","text":"describe this"},{"type":"image_url","image_url":{"url":%q,"detail":"auto"}}]}]}`, dataURI)
+	chat, err := parseProChat([]byte(body))
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, chat.inputBound, 128*128+64)
+	require.Contains(t, string(chat.body), `"type":"image_url"`)
+	require.Contains(t, string(chat.body), `"detail":"auto"`)
+
+	// Reject remote HTTP URLs and tiny <64px images.
+	_, err = parseProChat([]byte(`{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`))
+	require.Error(t, err)
+	small := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	buf.Reset()
+	require.NoError(t, png.Encode(&buf, small))
+	smallURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	_, err = parseProChat([]byte(fmt.Sprintf(`{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":%q}}]}]}`, smallURI)))
+	require.Error(t, err)
 }

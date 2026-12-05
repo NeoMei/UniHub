@@ -169,6 +169,8 @@ func parseProChat(raw []byte) (chat proChat, err error) {
 	if common.Unmarshal(fields["messages"], &messages) != nil || len(messages) == 0 {
 		return chat, invalid
 	}
+	images := 0
+	visionBound := 0
 	for _, msg := range messages {
 		if len(msg) < 2 {
 			return chat, invalid
@@ -237,17 +239,65 @@ func parseProChat(raw []byte) (chat proChat, err error) {
 			}
 			chat.inputBound += len(value)
 		case "array":
-			var parts []map[string]string
-			if common.Unmarshal(content, &parts) != nil || len(parts) == 0 {
+			var rawParts []map[string]json.RawMessage
+			if common.Unmarshal(content, &rawParts) != nil || len(rawParts) == 0 {
 				return chat, invalid
 			}
-			for _, part := range parts {
-				if len(part) != 2 || part["type"] != "text" || part["text"] == "" {
+			sanitized := make([]map[string]any, 0, len(rawParts))
+			for _, part := range rawParts {
+				var kind string
+				if common.Unmarshal(part["type"], &kind) != nil {
 					return chat, invalid
 				}
-				chat.inputBound += 8 + len(part["text"])
+				switch kind {
+				case "text":
+					var text string
+					if len(part) != 2 || common.Unmarshal(part["text"], &text) != nil || text == "" {
+						return chat, invalid
+					}
+					chat.inputBound += 8 + len(text)
+					sanitized = append(sanitized, map[string]any{"type": "text", "text": text})
+				case "image_url":
+					if len(part) != 2 {
+						return chat, invalid
+					}
+					var imgFields map[string]json.RawMessage
+					if common.Unmarshal(part["image_url"], &imgFields) != nil || len(imgFields) == 0 || len(imgFields) > 2 {
+						return chat, invalid
+					}
+					for k := range imgFields {
+						if k != "url" && k != "detail" {
+							return chat, invalid
+						}
+					}
+					var imageURL string
+					if common.Unmarshal(imgFields["url"], &imageURL) != nil || imageURL == "" {
+						return chat, invalid
+					}
+					imgOut := map[string]string{"url": imageURL}
+					if detailRaw, ok := imgFields["detail"]; ok {
+						var detail string
+						if common.Unmarshal(detailRaw, &detail) != nil || (detail != "auto" && detail != "low" && detail != "high") {
+							return chat, invalid
+						}
+						imgOut["detail"] = detail
+					}
+					images++
+					if images > maxMultimodalImages {
+						return chat, invalid
+					}
+					tokens, vErr := visionReservation(imageURL)
+					if vErr != nil {
+						return chat, invalid
+					}
+					visionBound += int(tokens)
+					chat.inputBound += int(tokens)
+					sanitized = append(sanitized, map[string]any{"type": "image_url", "image_url": imgOut})
+				default:
+					return chat, invalid
+				}
 			}
-			msg["content"], err = common.Marshal(parts)
+			msg["content"], err = common.Marshal(sanitized)
 			if err != nil {
 				return chat, err
 			}
@@ -259,7 +309,7 @@ func parseProChat(raw []byte) (chat proChat, err error) {
 	if err != nil {
 		return chat, err
 	}
-	if chat.inputBound > proInputLimit {
+	if chat.inputBound-visionBound > proInputLimit || int64(chat.inputBound) > maxReservationQuantity {
 		return chat, errors.New("input_too_large")
 	}
 	if n, ok := fields["n"]; ok && string(n) != "1" {
