@@ -65,11 +65,15 @@ func TestNativeTariffPinAndExactAmounts(t *testing.T) {
 	require.Equal(t, "0.0000146", base.Meter.BaseAmountDecimal)
 	require.Equal(t, "14.6000146", base.amount(1000001))
 	require.Equal(t, "134661231738079.696969", base.amount(9223372036854773765))
-	// prepareNativeChat rejects 1h/12h cache TTL parameters, so reachable chat
-	// input rate is cr + max(p, cc) = 2 + max(0.2, 3) = 5.
-	q, err := base.reserve(map[string]float64{"p": 10, "c": 5, "cr": 0})
+	// When p + c <= 100, len <= 100 is guaranteed so only the small tier
+	// (p*0.1 + c*1) applies; above 100, the larger tier (cr + max(p, cc) = 5,
+	// c = 1.5) bounds the hold while still excluding rejected 1h/12h cache keys.
+	qSmall, err := base.reserve(map[string]float64{"p": 10, "c": 5, "cr": 0})
 	require.NoError(t, err)
-	require.EqualValues(t, 72, q) // ceil((10*5 + 5*1.5) * 1.25)
+	require.EqualValues(t, 8, qSmall) // ceil((10*0.1 + 5*1) * 1.25) = ceil(7.5) = 8
+	qLarge, err := base.reserve(map[string]float64{"p": 90, "c": 20, "cr": 0})
+	require.NoError(t, err)
+	require.EqualValues(t, 600, qLarge) // ceil((90*5 + 20*1.5) * 1.25) = 600
 	require.Equal(t, base.Meter, fetch().Meter)
 
 	previous := base
@@ -84,7 +88,7 @@ func TestNativeTariffPinAndExactAmounts(t *testing.T) {
 	// A price just above an integer must round upwards even when float64 loses the increment.
 	prices.GroupRatios["vip"] = json.RawMessage("2")
 	verifyPin()
-	q, err = previous.reserve(map[string]float64{"p": 1, "c": 0})
+	q, err := previous.reserve(map[string]float64{"p": 1, "c": 0})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, q)                           // ceil(1.000000000000000000001 * 1) = 2.
 	prices.GroupRatios["default"] = json.RawMessage("1.3") // Non-maximum changes also invalidate the pin.
@@ -371,4 +375,81 @@ func TestNativeTariffKimiCacheBoundsAndRequestEstimate(t *testing.T) {
 	q100k, err := rate.reserve(prep100k.facts)
 	require.NoError(t, err)
 	require.Less(t, q100k, int64(700000))
+}
+
+func TestNativeTariffLenTieredQwenVLPreHold(t *testing.T) {
+	status := nativeTestStatus
+	prices := nativeTestPricing(`len <= 32768 ? tier("32K", p * 0.136986301369863 + c * 1.36986301369863 + cc * 0.171232876712329 + cr * 0.0273972602739726) : len <= 131072 ? tier("128K", p * 0.205479452054795 + c * 2.05479452054795 + cc * 0.256849315068493 + cr * 0.0410958904109589) : tier("256K", p * 0.410958904109589 + c * 4.10958904109589 + cc * 0.513698630136986 + cr * 0.0821917808219178)`)
+	client := nativeTestClient(t, &prices, &status)
+	rates, err := client.nativeTariffs(t.Context())
+	require.NoError(t, err)
+	rate := rates["test/Chat"]
+
+	q32k, err := rate.reserve(map[string]float64{"p": 5000, "c": 4096})
+	require.NoError(t, err)
+	q128k, err := rate.reserve(map[string]float64{"p": 50000, "c": 4096})
+	require.NoError(t, err)
+	q256k, err := rate.reserve(map[string]float64{"p": 150000, "c": 4096})
+	require.NoError(t, err)
+
+	// 32K tier must NOT pay the 3x 256K tier rate on small requests.
+	require.Less(t, q32k, int64(9000))
+	require.Less(t, q32k, q128k)
+	require.Less(t, q128k, q256k)
+}
+
+func TestRatesForPublishedCatalogRetainsVerifiedRatesDuringTransientProbeFailure(t *testing.T) {
+	status := nativeTestStatus
+	prices := nativeTestPricing(`tier("standard", p * 0.2 + c * 1.0)`)
+	failPricing := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(status))
+	})
+	mux.HandleFunc("GET /api/pricing", func(w http.ResponseWriter, r *http.Request) {
+		if failPricing {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(&prices)
+	})
+	mux.HandleFunc("GET /api/log/self", func(w http.ResponseWriter, r *http.Request) {
+		if failPricing {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"data":{"total":0,"items":[]}}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	client := NewClient(Config{
+		UpstreamBaseURL:  srv.URL,
+		NativeUsageToken: "test-usage-token",
+		Currency:         "CNY",
+		Region:           "cn",
+	})
+	initial, statusStr := client.availableNativeRates(t.Context())
+	require.Equal(t, "ready", statusStr)
+	require.Contains(t, initial, "test/Chat")
+	published := []CatalogModel{{
+		ModelID: "test/Chat",
+		Routes: []CatalogRoute{{
+			RouteID:           initial["test/Chat"].Meter.RouteID,
+			Operation:         "chat",
+			MeterVersion:      nativeQuotaMeter,
+			RouterRateVersion: initial["test/Chat"].Meter.RouterRateVersion,
+		}},
+	}}
+
+	// Expire normal TTL, trigger transient 429 on probe, and verify the
+	// version-pinned tariff is retained within the grace window.
+	failPricing = true
+	client.mu.Lock()
+	client.nativeRatesReadAt = client.nativeRatesReadAt.Add(-2 * publishedNativeRatesTTL)
+	client.mu.Unlock()
+
+	got := client.ratesForPublishedCatalog(t.Context(), published)
+	require.Contains(t, got, "test/Chat")
+	require.Equal(t, initial["test/Chat"].Meter.RouterRateVersion, got["test/Chat"].Meter.RouterRateVersion)
 }

@@ -96,28 +96,58 @@ func (c *Client) availableNativeRates(ctx context.Context) (map[string]nativeTar
 	return rates, status
 }
 
+const (
+	publishedNativeRatesTTL      = 60 * time.Second
+	publishedNativeRatesGraceTTL = 5 * time.Minute
+)
+
+func nativeRatesMatchCatalog(rates map[string]nativeTariff, models []CatalogModel) bool {
+	if len(rates) == 0 {
+		return false
+	}
+	for _, model := range models {
+		for _, route := range model.Routes {
+			if route.MeterVersion == nativeQuotaMeter && rates[model.ModelID].Meter.RouterRateVersion != route.RouterRateVersion {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // UniHub has just intersected the published app snapshot with the wholesale
 // catalog. Reuse the exact immutable tariffs from that read when this instance
 // served it. Another instance or a different version causes a fresh read.
+// Serialize refreshes so concurrent bursts do not stampede /api/log/self and
+// trigger transient rate-limit failures that would masquerade as 403
+// model_not_allowed.
 func (c *Client) ratesForPublishedCatalog(ctx context.Context, models []CatalogModel) map[string]nativeTariff {
 	c.mu.RLock()
 	rates, at := c.lastNativeRates, c.nativeRatesReadAt
 	c.mu.RUnlock()
-	if time.Since(at) < 5*time.Second {
-		matched := true
-		for _, model := range models {
-			for _, route := range model.Routes {
-				if route.MeterVersion == nativeQuotaMeter && rates[model.ModelID].Meter.RouterRateVersion != route.RouterRateVersion {
-					matched = false
-				}
-			}
-		}
-		if matched {
-			return rates
-		}
+	if time.Since(at) < publishedNativeRatesTTL && nativeRatesMatchCatalog(rates, models) {
+		return rates
 	}
-	rates, _ = c.availableNativeRates(ctx)
-	return rates
+	c.nativeRefreshMu.Lock()
+	defer c.nativeRefreshMu.Unlock()
+	c.mu.RLock()
+	rates, at = c.lastNativeRates, c.nativeRatesReadAt
+	c.mu.RUnlock()
+	if time.Since(at) < publishedNativeRatesTTL && nativeRatesMatchCatalog(rates, models) {
+		return rates
+	}
+	fresh, _ := c.availableNativeRates(ctx)
+	if len(fresh) > 0 {
+		return fresh
+	}
+	// If the readiness/pricing probe transiently failed (e.g. upstream 429 or
+	// timeout), keep serving the already-verified, RouterRateVersion-pinned
+	// tariffs within a bounded grace window rather than dropping all native
+	// models into spurious 403 model_not_allowed responses.
+	if time.Since(at) < publishedNativeRatesGraceTTL && nativeRatesMatchCatalog(rates, models) {
+		return rates
+	}
+	return fresh
 }
 
 func (c *Client) nativeReceipt(ctx context.Context, model, id string) (nativeReceipt, error) {
