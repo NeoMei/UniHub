@@ -23,19 +23,48 @@ import (
 // For a conditional, each coefficient can come from the more expensive branch.
 type nativeRates map[string]decimal.Decimal
 
+type nativeLenTier struct {
+	maxLen    decimal.Decimal
+	inclusive bool
+	rates     nativeRates
+}
+
 type nativeTariff struct {
 	Meter     routeMeter
 	unitPrice decimal.Decimal
 	rates     nativeRates
+	lenTiers  []nativeLenTier
 }
 
 func (t nativeTariff) amount(quota int64) string {
 	return t.unitPrice.Mul(decimal.NewFromInt(quota)).String()
 }
 
+func (t nativeTariff) activeRates(facts map[string]float64) nativeRates {
+	if len(t.lenTiers) == 0 {
+		return t.rates
+	}
+	p, pOK := facts["p"]
+	c, cOK := facts["c"]
+	if !pOK || !cOK || math.IsNaN(p) || math.IsNaN(c) || p < 0 || c < 0 ||
+		p > 1<<53-1 || c > 1<<53-1 || p != math.Trunc(p) || c != math.Trunc(c) {
+		return t.rates
+	}
+	// Actual provider `len` (prompt_tokens, or even total_tokens) is strictly
+	// upper-bounded by p + c (prompt upper bound + hard max_tokens cap).
+	lenBound := decimal.NewFromFloat(p).Add(decimal.NewFromFloat(c))
+	for _, tier := range t.lenTiers {
+		if (tier.inclusive && lenBound.LessThanOrEqual(tier.maxLen)) ||
+			(!tier.inclusive && lenBound.LessThan(tier.maxLen)) {
+			return tier.rates
+		}
+	}
+	return t.rates
+}
+
 func (t nativeTariff) reserve(facts map[string]float64) (int64, error) {
 	quota := decimal.Zero
-	for dimension, rate := range t.rates {
+	for dimension, rate := range t.activeRates(facts) {
 		fact := dimension
 		switch dimension {
 		case "cr", "cc", "cc1h", "cc12h":
@@ -153,7 +182,7 @@ func (c *Client) nativeTariffs(ctx context.Context) (map[string]nativeTariff, er
 			continue
 		}
 		operation := row.operation(prices.Endpoints)
-		rates := row.upperRates(operation)
+		rates, lenTiers := row.upperRatesWithLenTiers(operation)
 		if len(rates) == 0 {
 			continue
 		}
@@ -163,6 +192,11 @@ func (c *Client) nativeTariffs(ctx context.Context) (map[string]nativeTariff, er
 		}
 		for key, rate := range rates {
 			rates[key] = rate.Mul(scale)
+		}
+		for i := range lenTiers {
+			for key, rate := range lenTiers[i].rates {
+				lenTiers[i].rates[key] = rate.Mul(scale)
+			}
 		}
 		slices.Sort(row.Groups)
 		slices.Sort(row.Endpoints)
@@ -181,7 +215,7 @@ func (c *Client) nativeTariffs(ctx context.Context) (map[string]nativeTariff, er
 				MeterVersion: "m_native_quota_v1", RouterRateVersion: hex.EncodeToString(digest[:]),
 				BaseAmountDecimal: unitPrice.String(),
 			},
-			unitPrice: unitPrice, rates: rates,
+			unitPrice: unitPrice, rates: rates, lenTiers: lenTiers,
 		}
 	}
 	return tariffs, nil
@@ -258,17 +292,12 @@ type nativeBoundExpr struct {
 	op     string
 }
 
-func (r nativePriceRow) upperRates(operation string) nativeRates {
-	if operation == "" {
-		return nil
-	}
-	src := strings.TrimPrefix(r.Expr, "v1:")
-	tree, err := parser.Parse(src)
-	if err != nil {
-		return nil
-	}
-	b := nativeBoundExpr{[]rune(src), r.Schema, operation}
-	rates := b.rates(tree.Node)
+type nativeLenCheck struct {
+	maxLen    decimal.Decimal
+	inclusive bool
+}
+
+func reduceOperationRates(r nativePriceRow, operation string, rates nativeRates) nativeRates {
 	// Require actual charge terms in addition to the relay protocol. A
 	// prompt-only embedding or rerank expression cannot establish chat.
 	switch operation {
@@ -301,6 +330,105 @@ func (r nativePriceRow) upperRates(operation string) nativeRates {
 		}
 	}
 	return rates
+}
+
+func (r nativePriceRow) upperRates(operation string) nativeRates {
+	rates, _ := r.upperRatesWithLenTiers(operation)
+	return rates
+}
+
+func (r nativePriceRow) upperRatesWithLenTiers(operation string) (nativeRates, []nativeLenTier) {
+	if operation == "" {
+		return nil, nil
+	}
+	src := strings.TrimPrefix(r.Expr, "v1:")
+	tree, err := parser.Parse(src)
+	if err != nil {
+		return nil, nil
+	}
+	b := nativeBoundExpr{[]rune(src), r.Schema, operation}
+	// Always validate every branch of the AST globally first.
+	global := reduceOperationRates(r, operation, b.ratesWithLenBound(tree.Node, nil))
+	if len(global) == 0 {
+		return nil, nil
+	}
+	if operation != "chat" {
+		return global, nil
+	}
+	checks := b.collectLenChecks(tree.Node)
+	if len(checks) == 0 {
+		return global, nil
+	}
+	slices.SortFunc(checks, func(a, b nativeLenCheck) int {
+		if cmp := a.maxLen.Cmp(b.maxLen); cmp != 0 {
+			return cmp
+		}
+		if a.inclusive == b.inclusive {
+			return 0
+		}
+		if !a.inclusive {
+			return -1
+		}
+		return 1
+	})
+	tiers := make([]nativeLenTier, 0, len(checks))
+	for _, chk := range checks {
+		if len(tiers) > 0 && tiers[len(tiers)-1].maxLen.Equal(chk.maxLen) && tiers[len(tiers)-1].inclusive == chk.inclusive {
+			continue
+		}
+		tierRates := reduceOperationRates(r, operation, b.ratesWithLenBound(tree.Node, &chk))
+		if len(tierRates) == 0 {
+			continue
+		}
+		tiers = append(tiers, nativeLenTier{maxLen: chk.maxLen, inclusive: chk.inclusive, rates: tierRates})
+	}
+	return global, tiers
+}
+
+func (b nativeBoundExpr) lenUpperBound(n ast.Node) (nativeLenCheck, bool) {
+	c, ok := n.(*ast.BinaryNode)
+	if !ok || (c.Operator != "<=" && c.Operator != "<") {
+		return nativeLenCheck{}, false
+	}
+	id, ok := c.Left.(*ast.IdentifierNode)
+	if !ok || id.Value != "len" {
+		return nativeLenCheck{}, false
+	}
+	threshold, ok := b.number(c.Right)
+	if !ok || !threshold.IsPositive() {
+		return nativeLenCheck{}, false
+	}
+	return nativeLenCheck{maxLen: threshold, inclusive: c.Operator == "<="}, true
+}
+
+func (b nativeBoundExpr) collectLenChecks(n ast.Node) []nativeLenCheck {
+	var out []nativeLenCheck
+	switch a := n.(type) {
+	case *ast.ConditionalNode:
+		if a.Ternary {
+			if chk, ok := b.lenUpperBound(a.Cond); ok {
+				out = append(out, chk)
+			}
+			out = append(out, b.collectLenChecks(a.Exp1)...)
+			out = append(out, b.collectLenChecks(a.Exp2)...)
+		}
+	case *ast.BinaryNode:
+		out = append(out, b.collectLenChecks(a.Left)...)
+		out = append(out, b.collectLenChecks(a.Right)...)
+	default:
+		_, args := nativeCall(n)
+		for _, arg := range args {
+			out = append(out, b.collectLenChecks(arg)...)
+		}
+	}
+	return out
+}
+
+func (chk nativeLenCheck) guarantees(cond nativeLenCheck) bool {
+	if cond.inclusive {
+		return chk.maxLen.LessThanOrEqual(cond.maxLen)
+	}
+	return chk.maxLen.LessThan(cond.maxLen) || (!chk.inclusive && chk.maxLen.Equal(cond.maxLen))
 }
 
 func nativeCall(n ast.Node) (string, []ast.Node) {
@@ -415,15 +543,24 @@ func combineNativeRates(x, y nativeRates, maximum bool) nativeRates {
 // Translate the recognized positive linear price algebra to quota bounds.
 // Unrecognized nodes (including in predicates or unselected branches) reject the row.
 func (b nativeBoundExpr) rates(n ast.Node) nativeRates {
+	return b.ratesWithLenBound(n, nil)
+}
+
+func (b nativeBoundExpr) ratesWithLenBound(n ast.Node, maxLen *nativeLenCheck) nativeRates {
 	switch a := n.(type) {
 	case *ast.ConditionalNode:
 		if a.Ternary && b.condition(a.Cond) {
-			return combineNativeRates(b.rates(a.Exp1), b.rates(a.Exp2), true)
+			if maxLen != nil {
+				if cond, ok := b.lenUpperBound(a.Cond); ok && maxLen.guarantees(cond) {
+					return b.ratesWithLenBound(a.Exp1, maxLen)
+				}
+			}
+			return combineNativeRates(b.ratesWithLenBound(a.Exp1, maxLen), b.ratesWithLenBound(a.Exp2, maxLen), true)
 		}
 	case *ast.BinaryNode:
 		switch a.Operator {
 		case "+":
-			return combineNativeRates(b.rates(a.Left), b.rates(a.Right), false)
+			return combineNativeRates(b.ratesWithLenBound(a.Left, maxLen), b.ratesWithLenBound(a.Right, maxLen), false)
 		case "*":
 			dimension, coefficient := a.Left, a.Right
 			if b.dimension(dimension) == "" {
@@ -437,7 +574,7 @@ func (b nativeBoundExpr) rates(n ast.Node) nativeRates {
 		case "/":
 			divisor, ok := b.number(a.Right)
 			if ok && divisor.Equal(decimal.NewFromInt(1_000_000)) {
-				rates := b.rates(a.Left)
+				rates := b.ratesWithLenBound(a.Left, maxLen)
 				for key, value := range rates {
 					rates[key] = value.Shift(-6)
 				}
@@ -455,10 +592,10 @@ func (b nativeBoundExpr) rates(n ast.Node) nativeRates {
 		switch name {
 		case "tier":
 			if label, ok := args[0].(*ast.StringNode); ok && label.Value != "" {
-				return b.rates(args[1])
+				return b.ratesWithLenBound(args[1], maxLen)
 			}
 		case "max":
-			return combineNativeRates(b.rates(args[0]), b.rates(args[1]), true)
+			return combineNativeRates(b.ratesWithLenBound(args[0], maxLen), b.ratesWithLenBound(args[1], maxLen), true)
 		}
 	}
 	return nil

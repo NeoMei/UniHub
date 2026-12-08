@@ -276,6 +276,7 @@ type Client struct {
 	reconciler        *NativeReconciler
 	lastNativeRates   map[string]nativeTariff
 	nativeRatesReadAt time.Time
+	nativeRefreshMu   sync.Mutex
 	cfg               Config
 	httpClient        *http.Client
 	upstreamClient    *http.Client
