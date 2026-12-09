@@ -579,47 +579,47 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
           </div>
 
           <div className="space-y-2">
-            <dl className="grid gap-4 rounded-xl border border-[#DEE8EC] bg-[#F3F8FA]/70 p-4 text-sm sm:grid-cols-3">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="inline-flex items-center gap-1 text-xs text-[#142B35]/60">
-                    <Mail className="h-3.5 w-3.5 text-[#087F8C]" />
+            <dl className="divide-y divide-[#DEE8EC] rounded-xl border border-[#DEE8EC] bg-[#F3F8FA]/70 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                <div className="min-w-0 space-y-1">
+                  <dt className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[#142B35]/60">
+                    <Mail className="h-3.5 w-3.5 shrink-0 text-[#087F8C]" />
                     绑定邮箱
                   </dt>
-                  <button
-                    type="button"
-                    disabled={busy || bindingBusy}
-                    onClick={() => (bindingType === 'email' ? closeBindingPanel() : openBindingPanel('email'))}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1 text-xs font-medium text-[#087F8C] hover:border-[#087F8C] disabled:opacity-50"
-                  >
-                    <Link2 className="h-3 w-3" />
-                    {profile.email ? '更换邮箱' : '绑定邮箱'}
-                  </button>
+                  <dd className="font-medium text-[#142B35] break-all">{profile.email || '未绑定'}</dd>
                 </div>
-                <dd className="font-medium text-[#142B35] break-all">{profile.email || '未绑定'}</dd>
+                <button
+                  type="button"
+                  disabled={busy || bindingBusy}
+                  onClick={() => (bindingType === 'email' ? closeBindingPanel() : openBindingPanel('email'))}
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium text-[#087F8C] hover:border-[#087F8C] disabled:opacity-50"
+                >
+                  <Link2 className="h-3.5 w-3.5 shrink-0" />
+                  {profile.email ? '更换邮箱' : '绑定邮箱'}
+                </button>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="inline-flex items-center gap-1 text-xs text-[#142B35]/60">
-                    <Smartphone className="h-3.5 w-3.5 text-[#087F8C]" />
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                <div className="min-w-0 space-y-1">
+                  <dt className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[#142B35]/60">
+                    <Smartphone className="h-3.5 w-3.5 shrink-0 text-[#087F8C]" />
                     绑定手机号
                   </dt>
-                  <button
-                    type="button"
-                    disabled={busy || bindingBusy}
-                    onClick={() => (bindingType === 'phone' ? closeBindingPanel() : openBindingPanel('phone'))}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1 text-xs font-medium text-[#087F8C] hover:border-[#087F8C] disabled:opacity-50"
-                  >
-                    <Link2 className="h-3 w-3" />
-                    {maskedPhone ? '更换手机号' : '绑定手机号'}
-                  </button>
+                  <dd className="font-medium text-[#142B35] break-all">{maskedPhone || '未绑定'}</dd>
                 </div>
-                <dd className="font-medium text-[#142B35] break-all">{maskedPhone || '未绑定'}</dd>
+                <button
+                  type="button"
+                  disabled={busy || bindingBusy}
+                  onClick={() => (bindingType === 'phone' ? closeBindingPanel() : openBindingPanel('phone'))}
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium text-[#087F8C] hover:border-[#087F8C] disabled:opacity-50"
+                >
+                  <Link2 className="h-3.5 w-3.5 shrink-0" />
+                  {maskedPhone ? '更换手机号' : '绑定手机号'}
+                </button>
               </div>
 
-              <div className="space-y-2">
-                <dt className="text-xs text-[#142B35]/60">UniHub 用户 ID</dt>
+              <div className="px-4 py-3.5 space-y-1">
+                <dt className="whitespace-nowrap text-xs text-[#142B35]/60">UniHub 用户 ID</dt>
                 <dd className="font-mono text-xs text-[#142B35]/80 break-all">{profile.id || '—'}</dd>
               </div>
             </dl>
