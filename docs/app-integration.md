@@ -724,9 +724,9 @@ Authorization: Bearer <accessToken>
 
 ---
 
-### 5.6 设备端共享用户资料与头像
+### 5.6 设备端共享用户资料、头像与邮箱/手机号同号绑定
 
-UniHub 维护跨应用的统一用户显示名与头像（`profile_version` 递增）：
+UniHub 维护跨应用的统一用户显示名、头像以及同一账号下的邮箱与手机号绑定（`profile_version` 递增；绑定后用户可使用邮箱或手机号任意方式登录同一 UniHub 账号）：
 
 | 接口 | 说明 |
 | --- | --- |
@@ -735,6 +735,11 @@ UniHub 维护跨应用的统一用户显示名与头像（`profile_version` 递�
 | `GET /api/device/profile/avatar` | 返回头像二进制图片（`image/png` 或 `image/jpeg`，`Cache-Control: private, no-store`）；未设置返回 404 `avatar_not_found`。 |
 | `PUT /api/device/profile/avatar` | 上传头像：`{"contentType": "image/png" \| "image/jpeg", "dataBase64": "..."}`。原始字节 ≤ 512 KiB、像素 ≤ 4096×4096，服务端自动按 EXIF 旋转并归一化为 `256×256` sRGB PNG。需 `shareProfile` 权限。 |
 | `DELETE /api/device/profile/avatar` | 清除头像（需 `shareProfile` 权限）。 |
+| `GET /api/device/profile/contact/options` | 返回 `{ email: { value, bound }, phone: { value, masked, bound }, verificationMethods, currentEmail, currentPhoneMasked, canEditProfile }`。 |
+| `POST /api/device/profile/contact/verify-identity/send-code` | 第 1 步（可选）：提交 `{"channel": "email" \| "phone", "flowId"?: "..."}` 向当前已绑定渠道下发身份核验验证码（需 `shareProfile` 权限，60 秒重发冷却）。 |
+| `POST /api/device/profile/contact/verify-identity` | 第 1 步：提交 `{"method": "password", "password": "..."}` 或 `{"method": "code", "flowId": "...", "code": "123456"}`（若触发两步验证返回 `status: "mfa_required"`，再提交 `{"method": "mfa", "flowId", "factor", "code"}`），通过后返回 `{ status: "identity_verified", flowId }`。 |
+| `POST /api/device/profile/contact/bind/send-code` | 第 2 步：提交 `{"flowId": "...", "identifierType": "email" \| "phone", "identifier": "..."}` 向新邮箱/手机号发送验证码；若已被其他账号注册返回 `409 identifier_already_in_use`。 |
+| `POST /api/device/profile/contact/bind/confirm` | 第 2 步确认：提交 `{"flowId": "...", "code": "123456"}`，校验成功后将新邮箱或手机号绑定至当前同一账号并返回最新用户资料。 |
 
 ---
 

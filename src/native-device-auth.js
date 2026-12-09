@@ -4,7 +4,7 @@ import {
 import { CookieJar } from 'tough-cookie';
 import { accountContext } from './accounts.js';
 import { isUuid, transaction } from './database.js';
-import { maskPhoneDisplay, readSession } from './identity.js';
+import { maskPhoneDisplay, readSession, sealSessionOidcTokens } from './identity.js';
 import {
   authenticateWithLogto, completeVerificationCodeFlow, ExperienceError, fetchSignInExperience,
   normalizeIdentifier, resendVerificationCode, startVerificationCodeFlow, verifyMfaWithLogto,
@@ -188,17 +188,23 @@ function sendError(reply, error, options) {
   return sendFailure(reply, experienceFailure(error, options));
 }
 
-async function exchangeForSession({ target, attempt, issuer, exchangeAuthorization, createPortalSession }) {
-  const claims = await exchangeAuthorization({ target, attempt });
+async function exchangeForSession({ target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession }) {
+  const exchanged = await exchangeAuthorization({ target, attempt });
+  const claims = exchanged?.claims ?? exchanged;
+  const oidcTokens = exchanged?.claims ? exchanged.tokens : null;
   if (!claims || claims.iss !== issuer.href || typeof claims.sub !== 'string' || !claims.sub || claims.sub.includes('\0')) {
     throw new NativeError(502, { error: 'interaction_required' });
   }
   const name = [claims.name, claims.username, claims.preferred_username].find(value => typeof value === 'string' && value.trim()) ?? '';
   const phone = typeof claims.phone_number === 'string' ? claims.phone_number : '';
+  const username = [claims.username, claims.preferred_username].find(value => typeof value === 'string' && value.trim()) ?? '';
+  const encryptedOidcTokens = oidcTokens?.accessToken
+    ? sealSessionOidcTokens(sessionKey, { ...oidcTokens, username })
+    : null;
   return createPortalSession({
     issuer: claims.iss, subject: claims.sub, name, email: claims.email ?? '', phone,
     fallbackName: claims.email || maskPhoneDisplay(phone) || '',
-    csrf: secret(), lifetime: sessionLifetime,
+    csrf: secret(), lifetime: sessionLifetime, encryptedOidcTokens,
   });
 }
 
@@ -317,7 +323,7 @@ export function registerNativeDeviceAuth(app, pool, {
         const authorizationId = await transaction(pool, db => createPending(db, { appId: deviceAppId, flow, factors }));
         return { status: 'mfa_required', authorizationId, factors };
       }
-      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, exchangeAuthorization, createPortalSession });
+      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession });
       return await sessionResponse(pool, { appId: deviceAppId, sessionId });
     } catch (error) {
       return sendError(reply, error);
@@ -452,7 +458,7 @@ export function registerNativeDeviceAuth(app, pool, {
       const attempt = {
         authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
       };
-      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, exchangeAuthorization, createPortalSession });
+      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession });
       return await sessionResponse(pool, { appId: deviceAppId, sessionId });
     } catch (error) {
       if (pending && flow && jar && progress.verifiedId) {
@@ -522,7 +528,7 @@ export function registerNativeDeviceAuth(app, pool, {
       const attempt = {
         authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
       };
-      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, exchangeAuthorization, createPortalSession });
+      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession });
       return await sessionResponse(pool, { appId: deviceAppId, sessionId });
     } catch (error) {
       return sendError(reply, error, { mfa: true });

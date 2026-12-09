@@ -97,6 +97,11 @@
 | `PATCH` | `/api/device/profile` | `Device Bearer` + `shareProfile` | 修改统一用户 `displayName` |
 | `GET` | `/api/device/profile/avatar` | `Device Bearer` | 读取统一用户头像二进制图 |
 | `PUT` / `DELETE` | `/api/device/profile/avatar` | `Device Bearer` + `shareProfile` | 上传（≤ 512 KiB PNG/JPEG → 256×256 PNG）或删除头像 |
+| `GET` | `/api/device/profile/contact/options` | `Device Bearer` | 查询当前账号已绑定邮箱/手机号与可用的本人身份核验方式 |
+| `POST` | `/api/device/profile/contact/verify-identity/send-code` | `Device Bearer` + `shareProfile` | 向当前已绑定邮箱/手机发送身份核验验证码（第 1 步） |
+| `POST` | `/api/device/profile/contact/verify-identity` | `Device Bearer` + `shareProfile` | 通过密码、原邮箱/手机验证码或两步验证核验当前身份，返回 `flowId` |
+| `POST` | `/api/device/profile/contact/bind/send-code` | `Device Bearer` + `shareProfile` | 向待绑定/换绑的新邮箱或手机号发送验证码（第 2 步，拦截重复占用） |
+| `POST` | `/api/device/profile/contact/bind/confirm` | `Device Bearer` + `shareProfile` | 校验新邮箱/手机验证码并完成同账号绑定/换绑，返回更新后资料 |
 | `GET` / `POST` | `/api/device/keys` | `Device Bearer` | 列出或创建当前设备应用与付款方下的模型 API Key |
 | `POST` | `/api/device/keys/:keyId/rotate` | `Device Bearer` | 轮换模型 API Key |
 | `DELETE` | `/api/device/keys/:keyId` | `Device Bearer` | 吊销模型 API Key |
@@ -114,6 +119,11 @@
 | `POST` | `/api/session/account` | `Session + CSRF` | 切换门户当前付款账户（`{ accountId }`） |
 | `GET` / `PATCH` | `/api/me/profile` | `Session` / `+ CSRF` | 读取或修改统一用户 `displayName` |
 | `GET` / `PUT` / `DELETE` | `/api/me/avatar` | `Session` / `+ CSRF` | 读取、上传或删除统一用户头像 |
+| `GET` | `/api/me/contact/options` | `Session` | 查询当前账号已绑定邮箱/手机号与可用的本人身份核验方式 |
+| `POST` | `/api/me/contact/verify-identity/send-code` | `Session + CSRF` | 向当前已绑定邮箱/手机号发送本人身份核验验证码 |
+| `POST` | `/api/me/contact/verify-identity` | `Session + CSRF` | 通过当前登录密码、原邮箱/手机验证码或 MFA 核验本人身份，签发 `flowId` |
+| `POST` | `/api/me/contact/bind/send-code` | `Session + CSRF` | 向待绑定/换绑的新邮箱或手机号发送验证码（已占用返回 `409 identifier_already_in_use`） |
+| `POST` | `/api/me/contact/bind/confirm` | `Session + CSRF` | 核验新邮箱/手机验证码并在同一账号上完成绑定/换绑 |
 | `GET` | `/api/me/authorized-apps` | `Session` | 列出当前用户已授权的应用 |
 | `DELETE` | `/api/me/authorized-apps/:appId` | `Session + CSRF` | 撤销指定应用授权（同时清除未兑换授权码与设备资料授权） |
 

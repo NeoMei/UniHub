@@ -195,6 +195,7 @@ export function requireDeviceGrant(pool) {
     if (token) {
       const { rows: [grant] } = await pool.query(`
         SELECT d.id AS "grantId", d.app_id AS "appId", a.name AS "appName", d.account_id AS "accountId", d.user_id AS "userId",
+          s.id AS "sessionId", s.issuer, s.subject, s.encrypted_oidc_tokens AS "encryptedOidcTokens",
           COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, COALESCE(u.phone, '') AS phone, LEAST(s.expires_at, d.expires_at) AS "expiresAt",
           COALESCE(em.access_tier, 'paid') AS "accessTier",
           COALESCE(d.profile_sharing, false) AS "profileSharing", ua.revoked_at IS NULL AS "appAuthorized"

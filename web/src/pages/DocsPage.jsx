@@ -365,8 +365,8 @@ Content-Type: application/json
                       <td className="py-2">发起微信/支付宝扫码充值，返回 <InlineCode>checkoutSession.codeUrl</InlineCode> 供渲染二维码并轮询到账状态。</td>
                     </tr>
                     <tr>
-                      <td className="py-2 pr-4 font-mono text-xs">GET/PATCH /api/device/profile<br />GET/PUT/DELETE /api/device/profile/avatar</td>
-                      <td className="py-2">读写跨应用共享显示名与头像（写入需 <InlineCode>shareProfile</InlineCode> 权限；PNG/JPEG ≤ 512 KiB 自动归一化为 256×256 PNG）。</td>
+                      <td className="py-2 pr-4 font-mono text-xs">GET/PATCH /api/device/profile<br />GET/PUT/DELETE /api/device/profile/avatar<br />POST /api/device/profile/contact/*</td>
+                      <td className="py-2">读写跨应用共享显示名与头像，并支持同一账号补绑/换绑邮箱与手机号（写入需 <InlineCode>shareProfile</InlineCode> 权限；先核验本人身份再校验新号码验证码）。</td>
                     </tr>
                     <tr>
                       <td className="py-2 pr-4 font-mono text-xs">GET/POST /api/device/keys<br />POST /api/device/keys/:id/rotate<br />DELETE /api/device/keys/:id</td>
