@@ -1,5 +1,32 @@
-import { randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { isUuid, transaction } from './database.js';
+
+export function sealSessionOidcTokens(sessionKey, value) {
+  if (!sessionKey || !value || typeof value.accessToken !== 'string' || !value.accessToken) return null;
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', sessionKey, iv);
+  return Buffer.concat([iv, cipher.update(JSON.stringify(value), 'utf8'), cipher.final(), cipher.getAuthTag()]);
+}
+
+export function unsealSessionOidcTokens(sessionKey, bytes) {
+  if (!sessionKey || !Buffer.isBuffer(bytes) || bytes.length < 29) return null;
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', sessionKey, bytes.subarray(0, 12));
+    decipher.setAuthTag(bytes.subarray(bytes.length - 16));
+    const parsed = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString('utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateSessionOidcTokens(pool, sessionId, encryptedOidcTokens) {
+  if (!isUuid(sessionId)) return;
+  await pool.query(
+    'UPDATE portal_sessions SET encrypted_oidc_tokens = $2 WHERE id = $1 AND revoked_at IS NULL',
+    [sessionId, encryptedOidcTokens ?? null],
+  );
+}
 
 export function normalizeStoredPhone(value) {
   if (typeof value !== 'string') return '';
@@ -30,7 +57,9 @@ export function maskPhoneDisplay(value) {
   return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
 }
 
-export async function createSession(pool, { issuer, subject, name, email, phone = '', csrf, lifetime, fallbackName, wikiProof }) {
+export async function createSession(pool, {
+  issuer, subject, name, email, phone = '', csrf, lifetime, fallbackName, wikiProof, encryptedOidcTokens = null,
+}) {
   return transaction(pool, async (connection) => {
     await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([issuer, subject])]);
     const { rows: [identity] } = await connection.query(
@@ -54,7 +83,8 @@ export async function createSession(pool, { issuer, subject, name, email, phone 
     const userId = identity?.user_id ?? randomUUID();
     await connection.query(`
       INSERT INTO users (id, name, email, phone) VALUES ($1, $2, $3, $4)
-      ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email,
+      ON CONFLICT (id) DO UPDATE SET
+        email = CASE WHEN EXCLUDED.email <> '' THEN EXCLUDED.email ELSE users.email END,
         phone = CASE WHEN EXCLUDED.phone <> '' THEN EXCLUDED.phone ELSE users.phone END,
         name = CASE WHEN users.display_name_customized THEN users.name ELSE EXCLUDED.name END`, [userId, name, email, normalizedPhone]);
     if (!identity) {
@@ -64,9 +94,9 @@ export async function createSession(pool, { issuer, subject, name, email, phone 
     }
     const id = randomUUID();
     await connection.query(`
-      INSERT INTO portal_sessions (id, issuer, subject, active_account_id, csrf, expires_at)
-      SELECT $1, $2, $3, id, $4, now() + $5::integer * interval '1 second'
-      FROM accounts WHERE kind = 'personal' AND owner_id = $6`, [id, issuer, subject, csrf, lifetime, userId]);
+      INSERT INTO portal_sessions (id, issuer, subject, active_account_id, csrf, expires_at, encrypted_oidc_tokens)
+      SELECT $1, $2, $3, id, $4, now() + $5::integer * interval '1 second', $7
+      FROM accounts WHERE kind = 'personal' AND owner_id = $6`, [id, issuer, subject, csrf, lifetime, userId, encryptedOidcTokens]);
     return id;
   });
 }
@@ -75,6 +105,7 @@ export async function readSession(pool, id) {
   if (!isUuid(id)) return null;
   const { rows: [session] } = await pool.query(`
     SELECT s.id, s.issuer, s.subject, s.csrf, s.active_account_id AS "activeAccountId",
+      s.encrypted_oidc_tokens AS "encryptedOidcTokens",
       u.id AS "userId", u.name, u.email, u.phone,
       (u.avatar_bytes IS NOT NULL) AS "avatarAvailable",
       u.profile_version AS "profileVersion"
@@ -86,5 +117,5 @@ export async function readSession(pool, id) {
 }
 
 export async function revokeSession(pool, id) {
-  await pool.query('UPDATE portal_sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL', [id]);
+  await pool.query('UPDATE portal_sessions SET revoked_at = now(), encrypted_oidc_tokens = NULL WHERE id = $1 AND revoked_at IS NULL', [id]);
 }

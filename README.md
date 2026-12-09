@@ -51,7 +51,7 @@
 - **设备端全套业务接口**（携带 `Authorization: Bearer <accessToken>`）：
   - 会话与退出：`GET /api/device/session`（含 `accessTier`、`usageMode` 与产品级 `provider` 标识）、`POST /api/device/logout`。
   - 商店、结账与扫码充值：`GET /api/device/store`、`POST /api/device/checkout`（普通购买、升级报价 `operation: "quote"` 与提交升级、`autoRenew`）、`PUT /api/device/subscriptions/:subscriptionId/auto-renew`、`POST /api/device/topups`（微信/支付宝二维码）与 `GET /api/device/topups/:id`。
-  - 共享资料与头像：`GET/PATCH /api/device/profile`、`GET/PUT/DELETE /api/device/profile/avatar`（PNG/JPEG ≤ 512 KiB，自动归一化为 256×256 PNG）。
+  - 共享资料、头像与同账号邮箱/手机号绑定：`GET/PATCH /api/device/profile`、`GET/PUT/DELETE /api/device/profile/avatar`（PNG/JPEG ≤ 512 KiB，自动归一化为 256×256 PNG）、`GET/POST /api/device/profile/contact/*`（门户对应 `/console/profile` 与 `/api/me/contact/*`）。
   - API Key 与真实活动明细：`GET/POST /api/device/keys`、`POST /api/device/keys/:keyId/rotate`、`DELETE /api/device/keys/:keyId`、`GET /api/device/activity`。
 
 ### 3. 统一 AI 模型网关调用

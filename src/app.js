@@ -6,6 +6,7 @@ import secureSession from '@fastify/secure-session';
 import fastify from 'fastify';
 import * as oidc from 'openid-client';
 import { registerAdminEnterprises } from './admin-enterprises.js';
+import { registerAccountContacts } from './account-contacts.js';
 import { registerSharedProfile } from './shared-profile.js';
 import { registerDeviceAccountActivity } from './device-account-activity.js';
 import { registerEnterpriseGroups } from './enterprise-groups.js';
@@ -38,7 +39,7 @@ import { registerAdminIntegrationRoutes } from './integrations/admin.js';
 import { registerPaymentRoutes } from './payments/index.js';
 import { defaultDeviceAppId } from './config.js';
 import { migrateDatabase } from './database.js';
-import { createSession, maskPhoneDisplay, readSession, revokeSession } from './identity.js';
+import { createSession, maskPhoneDisplay, readSession, revokeSession, sealSessionOidcTokens } from './identity.js';
 import {
   authenticateWithLogto,
   completeVerificationCodeFlow,
@@ -172,11 +173,33 @@ export async function buildApp({
         expectedState: attempt.state,
         expectedNonce: attempt.nonce,
       });
-      return response.claims();
+      return { claims: response.claims(), tokens: extractOidcTokens(response) };
     },
     createPortalSession: input => createSession(pool, input),
   });
-  registerSharedProfile(app, pool, { preHandler: requireDeviceGrant(pool) }, write, auth);
+  const deviceBearer = { preHandler: requireDeviceGrant(pool) };
+  registerSharedProfile(app, pool, deviceBearer, write, auth);
+  registerAccountContacts(app, pool, {
+    issuer, callback, sessionKey, region, auth, write,
+    deviceAuth: deviceBearer,
+    codeResendCooldownMs,
+    createAttempt: async () => {
+      const capabilities = await fetchSignInExperience(issuer);
+      return buildOidcAttempt(capabilities, 'UniHub');
+    },
+    exchangeAuthorization: async ({ target, attempt }) => {
+      const response = await oidc.authorizationCodeGrant(client, new URL(target, origin), {
+        pkceCodeVerifier: attempt.verifier,
+        expectedState: attempt.state,
+        expectedNonce: attempt.nonce,
+      });
+      return { claims: response.claims(), tokens: extractOidcTokens(response) };
+    },
+    refreshOidcToken: async (refreshToken) => {
+      const response = await oidc.refreshTokenGrant(client, refreshToken);
+      return extractOidcTokens(response);
+    },
+  });
   registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
@@ -353,17 +376,24 @@ export async function buildApp({
     return { identifierType: chosen.identifier, authMode };
   }
 
-  async function buildOidcAttempt(capabilities, brand) {
+  function extractOidcTokens(response) {
+    if (!response || typeof response.access_token !== 'string' || !response.access_token) return null;
+    const ttlSeconds = Number(response.expires_in) > 0 ? Number(response.expires_in) : 3600;
+    return {
+      accessToken: response.access_token,
+      refreshToken: typeof response.refresh_token === 'string' ? response.refresh_token : '',
+      expiresAt: Date.now() + (ttlSeconds * 1000),
+    };
+  }
+
+  async function buildOidcAttempt(_capabilities, brand) {
     const verifier = oidc.randomPKCECodeVerifier();
     const randomState = oidc.randomState();
     const state = brand === deviceBrand ? deviceCallbackState(sessionKey, deviceAppId, randomState) : randomState;
     const nonce = oidc.randomNonce();
-    const phoneEnabled = capabilities.signUp.identifiers.includes('phone')
-      || capabilities.signIn.methods.some((m) => m.identifier === 'phone')
-      || capabilities.forgotPassword.phone;
     const authorization = oidc.buildAuthorizationUrl(client, {
       redirect_uri: callback.href,
-      scope: phoneEnabled ? 'openid profile email phone' : 'openid profile email',
+      scope: 'openid profile email phone',
       response_mode: 'query',
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
       code_challenge_method: 'S256',
@@ -949,6 +979,7 @@ export async function buildApp({
     request.session.regenerate();
     let claims;
     let verifiedEmail;
+    let oidcTokens = null;
     try {
       const response = await oidc.authorizationCodeGrant(client, responseUrl, {
         pkceCodeVerifier: attempt.verifier,
@@ -956,6 +987,7 @@ export async function buildApp({
         expectedNonce: attempt.nonce,
       });
       claims = response.claims();
+      oidcTokens = extractOidcTokens(response);
       if ((attempt.wikiProof || attempt.wikiRegistrationEmail) && claims?.sub) {
         const profile = await oidc.fetchUserInfo(client, response.access_token, claims.sub);
         if (profile.email_verified === true && typeof profile.email === 'string') verifiedEmail = profile.email.toLowerCase();
@@ -973,11 +1005,15 @@ export async function buildApp({
       return failed();
     }
     const rawName = [claims.name, claims.username, claims.preferred_username].find(v => typeof v === 'string' && v.trim());
+    const rawUsername = [claims.username, claims.preferred_username].find(v => typeof v === 'string' && v.trim()) ?? '';
     const phone = typeof claims.phone_number === 'string' ? claims.phone_number : '';
+    const encryptedOidcTokens = oidcTokens?.accessToken
+      ? sealSessionOidcTokens(sessionKey, { ...oidcTokens, username: rawUsername })
+      : null;
     const sessionId = await createSession(pool, {
       issuer: claims.iss, subject: claims.sub, name: rawName ?? '', email: verifiedEmail ?? claims.email ?? '', phone,
       fallbackName: verifiedEmail || claims.email || maskPhoneDisplay(phone) || '', wikiProof: proof && { ...proof, appId: wikiLogin.appId },
-      csrf: oidc.randomState(), lifetime: sessionLifetime,
+      csrf: oidc.randomState(), lifetime: sessionLifetime, encryptedOidcTokens,
     });
     request.session.set('sessionId', sessionId);
     if (wikiLogin && attempt.handoff?.appId === wikiLogin.appId) {

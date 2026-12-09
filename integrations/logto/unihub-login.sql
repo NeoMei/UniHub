@@ -22,4 +22,24 @@ VALUES ('default', 'unihub-login-zh-cn', 'zh-CN',
 ON CONFLICT (tenant_id, language_tag) DO UPDATE
 SET translation = jsonb_set(custom_phrases.translation, '{description}',
     coalesce(custom_phrases.translation->'description', '{}'::jsonb) || (excluded.translation->'description'));
+
+-- Enable Logto Account API for first-party email/phone binding while Nginx customer-pages.conf
+-- keeps the prebuilt /account UI redirected back to UniHub.
+INSERT INTO account_centers (tenant_id, id, enabled, fields)
+VALUES (
+  'default',
+  'default',
+  true,
+  '{"email":"Edit","phone":"Edit","password":"ReadOnly"}'::jsonb
+)
+ON CONFLICT (tenant_id, id) DO UPDATE
+SET enabled = true,
+    fields = coalesce(account_centers.fields, '{}'::jsonb) || jsonb_build_object(
+      'email', 'Edit',
+      'phone', 'Edit',
+      'password', CASE
+        WHEN account_centers.fields->>'password' = 'Edit' THEN 'Edit'
+        ELSE 'ReadOnly'
+      END
+    );
 COMMIT;
