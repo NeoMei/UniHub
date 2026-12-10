@@ -78,6 +78,13 @@ export function registerAdminIntegrationRoutes(app, pool, auth, write, isPlatfor
         versions: config.allowedGatewayVersions ? [...config.allowedGatewayVersions] : null,
         fxCurrencies: config.fxRates === undefined ? null : Object.keys(config.fxRates ?? {}),
       },
+      ...(config.apiRouterAdminConfig?.baseUrl || config.apiRouterAdminConfig?.statusBaseUrl ? {
+        apirouter: {
+          adminEndpoint: displayUrl(config.apiRouterAdminConfig.baseUrl),
+          statusEndpoint: displayUrl(config.apiRouterAdminConfig.statusBaseUrl),
+          tokenMounted: Boolean(config.apiRouterAdminConfig.token),
+        },
+      } : {}),
       lago: {
         enabled: lagoEnabled, apiEndpoint: displayUrl(lagoConfig.baseUrl),
         keyMounted: Boolean(lagoConfig.apiKey),

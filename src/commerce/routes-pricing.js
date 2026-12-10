@@ -11,7 +11,7 @@ function makeRateVersionCode(appId, region, accountKind) {
 }
 
 export function registerRoutePricingRoutes(app, pool, auth, write, isPlatformOperator, {
-  region, currency, routeCatalogUrl, routeCatalogToken,
+  region, currency, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
 }) {
   const writeOpts = { ...write, bodyLimit: 65_536 };
 
@@ -36,7 +36,9 @@ export function registerRoutePricingRoutes(app, pool, auth, write, isPlatformOpe
     if (!(await canManageApp(pool, request.auth, appId, isPlatformOperator))) {
       return reply.code(403).send({ error: 'app_forbidden' });
     }
-    const catalog = await readRouterCatalog({ appId, kind, region, currency, routeCatalogUrl, routeCatalogToken, managed: true });
+    const catalog = await readRouterCatalog({
+      appId, kind, region, currency, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken, managed: true,
+    });
     if (catalog.error) return reply.code(catalog.status).send({ error: catalog.error });
     return catalog;
   });
@@ -73,7 +75,9 @@ export function registerRoutePricingRoutes(app, pool, auth, write, isPlatformOpe
     }
 
     const { accountKind, creditsPerCurrency, fxVersion, effectiveAt, routes } = parsed.value;
-    const catalog = await readRouterCatalog({ appId, kind: accountKind, region, currency, routeCatalogUrl, routeCatalogToken });
+    const catalog = await readRouterCatalog({
+      appId, kind: accountKind, region, currency, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
+    });
     if (catalog.error) return reply.code(catalog.status).send({ error: catalog.error });
     const current = new Map(catalog.routes.map(route => [route.routeId, route]));
     const unavailable = routes.find(route => {

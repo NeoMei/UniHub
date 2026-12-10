@@ -27,37 +27,118 @@ export function catalogRoutes(payload, region, currency) {
   return routes;
 }
 
-export async function readRouterCatalog({ appId, kind, region, currency,
-  managed = false, routeCatalogUrl = process.env.LLMROUTER_ROUTE_CATALOG_URL,
-  routeCatalogToken = process.env.LLMROUTER_ROUTE_CATALOG_TOKEN,
+async function fetchSingleCatalog({
+  sourceName,
+  appId,
+  kind,
+  region,
+  currency,
+  managed,
+  catalogUrl,
+  catalogToken,
 }) {
-  if (!routeCatalogUrl) return { status: 503, error: 'route_catalog_not_configured' };
   try {
-    const url = new URL(routeCatalogUrl);
+    const url = new URL(catalogUrl);
     for (const [key, value] of Object.entries({ appId, kind, region, currency })) url.searchParams.set(key, value);
     if (managed) url.searchParams.set('view', 'model_catalog');
     const response = await fetch(url, {
-      headers: { accept: 'application/json', ...(routeCatalogToken ? { 'x-unihub-service-token': routeCatalogToken } : {}) },
+      headers: { accept: 'application/json', ...(catalogToken ? { 'x-unihub-service-token': catalogToken } : {}) },
       redirect: 'error', signal: AbortSignal.timeout(5000),
     });
-    if (!response.ok) return { status: 502, error: 'route_catalog_unavailable' };
+    if (!response.ok) return { ok: false, sourceName, status: 502, error: 'route_catalog_unavailable' };
     const payload = await response.json();
     const routes = catalogRoutes(payload, region, currency);
     const { unmeteredModelIds = [] } = payload ?? {};
     if (!routes || !Array.isArray(unmeteredModelIds) || unmeteredModelIds.length > 2000 ||
         unmeteredModelIds.some(id => typeof id !== 'string' || !id.trim() || id !== id.trim() || id.length > 128 || id.includes('\0'))) {
-      return { status: 502, error: 'invalid_route_catalog' };
+      return { ok: false, sourceName, status: 502, error: 'invalid_route_catalog' };
     }
-    const metered = new Set(routes.map(route => route.modelId));
-    const catalog = { appId, accountKind: kind, region, currency, routes,
-      ...(['receipt_store_unconfigured', 'receipt_unavailable', 'pricing_unavailable'].includes(payload.nativeMeteringStatus)
-        ? { nativeMeteringStatus: payload.nativeMeteringStatus } : {}),
-      unmeteredModelIds: [...new Set(unmeteredModelIds)].filter(id => !metered.has(id)).sort() };
-    if (managed) return managedCatalog(catalog, payload.gatewayModels);
-    return catalog;
+    return {
+      ok: true,
+      sourceName,
+      payload,
+      routes,
+      unmeteredModelIds,
+    };
   } catch {
+    return { ok: false, sourceName, status: 502, error: 'route_catalog_unavailable' };
+  }
+}
+
+export async function readRouterCatalog({ appId, kind, region, currency,
+  managed = false, gateway = null,
+  routeCatalogUrl = process.env.LLMROUTER_ROUTE_CATALOG_URL,
+  routeCatalogToken = process.env.LLMROUTER_ROUTE_CATALOG_TOKEN,
+  apiRouterCatalogUrl = process.env.APIROUTER_ROUTE_CATALOG_URL,
+  apiRouterCatalogToken = process.env.APIROUTER_ROUTE_CATALOG_TOKEN ?? process.env.UNIHUB_GATEWAY_SERVICE_TOKEN,
+}) {
+  const sources = [];
+  if ((!gateway || gateway === 'llmrouter') && routeCatalogUrl) {
+    sources.push({ sourceName: 'llmrouter', catalogUrl: routeCatalogUrl, catalogToken: routeCatalogToken });
+  }
+  if ((!gateway || gateway === 'apirouter') && apiRouterCatalogUrl) {
+    sources.push({ sourceName: 'apirouter', catalogUrl: apiRouterCatalogUrl, catalogToken: apiRouterCatalogToken });
+  }
+  if (sources.length === 0) return { status: 503, error: 'route_catalog_not_configured' };
+
+  const results = await Promise.all(sources.map((src) => fetchSingleCatalog({
+    ...src, appId, kind, region, currency, managed,
+  })));
+
+  // Fail closed immediately on any malformed/tampered catalog payload.
+  const invalidResult = results.find((r) => !r.ok && r.error === 'invalid_route_catalog');
+  if (invalidResult) return { status: 502, error: 'invalid_route_catalog' };
+
+  const succeeded = results.filter((r) => r.ok);
+  if (succeeded.length === 0) {
     return { status: 502, error: 'route_catalog_unavailable' };
   }
+
+  const seenRouteIds = new Set();
+  const mergedRoutes = [];
+  const mergedUnmetered = [];
+  let primaryPayload = null;
+  let mergedGatewayModels = null;
+
+  for (const item of succeeded) {
+    if (item.sourceName === 'llmrouter') primaryPayload = item.payload;
+    for (const r of item.routes) {
+      if (seenRouteIds.has(r.routeId)) {
+        return { status: 502, error: 'invalid_route_catalog' };
+      }
+      seenRouteIds.add(r.routeId);
+      mergedRoutes.push(r);
+    }
+    mergedUnmetered.push(...item.unmeteredModelIds);
+    if (Array.isArray(item.payload?.gatewayModels)) {
+      mergedGatewayModels = [...(mergedGatewayModels ?? []), ...item.payload.gatewayModels];
+    }
+  }
+  if (!primaryPayload) primaryPayload = succeeded[0].payload;
+
+  const degradedGateways = results.filter((r) => !r.ok).map((r) => r.sourceName);
+  const metered = new Set(mergedRoutes.map((route) => route.modelId));
+  const catalog = {
+    appId,
+    accountKind: kind,
+    region,
+    currency,
+    routes: mergedRoutes,
+    ...(['receipt_store_unconfigured', 'receipt_unavailable', 'pricing_unavailable'].includes(primaryPayload?.nativeMeteringStatus)
+      ? { nativeMeteringStatus: primaryPayload.nativeMeteringStatus } : {}),
+    ...(degradedGateways.length > 0 ? { degradedGateways } : {}),
+    unmeteredModelIds: [...new Set(mergedUnmetered)].filter((id) => !metered.has(id)).sort(),
+  };
+  if (managed) {
+    // When only APIRouter is configured and omits gatewayModels, synthesize canonical display entries from its routes.
+    const modelsForManaged = mergedGatewayModels ?? (
+      succeeded.every((s) => s.sourceName === 'apirouter')
+        ? [...new Set(mergedRoutes.map((r) => r.modelId))].map((id) => ({ id, displayName: id, compatibilityIds: [] }))
+        : primaryPayload?.gatewayModels
+    );
+    return managedCatalog(catalog, modelsForManaged);
+  }
+  return catalog;
 }
 
 // Preserve the raw contracts separately for existing subscriptions and independent services.

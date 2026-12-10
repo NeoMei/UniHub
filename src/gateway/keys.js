@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { BillingError, sendBillingError } from '../billing/errors.js';
 import { isUuid, transaction } from '../database.js';
 
@@ -106,20 +106,43 @@ export async function resolveModelKey(pool, rawKey, { region, currency }) {
 }
 
 export async function notifyRouterKeySync(routerAdminConfig, event) {
-  if (!routerAdminConfig?.baseUrl) return;
-  try {
-    const baseUrl = String(routerAdminConfig.baseUrl).replace(/\/+$/, '');
-    await fetch(`${baseUrl}/api/internal/unihub/keys/sync`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(routerAdminConfig.token ? { 'x-unihub-service-token': routerAdminConfig.token } : {}),
-      },
-      body: JSON.stringify(event),
-    });
-  } catch {
-    // Best-effort cache sync: authoritative verification runs via /internal/billing/v1/*.
+  const targets = [];
+  if (routerAdminConfig?.baseUrl) {
+    targets.push({ baseUrl: routerAdminConfig.baseUrl, token: routerAdminConfig.token });
   }
+  if (Array.isArray(routerAdminConfig?.additionalTargets)) {
+    for (const target of routerAdminConfig.additionalTargets) {
+      if (target?.baseUrl) targets.push({ baseUrl: target.baseUrl, token: target.token });
+    }
+  }
+  if (targets.length === 0) return;
+  await Promise.all(targets.map(async (target) => {
+    try {
+      const baseUrl = String(target.baseUrl).replace(/\/+$/, '');
+      await fetch(`${baseUrl}/api/internal/unihub/keys/sync`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(target.token ? { 'x-unihub-service-token': target.token } : {}),
+        },
+        body: JSON.stringify(event),
+      });
+    } catch {
+      // Best-effort cache sync: authoritative verification runs via /internal/billing/v1/*.
+    }
+  }));
+}
+
+function readAppBasicCredentials(header) {
+  if (typeof header !== 'string' || header.length > 256) return null;
+  const match = /^Basic ([A-Za-z0-9+/]+=*)$/i.exec(header);
+  if (!match) return null;
+  const decoded = Buffer.from(match[1], 'base64').toString('utf8');
+  const sep = decoded.indexOf(':');
+  if (sep < 0) return null;
+  const appId = decoded.slice(0, sep);
+  if (!isUuid(appId)) return null;
+  return { appId: appId.toLowerCase(), secretHash: hashApiKey(decoded.slice(sep + 1)) };
 }
 
 export function createDeviceKeyHandlers(pool, { region, currency, routerAdminConfig = {} }) {
@@ -288,6 +311,82 @@ export function registerGatewayKeyRoutes(app, pool, auth, write, { region, curre
       if (rowCount === 0) return reply.code(404).send({ error: 'key_not_found' });
       await notifyRouterKeySync(routerAdminConfig, { action: 'revoke', keyId });
       return reply.code(204).send();
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  // Server-to-server Mode-2 managed key provisioning for registered Web apps (Basic appId:clientSecret).
+  app.post('/api/apps/keys/ensure', { bodyLimit: 4096 }, async (request, reply) => {
+    try {
+      const creds = readAppBasicCredentials(request.headers.authorization);
+      if (!creds) {
+        reply.header('www-authenticate', 'Basic realm="UniHub apps"');
+        return reply.code(401).send({ error: 'invalid_app_credentials' });
+      }
+      const body = request.body ?? {};
+      const userId = typeof body.userId === 'string' && isUuid(body.userId) ? body.userId.toLowerCase() : null;
+      const requestedAccountId = body.accountId === undefined || body.accountId === null
+        ? null
+        : (typeof body.accountId === 'string' && isUuid(body.accountId) ? body.accountId.toLowerCase() : 'invalid');
+      const name = cleanName(body.name ?? 'Managed App Key');
+      const rotate = body.rotate === true;
+      if (!userId || requestedAccountId === 'invalid' || !name) {
+        throw new BillingError('invalid_key_request', 400);
+      }
+
+      const material = generateKeyMaterial();
+      const outcome = await transaction(pool, async (connection) => {
+        const { rows: [appRow] } = await connection.query(
+          'SELECT id, enabled, client_secret_hash FROM apps WHERE id = $1 FOR SHARE',
+          [creds.appId],
+        );
+        if (!appRow?.enabled || !timingSafeEqual(appRow.client_secret_hash, creds.secretHash)) {
+          return { unauthorized: true };
+        }
+        const { rowCount: authorized } = await connection.query(
+          'SELECT 1 FROM user_app_authorizations WHERE user_id = $1 AND app_id = $2 AND revoked_at IS NULL',
+          [userId, creds.appId],
+        );
+        if (authorized === 0) throw new BillingError('app_authorization_required', 403);
+
+        let accountId = requestedAccountId;
+        if (!accountId) {
+          const { rows: [personal] } = await connection.query(
+            "SELECT id FROM accounts WHERE kind = 'personal' AND owner_id = $1 LIMIT 1",
+            [userId],
+          );
+          if (!personal) throw new BillingError('account_forbidden', 403);
+          accountId = personal.id;
+        }
+        await verifyKeySubjectAccess(connection, { accountId, appId: creds.appId, userId });
+
+        if (rotate) {
+          await connection.query(`
+            UPDATE model_api_keys SET status = 'revoked', revoked_at = statement_timestamp()
+            WHERE account_id = $1 AND app_id = $2 AND user_id = $3 AND name = $4 AND status = 'active'`,
+          [accountId, creds.appId, userId, name]);
+        }
+
+        const id = randomUUID();
+        const { rows: [row] } = await connection.query(`
+          INSERT INTO model_api_keys (
+            id, account_id, app_id, user_id, region, currency, name, key_prefix, key_hash, router_key_id
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          RETURNING *`, [
+          id, accountId, creds.appId, userId, region, currency, name,
+          material.prefix, material.keyHash, `rk_${id.slice(0, 12)}`,
+        ]);
+        return { row };
+      });
+
+      if (outcome.unauthorized) {
+        reply.header('www-authenticate', 'Basic realm="UniHub apps"');
+        return reply.code(401).send({ error: 'invalid_app_credentials' });
+      }
+      const mapped = mapKey(outcome.row);
+      await notifyRouterKeySync(routerAdminConfig, { action: 'create', key: mapped });
+      return reply.code(201).send({ key: mapped, plaintextKey: material.plaintext });
     } catch (error) {
       return sendBillingError(reply, error);
     }

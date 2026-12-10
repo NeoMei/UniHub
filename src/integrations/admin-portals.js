@@ -1,6 +1,6 @@
 import { isOperatorPath } from './operator-paths.js';
 
-const portals = new Set(['llmrouter', 'auth', 'paylab']);
+const portals = new Set(['llmrouter', 'apirouter', 'auth', 'paylab']);
 
 export function portalDestination(name) {
   if (typeof name !== 'string') return '/';
@@ -17,7 +17,7 @@ function loginRequired(request, reply, name) {
   return reply.code(401).send({ error: 'login_required' });
 }
 
-export function registerAdminPortals(app, auth, readUserSession, isPlatformOperator) {
+export function registerAdminPortals(app, auth, readUserSession, isPlatformOperator, { apiRouterPublicOrigin = 'https://apirouter.quukk.com' } = {}) {
   app.get('/internal/portals/operator', auth, async (request, reply) =>
     isPlatformOperator(request.auth)
       ? reply.header('x-unihub-operator-subject', Buffer.from(request.auth.subject).toString('base64url')).code(204).send()
@@ -34,6 +34,17 @@ export function registerAdminPortals(app, auth, readUserSession, isPlatformOpera
       .header('referrer-policy', 'no-referrer')
       .redirect('https://llmrouter.quukk.com/operator-console', 303);
   }
+  async function apirouter(request, reply) {
+    const session = await readUserSession(request);
+    if (!session) return loginRequired(request, reply, 'apirouter');
+    if (!isPlatformOperator(session)) return reply.code(403).send({ error: 'forbidden' });
+    const targetOrigin = String(apiRouterPublicOrigin || 'https://apirouter.quukk.com').replace(/\/+$/, '');
+    return reply.header('cache-control', 'no-store')
+      .header('referrer-policy', 'no-referrer')
+      .redirect(`${targetOrigin}/operator-console`, 303);
+  }
   app.get('/llmrouter', wanliu);
   app.get('/llmrouter/', wanliu);
+  app.get('/apirouter', apirouter);
+  app.get('/apirouter/', apirouter);
 }

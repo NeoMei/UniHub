@@ -30,7 +30,8 @@ export function probeLogto(issuer) {
 }
 
 export async function probeSubsystems(config) {
-  const [logto, router, lago] = await Promise.all([
+  const hasApiRouter = Boolean(config?.apiRouterAdminConfig?.statusBaseUrl);
+  const [logto, router, lago, apirouter] = await Promise.all([
     probeLogto(config.issuer),
     probe(config.routerAdminConfig?.statusBaseUrl, '/api/status', data => {
       const version = data?.data?.version;
@@ -39,6 +40,12 @@ export async function probeSubsystems(config) {
     // Lago accepts either an API root or a service base URL in deployment configuration.
     probe(config.lagoConfig?.baseUrl?.replace(/\/api\/v1\/?$/, ''), '/health', data =>
       data?.message === 'Success' && typeof data.version === 'string' && data.version ? {} : null),
+    hasApiRouter
+      ? probe(config.apiRouterAdminConfig.statusBaseUrl, '/api/status', data => {
+        const version = data?.data?.version;
+        return data?.success === true && typeof version === 'string' && version.trim() && version.length <= 128 ? { version } : null;
+      })
+      : Promise.resolve(null),
   ]);
-  return { logto, router, lago };
+  return hasApiRouter ? { logto, router, lago, apirouter } : { logto, router, lago };
 }

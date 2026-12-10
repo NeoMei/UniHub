@@ -4,6 +4,7 @@ import { readConfig } from '../config.js';
 import { migrateDatabase } from '../database.js';
 import { seedDocFlow } from './docflow.js';
 import { seedSuperWagie } from './superwagie.js';
+import { seedTenderApps } from './tender.js';
 
 const config = readConfig(process.env);
 const pool = new pg.Pool({ connectionString: config.databaseUrl, connectionTimeoutMillis: 5000 });
@@ -40,6 +41,9 @@ try {
   const df = await seedDocFlow(pool, {
     operatorUserId, region: config.region, currency: config.currency,
   });
+  const tenders = await seedTenderApps(pool, {
+    operatorUserId, region: config.region, currency: config.currency,
+  });
 
   console.log(JSON.stringify({
     ok: true,
@@ -48,6 +52,7 @@ try {
     seeded: [
       { id: sw.app.id, name: sw.app.name },
       { id: df.app.id, name: df.app.name },
+      ...tenders.map((t) => ({ id: t.app.id, name: t.app.name })),
     ],
   }, null, 2));
 } finally {
