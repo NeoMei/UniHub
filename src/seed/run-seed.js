@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { readConfig } from '../config.js';
 import { migrateDatabase } from '../database.js';
+import { seedAgentWiki } from './agentwiki.js';
 import { seedDocFlow } from './docflow.js';
 import { seedSuperWagie } from './superwagie.js';
 
@@ -40,6 +41,9 @@ try {
   const df = await seedDocFlow(pool, {
     operatorUserId, region: config.region, currency: config.currency,
   });
+  const aw = await seedAgentWiki(pool, {
+    operatorUserId, region: config.region, currency: config.currency,
+  });
 
   console.log(JSON.stringify({
     ok: true,
@@ -48,6 +52,7 @@ try {
     seeded: [
       { id: sw.app.id, name: sw.app.name },
       { id: df.app.id, name: df.app.name },
+      { id: aw.app.id, name: aw.app.name },
     ],
   }, null, 2));
 } finally {

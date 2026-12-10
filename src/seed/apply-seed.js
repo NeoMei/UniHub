@@ -8,6 +8,7 @@ function hashSecret(secret) {
 }
 
 export async function applyDeclarativeSeed(pool, {
+  appId = null,
   appName,
   appDescription,
   redirectUris,
@@ -21,8 +22,8 @@ export async function applyDeclarativeSeed(pool, {
 }) {
   return transaction(pool, async (connection) => {
     let { rows: [app] } = await connection.query(
-      'SELECT id, name, description, redirect_uris AS "redirectUris", enabled FROM apps WHERE name = $1',
-      [appName],
+      'SELECT id, name, description, redirect_uris AS "redirectUris", enabled FROM apps WHERE ($1::uuid IS NOT NULL AND id = $1) OR name = $2 ORDER BY (id = $1) DESC NULLS LAST LIMIT 1',
+      [appId, appName],
     );
     if (!app) {
       const secret = randomBytes(32).toString('base64url');
@@ -30,7 +31,7 @@ export async function applyDeclarativeSeed(pool, {
         INSERT INTO apps (id, name, description, client_secret_hash, redirect_uris, enabled)
         VALUES ($1, $2, $3, $4, $5, true)
         RETURNING id, name, description, redirect_uris AS "redirectUris", enabled`,
-      [randomUUID(), appName, appDescription, hashSecret(secret), redirectUris]);
+      [appId ?? randomUUID(), appName, appDescription, hashSecret(secret), redirectUris]);
       app = inserted;
     }
 
