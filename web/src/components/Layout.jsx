@@ -33,7 +33,7 @@ export function NavLink({ href, onNavigate, active, className = '', children, ..
 }
 
 export function BrandMark({ size = 'md' }) {
-  const logoClass = size === 'sm' ? 'h-[22px] w-auto' : 'h-[26px] w-auto';
+  const logoClass = size === 'sm' ? 'h-[22px] w-auto shrink-0' : 'h-[24px] w-auto shrink-0 sm:h-[26px]';
   return (
     <img src="/assets/unihub-logo-cn-v1.png" alt="UniHub · 归一" className={logoClass} />
   );
@@ -43,12 +43,12 @@ export function PublicHeader({ route, session, regionInfo, onNavigate, loginQuer
   const regionLabel = regionInfo?.region === 'us' ? 'US · USD ($)' : 'CN · CNY (¥)';
   return (
     <header className="sticky top-0 z-30 border-b border-[#DEE8EC] bg-white/95 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
-        <div className="flex items-center gap-6">
-          <NavLink href="/" onNavigate={onNavigate} aria-label="归一（UniHub）首页" className="flex items-center">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+        <div className="flex min-w-0 items-center gap-4 lg:gap-6">
+          <NavLink href="/" onNavigate={onNavigate} aria-label="归一（UniHub）首页" className="flex shrink-0 items-center">
             <BrandMark />
           </NavLink>
-          <nav className="hidden items-center gap-5 text-sm font-medium text-[#142B35]/80 sm:flex">
+          <nav className="hidden items-center gap-4 whitespace-nowrap text-sm font-medium text-[#142B35]/80 md:flex lg:gap-5">
             <NavLink href="/" onNavigate={onNavigate} active={route === '/'} className={route === '/' ? 'text-[#087F8C]' : 'hover:text-[#087F8C]'}>
               产品概览
             </NavLink>
@@ -63,15 +63,15 @@ export function PublicHeader({ route, session, regionInfo, onNavigate, loginQuer
             </NavLink>
           </nav>
         </div>
-        <div className="flex items-center gap-3">
-          <span className="hidden rounded-full border border-[#DEE8EC] bg-[#F3F8FA] px-3 py-1 text-xs font-medium text-[#142B35]/80 sm:inline-block">
+        <div className="flex shrink-0 items-center gap-2.5 lg:gap-3">
+          <span className="hidden whitespace-nowrap rounded-full border border-[#DEE8EC] bg-[#F3F8FA] px-3 py-1 text-xs font-medium text-[#142B35]/80 lg:inline-block">
             {regionLabel}
           </span>
           {session?.user ? (
             <NavLink
               href="/console"
               onNavigate={onNavigate}
-              className="rounded-lg bg-[#087F8C] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#066973]"
+              className="whitespace-nowrap rounded-lg bg-[#087F8C] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#066973]"
             >
               进入控制台
             </NavLink>
@@ -79,13 +79,13 @@ export function PublicHeader({ route, session, regionInfo, onNavigate, loginQuer
             <div className="flex items-center gap-2">
               <a
                 href={'/login' + loginQuery}
-                className="rounded-lg border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm font-medium text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+                className="whitespace-nowrap rounded-lg border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm font-medium text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
               >
                 登录
               </a>
               <a
                 href={'/register' + loginQuery}
-                className="rounded-lg bg-[#087F8C] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#066973]"
+                className="whitespace-nowrap rounded-lg bg-[#087F8C] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#066973]"
               >
                 注册账号
               </a>
