@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { isOperatorPath } from './operator-paths.js';
 
 const portals = new Set(['llmrouter', 'apirouter', 'auth', 'paylab']);
@@ -46,8 +46,9 @@ export function registerAdminPortals(app, auth, readUserSession, isPlatformOpera
     let destination = `${targetOrigin}/operator-console`;
     if (apiRouterSsoSecret) {
       const ts = String(Math.floor(Date.now() / 1000));
+      const jti = randomBytes(16).toString('base64url');
       const sub = Buffer.from(String(session.subject || 'operator'), 'utf8').toString('base64url');
-      const payload = `${ts}.${sub}`;
+      const payload = `${ts}.${jti}.${sub}`;
       const sig = createHmac('sha256', apiRouterSsoSecret).update(`apirouter-sso:${payload}`).digest('base64url');
       destination = `${targetOrigin}/operator-console/sso?ticket=${encodeURIComponent(`${payload}.${sig}`)}`;
     }
