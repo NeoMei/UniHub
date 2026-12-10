@@ -94,8 +94,26 @@ h1 { margin: 0 0 24px; font-size: clamp(32px, 7vw, 44px); letter-spacing: -0.04e
   box-shadow: 0 14px 40px -12px rgba(20, 43, 53, 0.09);
 }
 .identity-card .device-brand { margin: 0 0 14px; font-weight: 700; text-align: center; color: #142b35; }
-.identity-brand { display: flex; justify-content: center; margin-bottom: 18px; }
+.identity-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-bottom: 18px;
+  text-decoration: none;
+}
+.identity-brand:hover { text-decoration: none; }
 .identity-brand img { display: block; height: auto; margin: 0; }
+.identity-brand-cn {
+  padding-left: 10px;
+  border-left: 1px solid #d2e0e5;
+  color: #142b35;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  white-space: nowrap;
+}
 .identity-card h1 { margin-bottom: 8px; font-size: 22px; text-align: center; letter-spacing: -0.02em; }
 .identity-subtitle { margin: 0 0 18px; color: #4c646e; font-size: 13px; line-height: 1.5; text-align: center; }
 .auth-mode-tabs {

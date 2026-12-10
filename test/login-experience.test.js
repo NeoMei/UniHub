@@ -748,7 +748,7 @@ test('支持邮箱/手机验证码注册、验证码登录、找回密码及安�
 
 function assertDevicePage(response) {
   assert.match(response.body, /<title>[^<]*犇马[^<]*<\/title>/);
-  assert.doesNotMatch(response.body, /UniHub/i);
+  assert.doesNotMatch(response.body, /UniHub|归一/i);
 }
 
 test('device signup with an existing SSO cookie can create a different account and return through a fresh login to consent', async t => {
@@ -874,11 +874,12 @@ test('device branding requires the pinned challenge and survives MFA and failed 
       [id, name, randomBytes(32), ['https://native.example.test/callback']]);
   }
   const ordinary = await app.inject('/login?brand=SuperWagie');
-  assert.match(ordinary.body, /登录 UniHub/);
+  assert.match(ordinary.body, /登录归一（UniHub）/);
+  assert.match(ordinary.body, /class="identity-brand-cn">归一</);
   const external = await app.inject('/register?' + new URLSearchParams({
     app_id: other, redirect_uri: 'https://native.example.test/callback', state: 'registered-handoff',
   }));
-  assert.match(external.body, /创建 UniHub 账号/);
+  assert.match(external.body, /创建归一（UniHub）账号/);
   const start = await app.inject({ method: 'POST', url: '/api/device/start', payload: { appId: pinned, intent: 'login' } });
   const path = new URL(start.json().verificationUrl).pathname;
   const query = '?' + new URLSearchParams({ return_to: path });

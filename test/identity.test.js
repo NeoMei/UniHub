@@ -114,7 +114,7 @@ function change(app, session, method, url, payload) {
 test('门户用 OIDC 授权码建立会话，校验退出并清除会话', async (t) => {
   const { app, login, issuer } = await fixture(t);
   const homeBefore = await app.inject('/');
-  assert.match(homeBefore.body, /登录 UniHub/);
+  assert.match(homeBefore.body, /登录归一（UniHub）/);
   assert.equal((await app.inject('/auth/callback?code=valid-code')).statusCode, 303);
   const attempt = await login();
   const callback = await app.inject({ url: attempt.callback, cookies: attempt.cookies });

@@ -53,6 +53,7 @@ import {
 import {
   authFormAction,
   buildPageUrl,
+  defaultBrand,
   deviceBrand,
   renderDeviceResult,
   renderCodeVerifyForm,
@@ -185,7 +186,7 @@ export async function buildApp({
     codeResendCooldownMs,
     createAttempt: async () => {
       const capabilities = await fetchSignInExperience(issuer);
-      return buildOidcAttempt(capabilities, 'UniHub');
+      return buildOidcAttempt(capabilities, defaultBrand);
     },
     exchangeAuthorization: async ({ target, attempt }) => {
       const response = await oidc.authorizationCodeGrant(client, new URL(target, origin), {
@@ -300,7 +301,7 @@ export async function buildApp({
   // Later steps read the return path from the sealed session or pending server-side flow.
   async function identityBrand(reply, returnTo) {
     const path = deviceVerificationReturnTo(returnTo);
-    if (!path) return 'UniHub';
+    if (!path) return defaultBrand;
     const challenge = await readDeviceChallenge(pool, deviceAppId, path.slice('/device/verify/'.length));
     if (challenge?.pending) return deviceBrand;
     reply.code(410).type('text/html').send(unavailableDevicePage(challenge));
@@ -680,7 +681,7 @@ export async function buildApp({
       if (wikiProof && registrationPassword !== undefined && error instanceof ExperienceError && error.field === 'password') {
         return sendVerification(request, reply, {
           form, brand, capabilities, intent, identifierType, value, display, wikiProof, renderError,
-          passwordNotice: '原密码不符合 UniHub 的密码规则。请验证邮箱并设置 UniHub 密码，AgentWiki 原密码继续有效。',
+          passwordNotice: '原密码不符合归一（UniHub）的密码规则。请验证邮箱并设置归一（UniHub）密码，AgentWiki 原密码继续有效。',
         });
       }
       return error instanceof ExperienceError ? renderError(error.status, error.message)

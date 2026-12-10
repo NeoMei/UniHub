@@ -46,7 +46,7 @@ export function AdminShell({ page, session, appId, kind, onNavigate, children })
         </aside>
         <main className="operator-content">{children}</main>
       </div>
-      <footer className="operator-footer"><span>UniHub 运维视图</span>{session.isPlatformOperator && <a href="/admin/integrations/subsystems#open-source-notice">开源合规声明与 NOTICE</a>}<span>{session.region} / {session.currency}</span></footer>
+      <footer className="operator-footer"><span>归一（UniHub）运维视图</span>{session.isPlatformOperator && <a href="/admin/integrations/subsystems#open-source-notice">开源合规声明与 NOTICE</a>}<span>{session.region} / {session.currency}</span></footer>
     </div>
   );
 }

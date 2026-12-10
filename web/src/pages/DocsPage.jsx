@@ -121,7 +121,7 @@ export function DocsPage() {
         <div className="space-y-3">
           <span className="inline-flex items-center gap-2 rounded-full bg-[#35C4A3]/15 px-3 py-1 text-xs font-semibold text-[#087F8C]">
             <Wrench className="h-3.5 w-3.5" />
-            UniHub 开发者文档
+            归一（UniHub）开发者文档
           </span>
           <h1 className="text-2xl font-bold tracking-tight text-[#142B35] sm:text-3xl">
             应用接入、设备客户端与统一 AI 模型网关文档
@@ -138,7 +138,7 @@ export function DocsPage() {
             <ArrowLeftRight className="mb-2 h-5 w-5 text-[#087F8C]" />
             <div className="text-sm font-bold text-[#142B35]">Web 应用登录与 Handoff</div>
             <p className="mt-1 text-xs leading-relaxed text-[#142B35]/70">
-              浏览器重定向登录、Basic Auth 兑换 userId，以及跳入 UniHub 门户完成结账、充值与发 Key。
+              浏览器重定向登录、Basic Auth 兑换 userId，以及跳入归一（UniHub）门户完成结账、充值与发 Key。
             </p>
           </a>
           <a
@@ -246,7 +246,7 @@ export function DocsPage() {
                 <strong>商品与模型目录发布</strong>：应用运营人员（由 <InlineCode>/api/admin/apps/:appId/operators</InlineCode> 授权）需分别针对个人版（<InlineCode>personal</InlineCode>）和企业版（<InlineCode>enterprise</InlineCode>）发布不可变商品版本与模型路由售价版本，客户商城与 <InlineCode>/v1/models</InlineCode> 方可见。
               </li>
               <li>
-                <strong>产品 Provider 标识</strong>：UniHub 自动将应用名称规整为标准 slug（如 <InlineCode>SuperWagie → superwagie</InlineCode>、<InlineCode>DocFlow AI → docflow-ai</InlineCode>），统一体现在设备会话、活动明细及 <InlineCode>/v1/models</InlineCode> 的 <InlineCode>owned_by</InlineCode> 中。
+                <strong>产品 Provider 标识</strong>：归一（UniHub）自动将应用名称规整为标准 slug（如 <InlineCode>SuperWagie → superwagie</InlineCode>、<InlineCode>DocFlow AI → docflow-ai</InlineCode>），统一体现在设备会话、活动明细及 <InlineCode>/v1/models</InlineCode> 的 <InlineCode>owned_by</InlineCode> 中。
               </li>
             </ol>
           </section>
@@ -257,7 +257,7 @@ export function DocsPage() {
               <h2 className="text-lg font-bold text-[#142B35]">3. Web 应用统一登录接入</h2>
             </div>
             <p className="text-sm leading-relaxed text-[#142B35]/75">
-              适用于拥有独立后端的 Web / SaaS 应用。用户全程在 UniHub 同域完成密码、邮箱/短信验证码或 MFA 登录，应用后端通过一次性授权码兑换稳定 <InlineCode>userId</InlineCode>。
+              适用于拥有独立后端的 Web / SaaS 应用。用户全程在归一（UniHub）同域完成密码、邮箱/短信验证码或 MFA 登录，应用后端通过一次性授权码兑换稳定 <InlineCode>userId</InlineCode>。
             </p>
             <div className="space-y-3 text-sm text-[#142B35]/80">
               <div>
@@ -295,7 +295,7 @@ Content-Type: application/json
           <section id="handoff" className="scroll-mt-24 rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
             <h2 className="text-lg font-bold text-[#142B35]">4. 门户业务交接（Handoff：购买 / 充值 / 领 Key）</h2>
             <p className="text-sm leading-relaxed text-[#142B35]/75">
-              Web 应用可直接引导用户跳入 UniHub 门户完成付费、充值或签发 API Key，无需自建收银台；未登录时会自动经 <InlineCode>/login</InlineCode> 衔接，完成后带原 <InlineCode>state</InlineCode> 返回应用。
+              Web 应用可直接引导用户跳入归一（UniHub）门户完成付费、充值或签发 API Key，无需自建收银台；未登录时会自动经 <InlineCode>/login</InlineCode> 衔接，完成后带原 <InlineCode>state</InlineCode> 返回应用。
             </p>
             <CodeBlock>{`GET /handoff?app_id=<APP_UUID>&redirect_uri=<CALLBACK>&action=<ACTION>&state=<STATE>[&sku_id=<SKU>&tier_id=<TIER>]`}</CodeBlock>
             <div className="grid gap-3 sm:grid-cols-3 text-sm">

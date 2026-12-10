@@ -401,7 +401,7 @@ test('服务端渲染注册/找回密码/验证码页面与前端构建产物严
   assert.ok(scriptSrc);
   const bundle = await readFile(new URL(`../web/dist${scriptSrc}`, import.meta.url), 'utf8');
   assert.match(bundle, /\/register/);
-  assert.match(bundle, /注册 UniHub 账号/);
+  assert.match(bundle, /注册归一（UniHub）账号/);
 });
 
 function createInMemoryPool() {
