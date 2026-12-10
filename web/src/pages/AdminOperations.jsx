@@ -402,7 +402,9 @@ function Subsystems({ session, onNavigate }) {
     <Panel title="子系统只读探活" note="检查当前部署的服务端点，记录本次 HTTP 响应。"
       action={<button type="button" className="admin-action" disabled={health.loading} onClick={health.reload}>重新探活</button>}>
       <ReadState resource={health} title="只读探活">{health.data && <Fields entries={[
-        ['Logto · OIDC 发现', health.data.logto], ['LLMRouter 原生网关 · /api/status', health.data.router], ['Lago · /health', health.data.lago],
+        ['Logto · OIDC 发现', health.data.logto], ['LLMRouter 原生网关 · /api/status', health.data.router],
+        ...(health.data.apirouter ? [['APIRouter 三方接口网关 · /api/status', health.data.apirouter]] : []),
+        ['Lago · /health', health.data.lago],
       ].map(([label, result]) => [label, [probeLabel(result), result.httpStatus && 'HTTP ' + result.httpStatus, result.version,
         result.checkedAt && formatDateTime(result.checkedAt)].filter(Boolean).join(' · ')])} />}</ReadState>
     </Panel>
@@ -438,7 +440,9 @@ function Subsystems({ session, onNavigate }) {
     </Panel>
     <details className="ops-inset"><summary>原生后台</summary>
       <div className="ops-actions ops-pad"><PortalLink href="/auth">打开 Logto 原后台</PortalLink>
-        <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink><PortalLink href="/paylab/auth/unihub">打开 Lago 原后台</PortalLink></div>
+        <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink>
+        <PortalLink href="/apirouter">打开 APIRouter 原后台</PortalLink>
+        <PortalLink href="/paylab/auth/unihub">打开 Lago 原后台</PortalLink></div>
     </details>
     <AdminRuntimeControls session={session} onSaved={status.reload} />
     <details className="ops-inset"><summary>其他非密钥运行参数</summary><Settings session={session} /></details>

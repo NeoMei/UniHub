@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { isOperatorPath } from './operator-paths.js';
 
 const portals = new Set(['llmrouter', 'apirouter', 'auth', 'paylab']);
@@ -17,7 +18,10 @@ function loginRequired(request, reply, name) {
   return reply.code(401).send({ error: 'login_required' });
 }
 
-export function registerAdminPortals(app, auth, readUserSession, isPlatformOperator, { apiRouterPublicOrigin = 'https://apirouter.quukk.com' } = {}) {
+export function registerAdminPortals(app, auth, readUserSession, isPlatformOperator, {
+  apiRouterPublicOrigin = 'https://apirouter.quukk.com',
+  apiRouterSsoSecret = '',
+} = {}) {
   app.get('/internal/portals/operator', auth, async (request, reply) =>
     isPlatformOperator(request.auth)
       ? reply.header('x-unihub-operator-subject', Buffer.from(request.auth.subject).toString('base64url')).code(204).send()
@@ -39,9 +43,17 @@ export function registerAdminPortals(app, auth, readUserSession, isPlatformOpera
     if (!session) return loginRequired(request, reply, 'apirouter');
     if (!isPlatformOperator(session)) return reply.code(403).send({ error: 'forbidden' });
     const targetOrigin = String(apiRouterPublicOrigin || 'https://apirouter.quukk.com').replace(/\/+$/, '');
+    let destination = `${targetOrigin}/operator-console`;
+    if (apiRouterSsoSecret) {
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sub = Buffer.from(String(session.subject || 'operator'), 'utf8').toString('base64url');
+      const payload = `${ts}.${sub}`;
+      const sig = createHmac('sha256', apiRouterSsoSecret).update(`apirouter-sso:${payload}`).digest('base64url');
+      destination = `${targetOrigin}/operator-console/sso?ticket=${encodeURIComponent(`${payload}.${sig}`)}`;
+    }
     return reply.header('cache-control', 'no-store')
       .header('referrer-policy', 'no-referrer')
-      .redirect(`${targetOrigin}/operator-console`, 303);
+      .redirect(destination, 303);
   }
   app.get('/llmrouter', wanliu);
   app.get('/llmrouter/', wanliu);

@@ -155,6 +155,7 @@ export async function buildApp({
   const isPlatformOperator = (session) => session.issuer === issuer.href && operatorSubjects.has(session.subject);
   registerAdminPortals(app, auth, readUserSession, isPlatformOperator, {
     apiRouterPublicOrigin: apiRouterAdminConfig?.publicOrigin,
+    apiRouterSsoSecret: apiRouterAdminConfig?.token || gatewayServiceToken,
   });
   const portalOptions = {
     isPlatformOperator,
