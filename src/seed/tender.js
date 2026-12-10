@@ -90,7 +90,10 @@ export async function seedTenderApps(pool, { operatorUserId, region, currency })
     appId: APPRAISAL_TENDER_APP_ID,
     appName: '估界·招投标商机雷达',
     appDescription: '面向评估与咨询机构的全国招投标商机盯盘、中标情报与企业画像系统',
-    redirectUris: ['http://127.0.0.1:3456/api/auth/unihub/callback'],
+    redirectUris: [
+      'https://tender.quukk.com/api/auth/unihub/callback',
+      'http://127.0.0.1:3456/api/auth/unihub/callback',
+    ],
     operatorUserId,
     region,
     currency,
@@ -104,7 +107,10 @@ export async function seedTenderApps(pool, { operatorUserId, region, currency })
     appId: GENERAL_TENDER_APP_ID,
     appName: '通用招投标信息查询',
     appDescription: '全国全行业招投标大数据检索、生命周期追踪与竞争对手分析平台',
-    redirectUris: ['http://127.0.0.1:3457/api/auth/unihub/callback'],
+    redirectUris: [
+      'https://biddinginfo.quukk.com/api/auth/unihub/callback',
+      'http://127.0.0.1:3457/api/auth/unihub/callback',
+    ],
     operatorUserId,
     region,
     currency,
