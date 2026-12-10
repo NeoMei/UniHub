@@ -15,7 +15,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
               {regionText} · 全云端模型网关直连
             </span>
             <h1 className="text-3xl font-bold tracking-tight text-[#142B35] sm:text-4xl">
-              一个 UniHub 账户，统一管理全系 AI 应用的身份、钱包、席位与 API Key
+              一个归一（UniHub）账户，统一管理全系 AI 应用的身份、钱包、席位与 API Key
             </h1>
             <p className="text-base leading-relaxed text-[#142B35]/75">
               个人开发与企业团队各自拥有独立现金账本与积分池；微信/支付宝与 Stripe 按区合规收款；
@@ -37,7 +37,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
                     href="/register"
                     className="inline-flex items-center gap-2 rounded-xl bg-[#087F8C] px-5 py-3 text-sm font-semibold text-white hover:bg-[#066973]"
                   >
-                    注册 UniHub 账号
+                    注册归一（UniHub）账号
                     <ArrowRight className="h-4 w-4" />
                   </a>
                   <a
@@ -59,7 +59,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
           </div>
           <div className="rounded-2xl border border-[#DEE8EC] bg-[#F3F8FA] p-6 space-y-4">
             <div className="flex items-center gap-3">
-              <img src="/assets/unihub-icon-v1.png" alt="UniHub Icon" className="h-10 w-10 rounded-xl" />
+              <img src="/assets/unihub-icon-v1.png" alt="归一 UniHub" className="h-10 w-10 rounded-xl" />
               <div>
                 <div className="text-sm font-bold text-[#142B35]">可追溯双账户账本</div>
                 <div className="text-xs text-[#142B35]/65">百万分之一积分精度 · 不可变版本快照</div>
@@ -110,7 +110,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-lg font-bold text-[#142B35]">已接入 UniHub 生态应用</h2>
+        <h2 className="text-lg font-bold text-[#142B35]">已接入归一（UniHub）生态应用</h2>
         {publicApps.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#DEE8EC] bg-white p-6 text-sm text-[#142B35]/65">
             平台尚未启用公开展示应用，运营可在管理后台登记 SuperWagie 或 DocFlow AI。
@@ -120,7 +120,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
             {publicApps.map((app) => (
               <div key={app.id} className="rounded-2xl border border-[#DEE8EC] bg-white p-5">
                 <div className="text-base font-bold text-[#142B35]">{app.name}</div>
-                <p className="mt-1 text-sm text-[#142B35]/70">{app.description || '支持 UniHub 统一登录与积分计费'}</p>
+                <p className="mt-1 text-sm text-[#142B35]/70">{app.description || '支持归一（UniHub）统一登录与积分计费'}</p>
               </div>
             ))}
           </div>
@@ -134,12 +134,12 @@ export function AboutPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-8 px-4 py-10 sm:px-6">
       <div className="space-y-2">
-        <h1 className="text-2xl font-bold text-[#142B35]">关于 UniHub 与开源组件声明</h1>
-        <p className="text-sm text-[#142B35]/75">UniHub 致力于以透明、可审计、可独立演进的微核架构支撑多应用身份、计费与全云端模型网关接入。</p>
+        <h1 className="text-2xl font-bold text-[#142B35]">关于归一（UniHub）与开源组件声明</h1>
+        <p className="text-sm text-[#142B35]/75">归一（UniHub）致力于以透明、可审计、可独立演进的微核架构支撑多应用身份、计费与全云端模型网关接入。</p>
       </div>
       <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-3 text-sm text-[#142B35]/80">
         <h2 className="text-base font-bold text-[#142B35]">开源组件与许可证合规说明</h2>
-        <p>UniHub 核心后端采用独立业务服务与版本化内网协议设计，底层依赖或按需集成以下开源软件并严格保留其版权声明与许可证：</p>
+        <p>归一（UniHub）核心后端采用独立业务服务与版本化内网协议设计，底层依赖或按需集成以下开源软件并严格保留其版权声明与许可证：</p>
         <ul className="list-disc space-y-1.5 pl-5">
           <li>身份认证服务基于 <strong>Logto OSS</strong>（MPL-2.0），按部署区独立签发身份。</li>
           <li>模型网关侧基于 <strong>LLMRouter / New API 衍生网关组件</strong>（AGPL-3.0），保留上游 <code className="font-mono text-xs">NOTICE</code> 与署名，面向对应网络用户提供匹配运行版本的完整对应源码。</li>
@@ -160,15 +160,25 @@ export function BrandPage() {
   ];
   return (
     <div className="mx-auto max-w-4xl space-y-8 px-4 py-10 sm:px-6">
-      <h1 className="text-2xl font-bold text-[#142B35]">UniHub 品牌与视觉规范</h1>
+      <div className="space-y-2">
+        <h1 className="text-2xl font-bold text-[#142B35]">归一（UniHub）品牌与视觉规范</h1>
+        <p className="text-sm leading-relaxed text-[#142B35]/75">
+          产品中文名称为 <strong>归一</strong>，英文名称为 <strong>UniHub</strong>（区分大小写）。中文界面使用“归一”，双语展示使用“归一（UniHub）”。圆角 U 表达统一入口，中心薄荷节点表达个人、团队及多款产品围绕同一身份与账户中心连接。
+        </p>
+      </div>
       <div className="grid gap-6 sm:grid-cols-2">
-        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-3">
-          <div className="text-xs font-semibold text-[#142B35]/60">横版主标志</div>
-          <img src="/assets/unihub-logo-v1.png" alt="UniHub Logo" className="h-12 w-auto" />
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
+          <div className="text-xs font-semibold text-[#142B35]/60">横版主标志与中文组合</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <img src="/assets/unihub-logo-v1.png" alt="归一 UniHub 横版主标志" className="h-12 w-auto" />
+            <span className="border-l border-[#DEE8EC] pl-3 text-xl font-bold tracking-wider text-[#142B35]">归一</span>
+          </div>
+          <p className="text-xs text-[#142B35]/65">英文原图保留标准比例，中文站点顶栏与登录页在右侧配“归一”中文标识。</p>
         </div>
-        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-3">
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
           <div className="text-xs font-semibold text-[#142B35]/60">方形图标徽标</div>
-          <img src="/assets/unihub-icon-v1.png" alt="UniHub Icon" className="h-12 w-12 rounded-xl" />
+          <img src="/assets/unihub-icon-v1.png" alt="归一 UniHub 方形图标" className="h-12 w-12 rounded-xl" />
+          <p className="text-xs text-[#142B35]/65">用于 Favicon、页脚徽标与紧凑型收起导航。</p>
         </div>
       </div>
       <div className="grid gap-4 sm:grid-cols-5">
@@ -179,6 +189,13 @@ export function BrandPage() {
             <div className="font-mono text-xs text-[#142B35]/65">{s.hex}</div>
           </div>
         ))}
+      </div>
+      <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2 text-xs text-[#142B35]/75">
+        <div className="text-sm font-semibold text-[#142B35]">标识使用规范</div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>✓ 保持原始纵横比与安全留白；中文文案统一用「归一」，双语用「归一（UniHub）」。</div>
+          <div>✗ 禁止拉伸变形、更换字体或添加投影渐变；保持中英文大小写规范。</div>
+        </div>
       </div>
     </div>
   );

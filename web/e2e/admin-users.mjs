@@ -60,6 +60,6 @@ export async function verifyUserAccess(page, origin) {
   assert.equal(directory.status(), 403);
   await page.context().clearCookies();
   await page.goto(origin + '/admin/users');
-  const login = page.getByRole('link', { name: '前往登录 UniHub' });
+  const login = page.getByRole('link', { name: '前往登录归一（UniHub）' });
   assert.equal(await login.getAttribute('href'), '/login?portal=admin%2Fusers');
 }

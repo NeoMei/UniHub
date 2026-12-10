@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { PortalShell, PublicHeader } from './components/Layout.jsx';
+import { PortalShell, PublicFooter, PublicHeader } from './components/Layout.jsx';
 import { apiRequest } from './lib/api.js';
 import { AboutPage, BrandPage, DocsPage, HomePage } from './pages/PublicPages.jsx';
 import { ConsoleOverview } from './pages/ConsoleOverview.jsx';
@@ -114,7 +114,7 @@ export default function App({ initialPage, location = window.location }) {
   if (!loaded) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F3F8FA] text-sm text-[#142B35]/70">
-        正在加载 UniHub...
+        正在加载归一（UniHub）...
       </div>
     );
   }
@@ -146,11 +146,11 @@ export default function App({ initialPage, location = window.location }) {
       <div className="min-h-screen bg-[#F3F8FA]">
         <PublicHeader route={route} session={session} regionInfo={regionInfo} onNavigate={navigate} loginQuery={loginQuery} />
         <div className="mx-auto max-w-md px-4 py-16 text-center space-y-4">
-          <h1 className="text-xl font-bold text-[#142B35]">需要登录 UniHub</h1>
+          <h1 className="text-xl font-bold text-[#142B35]">需要登录归一（UniHub）</h1>
           <p className="text-sm text-[#142B35]/70">请先完成统一身份认证后再访问控制台或运营管理后台。</p>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <a href={`/login${loginQuery}`} className="inline-block rounded-xl bg-[#087F8C] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#066973]">
-              前往登录 UniHub
+              前往登录归一（UniHub）
             </a>
             <a href={`/register${loginQuery}`} className="inline-block rounded-xl border border-[#087F8C] bg-white px-6 py-2.5 text-sm font-semibold text-[#087F8C] hover:bg-[#F3F8FA]">
               注册新账号
@@ -213,19 +213,22 @@ export default function App({ initialPage, location = window.location }) {
   }
 
   return (
-    <div className="min-h-screen bg-[#F3F8FA] text-[#142B35]">
+    <div className="flex min-h-screen flex-col bg-[#F3F8FA] text-[#142B35]">
       <PublicHeader route={route} session={session} regionInfo={regionInfo} onNavigate={navigate} />
-      {route === '/' && new URLSearchParams(locationSearch).get('login') === 'failed' && (
-        <p role="alert" className="mx-auto max-w-6xl px-4 pt-4 text-sm text-red-700">
-          {session?.user ? '应用登录未完成，请从应用重试。' : '登录未完成，请重试。'}
-        </p>
-      )}
-      {route === '/docs' && <DocsPage />}
-      {route === '/about' && <AboutPage />}
-      {route === '/brand' && <BrandPage />}
-      {route !== '/docs' && route !== '/about' && route !== '/brand' && (
-        <HomePage publicApps={publicApps} regionInfo={regionInfo} session={session} onNavigate={navigate} />
-      )}
+      <div className="flex-1">
+        {route === '/' && new URLSearchParams(locationSearch).get('login') === 'failed' && (
+          <p role="alert" className="mx-auto max-w-6xl px-4 pt-4 text-sm text-red-700">
+            {session?.user ? '应用登录未完成，请从应用重试。' : '登录未完成，请重试。'}
+          </p>
+        )}
+        {route === '/docs' && <DocsPage />}
+        {route === '/about' && <AboutPage />}
+        {route === '/brand' && <BrandPage />}
+        {route !== '/docs' && route !== '/about' && route !== '/brand' && (
+          <HomePage publicApps={publicApps} regionInfo={regionInfo} session={session} onNavigate={navigate} />
+        )}
+      </div>
+      <PublicFooter route={route} onNavigate={navigate} />
     </div>
   );
 }

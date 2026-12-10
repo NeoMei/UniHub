@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Building2, CheckCircle2, Clock, ShieldCheck, UserCheck } from 'lucide-react';
 import { apiRequest, formatDateTime, ROLE_LABELS } from '../lib/api.js';
-import { NavLink } from '../components/Layout.jsx';
+import { BrandMark, NavLink } from '../components/Layout.jsx';
 
 const ACCESS_TIER_LABELS = {
   paid: '付费成员',
@@ -38,7 +38,7 @@ const UNAVAILABLE_STATES = {
   },
   region_mismatch: {
     title: '该邀请链接不属于当前服务区域',
-    description: '此邀请仅适用于对应区域的 UniHub 站点，请联系企业管理员确认正确的访问域名。',
+    description: '此邀请仅适用于对应区域的归一（UniHub）站点，请联系企业管理员确认正确的访问域名。',
     showLogin: false,
   },
   not_found: {
@@ -180,7 +180,9 @@ export function InviteClaimPage({
       <div className="mx-auto max-w-lg">
         <div className="rounded-3xl border border-[#DEE8EC] bg-white p-8 space-y-6 shadow-xs">
           <div className="flex items-center justify-between gap-3">
-            <img src="/assets/unihub-logo-v1.png" alt="UniHub" className="h-7 w-auto" />
+            <NavLink href="/" onNavigate={onNavigate} aria-label="归一（UniHub）首页" className="flex items-center">
+              <BrandMark size="sm" />
+            </NavLink>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#DEE8EC] bg-[#F3F8FA] px-3 py-1 text-xs font-medium text-[#087F8C]">
               <ShieldCheck className="h-3.5 w-3.5" />
               企业成员邀请
@@ -208,7 +210,7 @@ export function InviteClaimPage({
                   </NavLink>
                 ) : unavailable.showLogin ? (
                   <a href="/login" className="inline-block rounded-xl bg-[#087F8C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#066973]">
-                    登录 UniHub
+                    登录归一（UniHub）
                   </a>
                 ) : null}
                 <NavLink href="/" onNavigate={onNavigate} className="rounded-xl border border-[#DEE8EC] px-5 py-2.5 text-sm font-medium text-[#142B35] hover:bg-[#F3F8FA]">
@@ -328,7 +330,7 @@ export function InviteClaimPage({
               ) : !session?.user ? (
                 <div className="space-y-4">
                   <p className="text-sm text-[#142B35]/75">
-                    请先核对以上企业与邀请人信息，登录或注册您的 UniHub 个人账号后即可确认加入。
+                    请先核对以上企业与邀请人信息，登录或注册您的归一（UniHub）个人账号后即可确认加入。
                   </p>
                   <div className="flex flex-wrap gap-3">
                     <a href={loginHref} className="inline-block rounded-xl bg-[#087F8C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#066973]">

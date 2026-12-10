@@ -419,7 +419,7 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
       setProfile(res.data);
       setDisplayName(res.data.displayName ?? '');
       if (onRefreshSession) await onRefreshSession();
-      setNotice('显示名称已保存，并同步至 UniHub 及已授权共享资料的应用。');
+      setNotice('显示名称已保存，并同步至归一（UniHub）及已授权共享资料的应用。');
     } catch (err) {
       setError(resolveErrorMessage(err));
     } finally {
@@ -443,7 +443,7 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
       });
       setProfile(res.data);
       if (onRefreshSession) await onRefreshSession();
-      setNotice('头像已更新，并同步至 UniHub 及已授权共享资料的应用。');
+      setNotice('头像已更新，并同步至归一（UniHub）及已授权共享资料的应用。');
     } catch (err) {
       setError(resolveErrorMessage(err));
     } finally {
@@ -619,7 +619,7 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
               </div>
 
               <div className="px-4 py-3.5 space-y-1">
-                <dt className="whitespace-nowrap text-xs text-[#142B35]/60">UniHub 用户 ID</dt>
+                <dt className="whitespace-nowrap text-xs text-[#142B35]/60">归一（UniHub）用户 ID</dt>
                 <dd className="font-mono text-xs text-[#142B35]/80 break-all">{profile.id || '—'}</dd>
               </div>
             </dl>
@@ -870,7 +870,7 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
                 type="text"
                 value={displayName}
                 onChange={(e) => setDisplayName(Array.from(e.target.value).slice(0, 80).join(''))}
-                placeholder="输入您在 UniHub 与企业中的显示名称"
+                placeholder="输入您在归一（UniHub）与企业中的显示名称"
                 disabled={busy}
                 className="w-full max-w-md rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2.5 text-sm text-[#142B35] focus:border-[#087F8C] focus:outline-none"
               />

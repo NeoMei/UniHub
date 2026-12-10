@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { ROLE_LABELS } from '../lib/api.js';
 
-export function NavLink({ href, onNavigate, active, className = '', children }) {
+export function NavLink({ href, onNavigate, active, className = '', children, ...rest }) {
   return (
     <a
       href={href}
@@ -25,9 +25,23 @@ export function NavLink({ href, onNavigate, active, className = '', children }) 
       }}
       className={className}
       aria-current={active ? 'page' : undefined}
+      {...rest}
     >
       {children}
     </a>
+  );
+}
+
+export function BrandMark({ size = 'md' }) {
+  const logoClass = size === 'sm' ? 'h-7 w-auto' : 'h-8 w-auto';
+  const textClass = size === 'sm'
+    ? 'border-l border-[#DEE8EC] pl-2 text-sm font-bold tracking-wider text-[#142B35] whitespace-nowrap'
+    : 'border-l border-[#DEE8EC] pl-2.5 text-[15px] font-bold tracking-wider text-[#142B35] whitespace-nowrap';
+  return (
+    <span className="inline-flex items-center gap-1">
+      <img src="/assets/unihub-logo-v1.png" alt="归一 UniHub" className={logoClass} />
+      <span className={textClass}>归一</span>
+    </span>
   );
 }
 
@@ -37,8 +51,8 @@ export function PublicHeader({ route, session, regionInfo, onNavigate, loginQuer
     <header className="sticky top-0 z-30 border-b border-[#DEE8EC] bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
         <div className="flex items-center gap-6">
-          <NavLink href="/" onNavigate={onNavigate} className="flex items-center gap-2.5">
-            <img src="/assets/unihub-logo-v1.png" alt="UniHub" className="h-8 w-auto" />
+          <NavLink href="/" onNavigate={onNavigate} aria-label="归一（UniHub）首页" className="flex items-center">
+            <BrandMark />
           </NavLink>
           <nav className="hidden items-center gap-5 text-sm font-medium text-[#142B35]/80 sm:flex">
             <NavLink href="/" onNavigate={onNavigate} active={route === '/'} className={route === '/' ? 'text-[#087F8C]' : 'hover:text-[#087F8C]'}>
@@ -89,6 +103,33 @@ export function PublicHeader({ route, session, regionInfo, onNavigate, loginQuer
   );
 }
 
+export function PublicFooter({ route, onNavigate }) {
+  return (
+    <footer className="mt-auto border-t border-[#DEE8EC] bg-white/90 text-xs text-[#142B35]/65">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-6 sm:px-6">
+        <div className="flex items-center gap-2.5">
+          <img src="/assets/unihub-icon-v1.png" alt="归一" className="h-5 w-5 rounded object-contain" />
+          <span>归一（UniHub）· 统一身份与账户中心</span>
+        </div>
+        <nav aria-label="页脚导航" className="flex flex-wrap items-center gap-4">
+          <NavLink href="/" onNavigate={onNavigate} active={route === '/'} className={route === '/' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+            产品概览
+          </NavLink>
+          <NavLink href="/docs" onNavigate={onNavigate} active={route === '/docs'} className={route === '/docs' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+            开发文档
+          </NavLink>
+          <NavLink href="/brand" onNavigate={onNavigate} active={route === '/brand'} className={route === '/brand' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+            品牌规范
+          </NavLink>
+          <NavLink href="/about" onNavigate={onNavigate} active={route === '/about'} className={route === '/about' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+            关于与开源
+          </NavLink>
+        </nav>
+      </div>
+    </footer>
+  );
+}
+
 export function PortalShell({ route, session, onNavigate, onSwitchAccount, children }) {
   const canAccessAdmin = Boolean(session?.isPlatformOperator || (session?.operatorApps?.length ?? 0) > 0);
   const portalItems = [
@@ -113,7 +154,7 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
     if (!name || name.startsWith('个人')) return name || '个人账户';
     return `个人 · ${name}`;
   };
-  const userLabel = session.user?.name || session.user?.email || 'UniHub 用户';
+  const userLabel = session.user?.name || session.user?.email || '归一用户';
   const userInitial = Array.from(userLabel.trim())[0] || 'U';
   const userAvatarSrc = session.profile?.avatarAvailable
     ? `/api/me/avatar?v=${encodeURIComponent(session.profile.version || '1')}`
@@ -124,8 +165,8 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
       <header className="sticky top-0 z-30 border-b border-[#DEE8EC] bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-4">
-            <NavLink href="/" onNavigate={onNavigate} className="flex items-center gap-2">
-              <img src="/assets/unihub-logo-v1.png" alt="UniHub" className="h-7 w-auto" />
+            <NavLink href="/" onNavigate={onNavigate} aria-label="归一（UniHub）首页" className="flex items-center">
+              <BrandMark size="sm" />
             </NavLink>
             <span className="rounded-md bg-[#F3F8FA] px-2.5 py-1 text-xs font-semibold text-[#087F8C]">
               {session.region?.toUpperCase()} · {session.currency}

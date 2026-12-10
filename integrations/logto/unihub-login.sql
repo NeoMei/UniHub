@@ -18,7 +18,7 @@ WHERE tenant_id = 'default' AND id = :'experience_id';
 
 INSERT INTO custom_phrases (tenant_id, id, language_tag, translation)
 VALUES ('default', 'unihub-login-zh-cn', 'zh-CN',
-        '{"description":{"sign_in_to_your_account":"登录 UniHub","create_your_account":"注册 UniHub 账号"}}'::jsonb)
+        '{"description":{"sign_in_to_your_account":"登录归一（UniHub）","create_your_account":"注册归一（UniHub）账号"}}'::jsonb)
 ON CONFLICT (tenant_id, language_tag) DO UPDATE
 SET translation = jsonb_set(custom_phrases.translation, '{description}',
     coalesce(custom_phrases.translation->'description', '{}'::jsonb) || (excluded.translation->'description'));

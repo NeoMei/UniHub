@@ -107,9 +107,10 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.equal(rootRes.statusCode, 200);
   assert.match(rootRes.headers['content-security-policy'], /script-src 'self'/);
   assert.doesNotMatch(rootRes.headers['content-security-policy'], /unsafe-inline/);
-  assert.match(rootRes.body, /登录 UniHub/);
+  assert.match(rootRes.body, /登录归一（UniHub）/);
   assert.match(rootRes.body.split('<template id="portal-data">')[0], /已有账号登录/);
-  assert.match(rootRes.body, /<noscript>[\s\S]*登录 UniHub[\s\S]*<\/noscript>/);
+  assert.match(rootRes.body.split('<template id="portal-data">')[0], /归一（UniHub）/);
+  assert.match(rootRes.body, /<noscript>[\s\S]*登录归一（UniHub）[\s\S]*<\/noscript>/);
   assert.doesNotMatch(rootRes.body, /<script(?![^>]*src=)/i);
 
   // 2. Check asset MIME serving & traversal rejection
@@ -202,7 +203,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   const memberHome = await app.inject({ url: member.returnTo, cookies: member.cookies });
   const firstPaint = memberHome.body.split('<template id="portal-data">')[0];
   assert.match(firstPaint, /进入个人 \/ 企业控制台/);
-  assert.doesNotMatch(firstPaint, /正在加载 UniHub|企业名称|已有账号登录/);
+  assert.doesNotMatch(firstPaint, /正在加载归一（UniHub）|企业名称|已有账号登录/);
   assert.equal(memberHome.headers['cache-control'], 'no-store');
   const boot = JSON.parse(memberHome.body.match(/<template id="portal-data">([^<]*)<\/template>/)[1]);
   assert.deepEqual(boot.session, (await app.inject({ url: '/api/session', cookies: member.cookies })).json());
