@@ -121,6 +121,14 @@ export function readConfig(env) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be between 1 and 65535');
   const deviceAppId = env.UNIHUB_DEVICE_APP_ID ?? defaultDeviceAppId;
   if (!isUuid(deviceAppId)) throw new Error('UNIHUB_DEVICE_APP_ID must be an application UUID');
+  const extraNativeAppIds = (env.UNIHUB_NATIVE_APP_IDS ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  for (const id of extraNativeAppIds) {
+    if (!isUuid(id)) throw new Error('UNIHUB_NATIVE_APP_IDS must be a comma-separated list of application UUIDs');
+  }
+  const nativeAppIds = new Set([deviceAppId.toLowerCase(), ...extraNativeAppIds]);
   const region = env.UNIHUB_REGION;
   const currency = env.UNIHUB_CURRENCY;
   validateRegion(region, currency);
@@ -159,6 +167,7 @@ export function readConfig(env) {
     clientSecret: env.LOGTO_CLIENT_SECRET,
     sessionKey,
     deviceAppId: deviceAppId.toLowerCase(),
+    nativeAppIds,
     databaseUrl: env.DATABASE_URL,
     region,
     currency,

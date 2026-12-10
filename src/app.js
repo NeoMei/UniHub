@@ -82,7 +82,7 @@ const mimeByExt = new Map([
 ]);
 export async function buildApp({
   origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(),
-  deviceAppId = defaultDeviceAppId, paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
+  deviceAppId = defaultDeviceAppId, nativeAppIds, paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
   routeCatalogUrl, routeCatalogToken, routerAdminConfig = {}, codeResendCooldownMs = 60_000, agentWikiConfig = null,
 }) {
   await migrateDatabase(pool, region, currency);
@@ -160,9 +160,13 @@ export async function buildApp({
     allowSandboxSettle: paymentConfig?.allowSandboxSettle !== false,
     routerAdminConfig,
   };
-  registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write });
+  const allowedNativeAppIds = new Set([
+    deviceAppId.toLowerCase(),
+    ...(nativeAppIds ? [...nativeAppIds].map((id) => String(id).toLowerCase()) : []),
+  ]);
+  registerDeviceAuth(app, pool, { deviceAppId, nativeAppIds: allowedNativeAppIds, origin, sessionKey, readUserSession, write });
   registerNativeDeviceAuth(app, pool, {
-    deviceAppId, origin, issuer, callback, sessionKey, region,
+    deviceAppId, nativeAppIds: allowedNativeAppIds, origin, issuer, callback, sessionKey, region,
     readCapabilities: () => fetchSignInExperience(issuer),
     createAttempt: async () => {
       const capabilities = await fetchSignInExperience(issuer);
