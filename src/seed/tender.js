@@ -17,62 +17,90 @@ export function buildShiboRoutes(isUs = false) {
     unihubMultiplier: '1.00',
   });
   return [
-    spec('shibo:bid:search', 'shibo/bid-search', '0.03', '0.0045'),
-    spec('shibo:bid:detail_content', 'shibo/bid-detail-content', '0.03', '0.0045'),
-    spec('shibo:bid:detail_struct1', 'shibo/bid-detail-struct1', '0.06', '0.009'),
-    spec('shibo:bid:detail_struct2', 'shibo/bid-detail-struct2', '0.12', '0.018'),
-    spec('shibo:bid:project_files', 'shibo/bid-project-files', '0.03', '0.0045'),
-    spec('shibo:bid:project_timeline', 'shibo/bid-project-timeline', '0.045', '0.00675'),
-    spec('shibo:bid:ai_search', 'shibo/bid-ai-search', '0.1', '0.015'),
-    spec('shibo:company:buyer_search', 'shibo/company-search', '0.03', '0.0045'),
-    spec('shibo:company:supplier_search', 'shibo/company-search', '0.03', '0.0045'),
-    spec('shibo:company:summary', 'shibo/company-summary', '0.075', '0.01095'),
-    spec('shibo:company:projects', 'shibo/company-projects', '0.045', '0.00675'),
-    spec('shibo:company:suppliers', 'shibo/company-relations', '0.06', '0.009'),
-    spec('shibo:company:customers', 'shibo/company-relations', '0.06', '0.009'),
-    spec('shibo:company:contacts', 'shibo/company-contacts', '0.16', '0.024'),
+    spec('shibo:bid:search', 'shibo/bid-search', '0.1', '0.015'),
+    spec('shibo:bid:detail_content', 'shibo/bid-detail-content', '0.1', '0.015'),
+    spec('shibo:bid:detail_struct1', 'shibo/bid-detail-struct1', '0.2', '0.03'),
+    spec('shibo:bid:detail_struct2', 'shibo/bid-detail-struct2', '0.3', '0.045'),
+    spec('shibo:bid:project_files', 'shibo/bid-project-files', '0.1', '0.015'),
+    spec('shibo:bid:project_timeline', 'shibo/bid-project-timeline', '0.15', '0.0225'),
+    spec('shibo:bid:ai_search', 'shibo/bid-ai-search', '0.4', '0.06'),
+    spec('shibo:company:buyer_search', 'shibo/company-search', '0.1', '0.015'),
+    spec('shibo:company:supplier_search', 'shibo/company-search', '0.1', '0.015'),
+    spec('shibo:company:summary', 'shibo/company-summary', '0.25', '0.0375'),
+    spec('shibo:company:projects', 'shibo/company-projects', '0.15', '0.0225'),
+    spec('shibo:company:suppliers', 'shibo/company-relations', '0.2', '0.03'),
+    spec('shibo:company:customers', 'shibo/company-relations', '0.2', '0.03'),
+    spec('shibo:company:contacts', 'shibo/company-contacts', '0.5', '0.075'),
   ];
 }
 
-function buildTenderCards(isUs) {
+export function buildTenderCards(isUs = false) {
   const personalCards = [
     {
-      tierId: 'pack_1000', tierRank: 10, productType: 'credit_pack',
-      rule: { priceMinor: isUs ? 199 : 990, packCredits: 1000, validDays: 90, packEligibility: 'any_user' },
-      display: { name: '轻量体验包 · 1,000 积分', description: '即买即用，无需订阅会员，90 天有效', benefits: ['1,000 标讯查询积分（约可检索 330 次）', '支持标讯搜索、详情、企业画像全接口', '不限会员资格，先到期先扣'] },
+      tierId: 'pack_3000', tierRank: 10, productType: 'credit_pack',
+      rule: { priceMinor: isUs ? 599 : 3900, packCredits: 3000, validDays: 30, packEligibility: 'any_user' },
+      display: {
+        name: '轻量尝鲜包 · 3,000 积分',
+        description: '即买即用，免订阅短期验证商机，30 天有效',
+        benefits: ['3,000 标讯查询积分（约可检索 300 次）', '支持标讯搜索、详情、企业画像全接口', '不限会员资格，先到期先扣'],
+      },
     },
     {
-      tierId: 'pack_3500', tierRank: 20, productType: 'credit_pack',
-      rule: { priceMinor: isUs ? 499 : 2990, memberPriceMinor: isUs ? 399 : 2490, packCredits: 3500, validDays: 180, packEligibility: 'any_user' },
-      display: { name: '商机加速包 · 3,500 积分', description: '日常盯盘与同行追踪优选，180 天有效', benefits: ['3,500 标讯查询积分', '有效会员专享折上折优惠', '支持二期深度结构化评标与联系人情报'] },
+      tierId: 'pack_10000', tierRank: 20, productType: 'credit_pack',
+      rule: { priceMinor: isUs ? 1799 : 11800, memberPriceMinor: isUs ? 1499 : 9800, packCredits: 10000, validDays: 90, packEligibility: 'any_user' },
+      display: {
+        name: '商机加速包 · 10,000 积分',
+        description: '季度日常盯盘与同行追踪优选，90 天有效',
+        benefits: ['10,000 标讯查询积分（约可检索 1,000 次）', '有效会员专享 8.3 折加购优惠', '支持二期深度结构化评标与联系人情报'],
+      },
     },
     {
-      tierId: 'pack_13000', tierRank: 30, productType: 'credit_pack',
-      rule: { priceMinor: isUs ? 1499 : 9900, memberPriceMinor: isUs ? 1199 : 7900, packCredits: 13000, validDays: 365, packEligibility: 'any_user' },
-      display: { name: '年度海量包 · 13,000 积分', description: '高频业务开发与市场复盘，365 天有效', benefits: ['13,000 标讯查询积分', '单次检索低至约 2.3 分钱', '整年长效不过期'] },
+      tierId: 'pack_30000', tierRank: 30, productType: 'credit_pack',
+      rule: { priceMinor: isUs ? 4499 : 29900, memberPriceMinor: isUs ? 3599 : 23900, packCredits: 30000, validDays: 365, packEligibility: 'any_user' },
+      display: {
+        name: '年度海量包 · 30,000 积分',
+        description: '高频市场开发与竞争对手复盘，365 天长效有效',
+        benefits: ['30,000 标讯查询积分（约可检索 3,000 次）', '有效会员加购立省 ¥60（享 8 折）', '全年 365 天长效不过期'],
+      },
     },
     {
       tierId: 'pro_monthly', tierRank: 50, productType: 'membership',
-      rule: { billingCycle: 'monthly', priceMinor: isUs ? 699 : 3900, recurringPriceMinor: isUs ? 599 : 2990, baseCredits: 4000, bonusCredits: 800 },
-      display: { name: '专业版月卡', description: '每月自动发放标讯积分，加购积分包享会员折扣', benefits: ['每月 4,000 基础 + 800 赠送积分', '全量招中标、AI 找标与企业画像权限', '加量包享会员专享价'] },
+      rule: { billingCycle: 'monthly', priceMinor: isUs ? 1299 : 8800, recurringPriceMinor: isUs ? 999 : 6800, baseCredits: 5000, bonusCredits: 1000 },
+      display: {
+        name: '专业版月卡',
+        description: '每月自动发放标讯积分，加购积分包享会员专享折扣',
+        benefits: ['每月 5,000 基础 + 1,000 赠送积分（共 6,000 积分）', '全国全量招中标、AI 找标与企业画像权限', '加购积分包享会员专享折上折'],
+      },
     },
     {
       tierId: 'pro_yearly', tierRank: 60, productType: 'membership',
-      rule: { billingCycle: 'yearly', priceMinor: isUs ? 5999 : 36000, recurringPriceMinor: isUs ? 4999 : 29900, baseCredits: 4500, bonusCredits: 1500 },
-      display: { name: '专业版年卡', description: '分 12 期按月发放高额积分，老板盯盘首选', benefits: ['每月 4,500 基础 + 1,500 赠送积分（全年 72,000 积分）', '企业关系图谱与关键联系人直查', '加量包享最低会员折扣'] },
+      rule: { billingCycle: 'yearly', priceMinor: isUs ? 9999 : 69900, recurringPriceMinor: isUs ? 8599 : 59900, baseCredits: 5500, bonusCredits: 1500 },
+      display: {
+        name: '专业版年卡',
+        description: '分 12 期按月发放高额标讯积分，企业负责人长期盯盘首选',
+        benefits: ['每月 5,500 基础 + 1,500 赠送积分（全年 84,000 积分）', '企业客商关系图谱与关键联系人直查', '加购海量积分包享最低 8 折会员价'],
+      },
     },
   ];
 
   const enterpriseCards = [
     {
       tierId: 'ent_seat_monthly', tierRank: 100, productType: 'membership',
-      rule: { billingCycle: 'monthly', priceMinor: isUs ? 1299 : 6900, baseCredits: 8000, bonusCredits: 2000 },
-      display: { name: '企业团队席位（月付）', description: '多成员共享企业标讯积分池与席位管控', benefits: ['每席每月 8,000 基础 + 2,000 赠送积分汇入企业共享池', '支持按成员分配席位与周期消费限额'] },
+      rule: { billingCycle: 'monthly', priceMinor: isUs ? 2999 : 19900, baseCredits: 12000, bonusCredits: 3000 },
+      display: {
+        name: '企业团队席位（月付）',
+        description: '多成员共享企业标讯积分池与席位权限管控',
+        benefits: ['每席每月 12,000 基础 + 3,000 赠送积分汇入企业共享池', '支持按成员分配席位与周期消费限额'],
+      },
     },
     {
-      tierId: 'ent_pack_30000', tierRank: 150, productType: 'credit_pack',
-      rule: { priceMinor: isUs ? 2999 : 19900, packCredits: 30000, validMonths: 6, packEligibility: 'active_member' },
-      display: { name: '企业共享池加量包 · 30,000 积分', description: '团队投标旺季专项补充，6 个月有效', benefits: ['30,000 企业共享积分', '全团队授权席位共用'] },
+      tierId: 'ent_pack_50000', tierRank: 150, productType: 'credit_pack',
+      rule: { priceMinor: isUs ? 5999 : 39900, packCredits: 50000, validDays: 180, packEligibility: 'active_member' },
+      display: {
+        name: '企业共享池加量包 · 50,000 积分',
+        description: '团队投标旺季专项补充，180 天有效',
+        benefits: ['50,000 企业共享积分（约可检索 5,000 次）', '全团队授权席位共用，先到期先扣'],
+      },
     },
   ];
 
@@ -81,7 +109,7 @@ function buildTenderCards(isUs) {
 
 export async function seedTenderApps(pool, { operatorUserId, region, currency }) {
   const isUs = region === 'us';
-  // 1 CNY = 100 credits (1 credit = 0.01 CNY), intuitive for per-call tender data APIs
+  // 1 CNY = 100 credits (standard 10 credits/search = 0.10 CNY retail value vs 0.03704 CNY upstream cost)
   const creditsPerCurrency = isUs ? 700 : 100;
   const routes = buildShiboRoutes(isUs);
   const { personalCards, enterpriseCards } = buildTenderCards(isUs);
@@ -101,6 +129,7 @@ export async function seedTenderApps(pool, { operatorUserId, region, currency })
     personalCards,
     enterpriseCards,
     routes,
+    replaceCards: true,
   });
 
   const general = await applyDeclarativeSeed(pool, {
@@ -118,6 +147,7 @@ export async function seedTenderApps(pool, { operatorUserId, region, currency })
     personalCards,
     enterpriseCards,
     routes,
+    replaceCards: true,
   });
 
   return [appraisal, general];

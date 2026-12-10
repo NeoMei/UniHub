@@ -9,8 +9,8 @@ import { resolveCatalogModels } from '../src/commerce/catalog.js';
 import { notifyRouterKeySync } from '../src/gateway/keys.js';
 import { portalDestination, registerAdminPortals } from '../src/integrations/admin-portals.js';
 import { probeSubsystems } from '../src/integrations/operations-health.js';
-import { buildShiboRoutes, APPRAISAL_TENDER_APP_ID, GENERAL_TENDER_APP_ID } from '../src/seed/tender.js';
-import { validateRoutePricingPublishInput } from '../src/commerce/validation.js';
+import { buildShiboRoutes, buildTenderCards, APPRAISAL_TENDER_APP_ID, GENERAL_TENDER_APP_ID } from '../src/seed/tender.js';
+import { validateDraftInput, validateRoutePricingPublishInput } from '../src/commerce/validation.js';
 
 function startJsonServer(t, handler) {
   const srv = createServer(handler);
@@ -131,7 +131,7 @@ test('readRouterCatalog federates LLMRouter and APIRouter catalogs, isolates fau
 });
 
 test('resolveCatalogModels dynamically updates retail credits when APIRouter hot-updates multiplier under m_apir_dynamic_v1', async (t) => {
-  let liveBasePrice = '0.030'; // 0.02 official * 1.5x multiplier -> 3 credits at 100 credits/CNY
+  let liveBasePrice = '0.100'; // 0.04 official * 2.5x multiplier -> 10 credits at 100 credits/CNY
   const apirOrigin = await startJsonServer(t, (_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
@@ -194,10 +194,10 @@ test('resolveCatalogModels dynamically updates retail credits when APIRouter hot
       apiRouterCatalogToken: 'tok',
     },
   });
-  assert.equal(first.models[0].routes[0].unitLedgerUnits, '3000000'); // 3.00 credits
+  assert.equal(first.models[0].routes[0].unitLedgerUnits, '10000000'); // 10.00 credits
 
-  // Hot-update multiplier in APIRouter from 1.5x (0.030) to 2.5x (0.050) without republishing in UniHub!
-  liveBasePrice = '0.050';
+  // Hot-update multiplier in APIRouter from 2.5x (0.100) to 3.75x (0.150) without republishing in UniHub!
+  liveBasePrice = '0.150';
   const second = await resolveCatalogModels(fakePool, {
     appId: APPRAISAL_TENDER_APP_ID,
     accountId: randomUUID(),
@@ -210,8 +210,37 @@ test('resolveCatalogModels dynamically updates retail credits when APIRouter hot
       apiRouterCatalogToken: 'tok',
     },
   });
-  assert.equal(second.models[0].routes[0].unitLedgerUnits, '5000000'); // 5.00 credits immediately!
-  assert.equal(second.models[0].pricing[0].display, '5.00 积分 / 次');
+  assert.equal(second.models[0].routes[0].unitLedgerUnits, '15000000'); // 15.00 credits immediately!
+  assert.equal(second.models[0].pricing[0].display, '15.00 积分 / 次');
+});
+
+test('tender product cards and Shibo route pricing enforce >= 48% worst-case zero-cache gross margin above 200 CNY / 5400 calls upstream cost', () => {
+  const upstreamCostPerCallYuan = 200 / 5400; // ~0.037037 CNY/call
+  const routes = buildShiboRoutes(false);
+  const minCreditsPerCall = Math.min(...routes.map((r) => Number(r.baseAmountDecimal) * 100));
+  assert.equal(minCreditsPerCall, 10, 'minimum route deduction must be 10 credits/call');
+
+  const aiRoute = routes.find((r) => r.routeId === 'shibo:bid:ai_search');
+  assert.equal(Number(aiRoute.baseAmountDecimal) * 100, 40, 'AI polling route must charge 40 credits to cover 3-4 upstream polls');
+
+  const { personalCards, enterpriseCards } = buildTenderCards(false);
+  for (const [accountKind, cards] of [['personal', personalCards], ['enterprise', enterpriseCards]]) {
+    for (const card of cards) {
+      const parsed = validateDraftInput({ accountKind, ...card });
+      assert.ok(parsed, `card ${card.tierId} must pass schema validation`);
+      const lowestRevenueYuan = (card.rule.memberPriceMinor ?? card.rule.recurringPriceMinor ?? card.rule.priceMinor) / 100;
+      const totalCredits = card.productType === 'credit_pack'
+        ? card.rule.packCredits
+        : (card.rule.baseCredits + (card.rule.bonusCredits || 0)) * (card.rule.billingCycle === 'yearly' ? 12 : 1);
+      const maxPossibleCalls = totalCredits / minCreditsPerCall;
+      const worstCaseUpstreamCostYuan = maxPossibleCalls * upstreamCostPerCallYuan;
+      const worstCaseMargin = (lowestRevenueYuan - worstCaseUpstreamCostYuan) / lowestRevenueYuan;
+      assert.ok(
+        worstCaseMargin >= 0.48,
+        `card ${card.tierId} worst-case margin ${(worstCaseMargin * 100).toFixed(1)}% must be >= 48% (rev=${lowestRevenueYuan}, maxCost=${worstCaseUpstreamCostYuan.toFixed(2)})`,
+      );
+    }
+  }
 });
 
 test('notifyRouterKeySync broadcasts key events to both LLMRouter and APIRouter, and /apirouter operator portal redirects cleanly', async (t) => {
