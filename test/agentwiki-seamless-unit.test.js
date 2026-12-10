@@ -6,7 +6,7 @@ import { CookieJar } from 'tough-cookie';
 import { validateDraftInput, validateRoutePricingPublishInput } from '../src/commerce/validation.js';
 import { ExperienceError } from '../src/logto-experience.js';
 import { registerNativeDeviceAuth } from '../src/native-device-auth.js';
-import { AGENTWIKI_APP_ID, buildAgentWikiCards, buildAgentWikiRoutes } from '../src/seed/agentwiki.js';
+import { AGENTWIKI_APP_ID, buildAgentWikiCards, buildAgentWikiRoutes, seedAgentWiki } from '../src/seed/agentwiki.js';
 
 const superwagieId = '909e1319-20f9-492c-a659-5d3d24bdcf9a';
 
@@ -234,4 +234,73 @@ test('native code endpoints support forgot_password intent with password policy 
   });
   assert.equal(replayRes.statusCode, 409);
   assert.equal(eventsSeen[0].interactionEvent, 'ForgotPassword');
+});
+
+test('seedAgentWiki honors explicit appId on fresh DB and reuses existing AgentWiki app when present', async () => {
+  const customId = '12345678-1234-4123-8123-123456789abc';
+  const insertedIds = [];
+  const makeMockPool = (existingRow = null) => {
+    const client = {
+      async query(sql, params = []) {
+        if (sql.startsWith('BEGIN') || sql.startsWith('COMMIT') || sql.startsWith('ROLLBACK')) {
+          return { rowCount: 0, rows: [] };
+        }
+        if (sql.includes('SELECT id, name, description') && sql.includes('FROM apps')) {
+          return existingRow ? { rowCount: 1, rows: [existingRow] } : { rowCount: 0, rows: [] };
+        }
+        if (sql.includes('INSERT INTO apps')) {
+          insertedIds.push(params[0]);
+          return {
+            rowCount: 1,
+            rows: [{ id: params[0], name: params[1], description: params[2], redirectUris: params[4], enabled: true }],
+          };
+        }
+        if (sql.includes('FROM commerce_versions')) {
+          return { rowCount: 0, rows: [] };
+        }
+        if (sql.includes('INSERT INTO product_card_drafts')) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: params[0],
+              product_type: params[5],
+              tier_id: params[6],
+              tier_rank: params[7],
+              rule_json: JSON.parse(params[8]),
+              display_json: JSON.parse(params[9]),
+            }],
+          };
+        }
+        if (sql.includes('INSERT INTO commerce_versions') || sql.includes('INSERT INTO route_pricing_versions')) {
+          return { rowCount: 1, rows: [] };
+        }
+        throw new Error(`Unexpected SQL in seed test: ${sql}`);
+      },
+      release() {},
+    };
+    return { connect: async () => client };
+  };
+
+  // Fresh DB honors supplied appId
+  const fresh = await seedAgentWiki(makeMockPool(null), {
+    operatorUserId: '00000000-0000-4000-8000-000000000099',
+    region: 'cn',
+    currency: 'CNY',
+    appId: customId,
+  });
+  assert.equal(fresh.app.id, customId);
+  assert.deepEqual(insertedIds, [customId]);
+
+  // Existing AgentWiki row is reused without inserting a duplicate
+  const existing = await seedAgentWiki(
+    makeMockPool({ id: AGENTWIKI_APP_ID, name: 'AgentWiki', description: 'Existing', redirectUris: [], enabled: true }),
+    {
+      operatorUserId: '00000000-0000-4000-8000-000000000099',
+      region: 'cn',
+      currency: 'CNY',
+      appId: customId,
+    },
+  );
+  assert.equal(existing.app.id, AGENTWIKI_APP_ID);
+  assert.equal(insertedIds.length, 1);
 });

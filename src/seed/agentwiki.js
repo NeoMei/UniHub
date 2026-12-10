@@ -1,7 +1,7 @@
 import { deepSeekFlashRoute, deepSeekProRoute } from '../commerce/deepseek-pricing.js';
 import { applyDeclarativeSeed } from './apply-seed.js';
 
-export const AGENTWIKI_APP_ID = '6c4b7f5a-3e8d-4c19-9a42-7f2e8b1d5c30';
+export const AGENTWIKI_APP_ID = 'fae72367-e7b4-433c-a26e-dad7b6a8231f';
 
 export function buildAgentWikiCards(isUs = false) {
   const personalCards = [
