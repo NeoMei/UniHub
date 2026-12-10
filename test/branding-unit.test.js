@@ -28,8 +28,8 @@ test('web/dist/index.html and SSR pages display 归一（UniHub） branding', as
   };
 
   const homeHtml = renderPage(basePage, new URL('https://unihub.quukk.com/'));
-  assert.match(homeHtml, /alt="归一 UniHub"/);
-  assert.match(homeHtml, />归一<\/span>/);
+  assert.match(homeHtml, /src="\/assets\/unihub-logo-cn-v1\.png"/);
+  assert.match(homeHtml, /alt="UniHub · 归一"/);
   assert.match(homeHtml, /一个归一（UniHub）账户/);
   assert.match(homeHtml, /注册归一（UniHub）账号/);
   assert.match(homeHtml, /已接入归一（UniHub）生态应用/);
@@ -37,7 +37,9 @@ test('web/dist/index.html and SSR pages display 归一（UniHub） branding', as
 
   const brandHtml = renderPage(basePage, new URL('https://unihub.quukk.com/brand'));
   assert.match(brandHtml, /归一（UniHub）品牌与视觉规范/);
+  assert.match(brandHtml, /src="\/assets\/unihub-logo-cn-v1\.png"/);
   assert.match(brandHtml, /产品中文名称为.*归一.*英文名称为.*UniHub/);
+  assert.doesNotMatch(brandHtml, /\sstyle="/);
 
   const aboutHtml = renderPage(basePage, new URL('https://unihub.quukk.com/about'));
   assert.match(aboutHtml, /关于归一（UniHub）与开源组件声明/);
@@ -63,8 +65,8 @@ test('web/dist/index.html and SSR pages display 归一（UniHub） branding', as
       operatorApps: [],
     },
   }, new URL('https://unihub.quukk.com/console'));
-  assert.match(consoleAuthHtml, /alt="归一 UniHub"/);
-  assert.match(consoleAuthHtml, />归一<\/span>/);
+  assert.match(consoleAuthHtml, /src="\/assets\/unihub-logo-cn-v1\.png"/);
+  assert.match(consoleAuthHtml, /alt="UniHub · 归一"/);
 
   const inviteHtml = renderPage({
     ...basePage,
@@ -76,8 +78,8 @@ test('web/dist/index.html and SSR pages display 归一（UniHub） branding', as
       accessTier: 'paid',
     },
   }, new URL(`https://unihub.quukk.com/invite/${'A'.repeat(40)}`));
-  assert.match(inviteHtml, /alt="归一 UniHub"/);
-  assert.match(inviteHtml, />归一<\/span>/);
+  assert.match(inviteHtml, /src="\/assets\/unihub-logo-cn-v1\.png"/);
+  assert.match(inviteHtml, /alt="UniHub · 归一"/);
   assert.match(inviteHtml, /登录或注册您的归一（UniHub）个人账号/);
 });
 
@@ -91,7 +93,7 @@ test('identity pages render 归一（UniHub） by default and keep deviceBrand i
 
   const loginHtml = renderLoginForm({ registering: false, csrf: 'c', capabilities, identifierType: 'email' });
   assert.match(loginHtml, /<title>登录归一（UniHub）<\/title>/);
-  assert.match(loginHtml, /class="identity-brand-cn">归一<\/span>/);
+  assert.match(loginHtml, /src="\/assets\/unihub-logo-cn-v1\.png"/);
   assert.match(loginHtml, /<h1>登录归一（UniHub）<\/h1>/);
   assert.match(loginHtml, /继续即表示同意归一（UniHub）使用你的基本资料和邮箱识别账号。/);
   assert.match(loginHtml, /由归一（UniHub）统一账号提供安全认证/);

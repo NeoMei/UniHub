@@ -109,7 +109,7 @@ function renderIdentityShell({ title, heading, subtitle = '', bodyHtml, brand = 
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escape(title)}</title><link rel="stylesheet" href="/portal.css"><link rel="stylesheet" href="/assets/account-controls.css">${includePasswordScript ? '<script src="/portal-password.js" defer></script>' : ''}</head>
 <body class="identity-page"><main class="portal identity-card">
-${brand === deviceBrand ? '<p class="device-brand">犇马 SuperWagie</p>' : brand ? '<a class="identity-brand" aria-label="归一（UniHub）首页" href="/"><img alt="归一 UniHub" width="116" src="/assets/unihub-logo-v1.png"><span class="identity-brand-cn">归一</span></a>' : ''}
+${brand === deviceBrand ? '<p class="device-brand">犇马 SuperWagie</p>' : brand ? '<a class="identity-brand" aria-label="归一（UniHub）首页" href="/"><img alt="UniHub · 归一" width="168" height="28" src="/assets/unihub-logo-cn-v1.png"></a>' : ''}
 <h1>${escape(heading)}</h1>
 ${subtitle ? `<p class="identity-subtitle">${escape(subtitle)}</p>` : ''}
 ${bodyHtml}

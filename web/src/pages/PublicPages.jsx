@@ -152,11 +152,11 @@ export function AboutPage() {
 
 export function BrandPage() {
   const swatches = [
-    { name: '主青色 Primary Teal', hex: '#087F8C' },
-    { name: '辅薄荷 Mint Accent', hex: '#35C4A3' },
-    { name: '深海灰 Dark Ink', hex: '#142B35' },
-    { name: '浅冰底 Surface', hex: '#F3F8FA' },
-    { name: '边框灰 Border', hex: '#DEE8EC' },
+    { name: '主青色 Primary Teal', hex: '#087F8C', bgClass: 'bg-[#087F8C]' },
+    { name: '辅薄荷 Mint Accent', hex: '#35C4A3', bgClass: 'bg-[#35C4A3]' },
+    { name: '深海灰 Dark Ink', hex: '#142B35', bgClass: 'bg-[#142B35]' },
+    { name: '浅冰底 Surface', hex: '#F3F8FA', bgClass: 'bg-[#F3F8FA]' },
+    { name: '边框灰 Border', hex: '#DEE8EC', bgClass: 'bg-[#DEE8EC]' },
   ];
   return (
     <div className="mx-auto max-w-4xl space-y-8 px-4 py-10 sm:px-6">
@@ -166,25 +166,33 @@ export function BrandPage() {
           产品中文名称为 <strong>归一</strong>，英文名称为 <strong>UniHub</strong>（区分大小写）。中文界面使用“归一”，双语展示使用“归一（UniHub）”。圆角 U 表达统一入口，中心薄荷节点表达个人、团队及多款产品围绕同一身份与账户中心连接。
         </p>
       </div>
-      <div className="grid gap-6 sm:grid-cols-2">
+      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
-          <div className="text-xs font-semibold text-[#142B35]/60">横版主标志与中文组合</div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <img src="/assets/unihub-logo-v1.png" alt="归一 UniHub 横版主标志" className="h-12 w-auto" />
-            <span className="border-l border-[#DEE8EC] pl-3 text-xl font-bold tracking-wider text-[#142B35]">归一</span>
+          <div className="text-xs font-semibold text-[#142B35]/60">中英文横版主标志</div>
+          <div className="flex h-16 items-center">
+            <img src="/assets/unihub-logo-cn-v1.png" alt="UniHub · 归一 中英文横版主标志" className="h-9 w-auto max-w-full object-contain" />
           </div>
-          <p className="text-xs text-[#142B35]/65">英文原图保留标准比例，中文站点顶栏与登录页在右侧配“归一”中文标识。</p>
+          <p className="text-xs text-[#142B35]/65">中文站点顶栏、控制台与认证页标准组合，以薄荷圆点自然连接英文与定制几何中文“归一”。</p>
+        </div>
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
+          <div className="text-xs font-semibold text-[#142B35]/60">英文横版标志</div>
+          <div className="flex h-16 items-center">
+            <img src="/assets/unihub-logo-v1.png" alt="UniHub 英文横版标志" className="h-14 w-auto max-w-full object-contain" />
+          </div>
+          <p className="text-xs text-[#142B35]/65">适用于纯英文界面、国际站点与对外开发文档场景。</p>
         </div>
         <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
           <div className="text-xs font-semibold text-[#142B35]/60">方形图标徽标</div>
-          <img src="/assets/unihub-icon-v1.png" alt="归一 UniHub 方形图标" className="h-12 w-12 rounded-xl" />
+          <div className="flex h-16 items-center">
+            <img src="/assets/unihub-icon-v1.png" alt="归一 UniHub 方形图标" className="h-11 w-11 rounded-xl" />
+          </div>
           <p className="text-xs text-[#142B35]/65">用于 Favicon、页脚徽标与紧凑型收起导航。</p>
         </div>
       </div>
       <div className="grid gap-4 sm:grid-cols-5">
         {swatches.map((s) => (
           <div key={s.hex} className="rounded-xl border border-[#DEE8EC] bg-white p-3">
-            <div className="mb-2 h-14 rounded-lg border border-[#DEE8EC]" style={{ backgroundColor: s.hex }} />
+            <div className={`mb-2 h-14 rounded-lg border border-[#DEE8EC] ${s.bgClass}`} />
             <div className="text-xs font-semibold text-[#142B35]">{s.name}</div>
             <div className="font-mono text-xs text-[#142B35]/65">{s.hex}</div>
           </div>

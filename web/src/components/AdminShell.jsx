@@ -16,7 +16,7 @@ export function AdminShell({ page, session, appId, kind, onNavigate, children })
     <div className="operator-shell">
       <header className="operator-topbar">
         <div className="operator-brand">
-          <NavLink href="/" onNavigate={onNavigate}><img src="/assets/unihub-logo-v1.png" alt="归一 UniHub" /></NavLink>
+          <NavLink href="/" onNavigate={onNavigate}><img src="/assets/unihub-logo-cn-v1.png" alt="UniHub · 归一" /></NavLink>
           <div className="operator-brand-meta">
             <div><strong>归一 · 统一身份与账户中心</strong> <span className="operator-region">{session.region} / {session.currency}</span></div>
             <div className="operator-site-links"><NavLink href="/" onNavigate={onNavigate}>产品主页</NavLink><NavLink href="/docs" onNavigate={onNavigate}>使用手册</NavLink><NavLink href="/about" onNavigate={onNavigate}>关于</NavLink></div>
