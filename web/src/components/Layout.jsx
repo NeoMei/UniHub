@@ -33,15 +33,9 @@ export function NavLink({ href, onNavigate, active, className = '', children, ..
 }
 
 export function BrandMark({ size = 'md' }) {
-  const logoClass = size === 'sm' ? 'h-7 w-auto' : 'h-8 w-auto';
-  const textClass = size === 'sm'
-    ? 'border-l border-[#DEE8EC] pl-2 text-sm font-bold tracking-wider text-[#142B35] whitespace-nowrap'
-    : 'border-l border-[#DEE8EC] pl-2.5 text-[15px] font-bold tracking-wider text-[#142B35] whitespace-nowrap';
+  const logoClass = size === 'sm' ? 'h-[22px] w-auto' : 'h-[26px] w-auto';
   return (
-    <span className="inline-flex items-center gap-1">
-      <img src="/assets/unihub-logo-v1.png" alt="归一 UniHub" className={logoClass} />
-      <span className={textClass}>归一</span>
-    </span>
+    <img src="/assets/unihub-logo-cn-v1.png" alt="UniHub · 归一" className={logoClass} />
   );
 }
 

@@ -875,7 +875,7 @@ test('device branding requires the pinned challenge and survives MFA and failed 
   }
   const ordinary = await app.inject('/login?brand=SuperWagie');
   assert.match(ordinary.body, /登录归一（UniHub）/);
-  assert.match(ordinary.body, /class="identity-brand-cn">归一</);
+  assert.match(ordinary.body, /\/assets\/unihub-logo-cn-v1\.png/);
   const external = await app.inject('/register?' + new URLSearchParams({
     app_id: other, redirect_uri: 'https://native.example.test/callback', state: 'registered-handoff',
   }));

@@ -7,8 +7,8 @@ WHERE tenant_id = 'default' AND id = 'default' FOR UPDATE \gset
 
 UPDATE sign_in_experiences
 SET branding = branding || jsonb_build_object(
-      'logoUrl', 'https://unihub.quukk.com/assets/unihub-logo-v1.png',
-      'darkLogoUrl', 'https://unihub.quukk.com/assets/unihub-logo-v1.png',
+      'logoUrl', 'https://unihub.quukk.com/assets/unihub-logo-cn-v1.png',
+      'darkLogoUrl', 'https://unihub.quukk.com/assets/unihub-logo-cn-v1.png',
       'favicon', 'https://unihub.quukk.com/assets/unihub-icon-v1.png',
       'darkFavicon', 'https://unihub.quukk.com/assets/unihub-icon-v1.png'
     ),
