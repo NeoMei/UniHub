@@ -193,6 +193,9 @@ export function requireDeviceGrant(pool) {
   return async function deviceGrantPreHandler(request, reply) {
     const token = bearerToken(request);
     if (token) {
+      const allowedAppIds = request.server.nativeAppIds
+        ? [...request.server.nativeAppIds]
+        : [request.server.deviceAppId];
       const { rows: [grant] } = await pool.query(`
         SELECT d.id AS "grantId", d.app_id AS "appId", a.name AS "appName", d.account_id AS "accountId", d.user_id AS "userId",
           s.id AS "sessionId", s.issuer, s.subject, s.encrypted_oidc_tokens AS "encryptedOidcTokens",
@@ -200,8 +203,8 @@ export function requireDeviceGrant(pool) {
           COALESCE(em.access_tier, 'paid') AS "accessTier",
           COALESCE(d.profile_sharing, false) AS "profileSharing", ua.revoked_at IS NULL AS "appAuthorized"
         ${liveGrantFrom}
-        WHERE d.access_token_hash = $1 AND d.app_id = $2 AND d.state = 'issued' AND d.expires_at > statement_timestamp()`,
-      [hash(token), request.server.deviceAppId]);
+        WHERE d.access_token_hash = $1 AND d.app_id = ANY($2::uuid[]) AND d.state = 'issued' AND d.expires_at > statement_timestamp()`,
+      [hash(token), allowedAppIds]);
       if (grant) {
         request.deviceGrant = { ...grant, provider: productProviderForApp({ id: grant.appId, name: grant.appName }),
           expiresAt: grant.expiresAt.toISOString(),
@@ -213,8 +216,13 @@ export function requireDeviceGrant(pool) {
   };
 }
 
-export function registerDeviceAuth(app, pool, { deviceAppId, origin, sessionKey, readUserSession, write }) {
+export function registerDeviceAuth(app, pool, { deviceAppId, nativeAppIds, origin, sessionKey, readUserSession, write }) {
+  const allowedNativeAppIds = new Set([
+    deviceAppId.toLowerCase(),
+    ...(nativeAppIds ? [...nativeAppIds].map((id) => String(id).toLowerCase()) : []),
+  ]);
   app.decorate('deviceAppId', deviceAppId);
+  app.decorate('nativeAppIds', allowedNativeAppIds);
   app.decorateRequest('deviceGrant', null);
   app.post('/api/device/start', async (request, reply) => {
     const { appId, intent } = request.body ?? {};

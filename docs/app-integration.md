@@ -307,7 +307,7 @@ GET https://<UNIHUB_ORIGIN>/handoff?app_id=<APP_UUID>&redirect_uri=<ENCODED_URI>
 
 ### 5.1 服务端与客户端配置
 
-- **UniHub 服务端**：通过环境变量 `UNIHUB_DEVICE_APP_ID` 绑定本部署允许执行设备授权的已启用应用 UUID（中国区默认 `909e1319-20f9-492c-a659-5d3d24bdcf9a`；美区与私有部署须显式设为本库登记的应用 UUID）。
+- **UniHub 服务端**：通过环境变量 `UNIHUB_DEVICE_APP_ID` 绑定本部署默认的设备授权应用 UUID（中国区默认 `909e1319-20f9-492c-a659-5d3d24bdcf9a`；美区与私有部署须显式设为本库登记的应用 UUID）。如需允许多个已登记应用使用原生 JSON 认证流（`/api/device/native/*` 与 `/api/device/session`），可额外配置逗号分隔的应用 UUID 白名单 `UNIHUB_NATIVE_APP_IDS`（`UNIHUB_DEVICE_APP_ID` 始终自动包含在白名单中）。
 - **客户端配置**：只需配置公开的 UniHub 根地址（例如 `OPENCHAMBER_UNIHUB_API_URL`）和与之完全一致的应用 UUID（例如 `OPENCHAMBER_UNIHUB_APP_ID`），**不需要** `clientSecret`。
 - 所有原生认证与 `/api/device/*` 接口均采用纯 JSON 通信，**不设置**门户 Cookie，**不需要** CSRF Token。
 

@@ -30,12 +30,14 @@ function onlyFields(body, allowed) {
     && Object.keys(body).every(key => allowed.includes(key));
 }
 
-function pinnedApp(body, deviceAppId) {
-  return isUuid(body?.appId) && body.appId.toLowerCase() === deviceAppId;
+function resolveAllowedApp(appId, allowedAppIds) {
+  if (!isUuid(appId)) return null;
+  const normalized = appId.toLowerCase();
+  return allowedAppIds.has(normalized) ? normalized : null;
 }
 
-async function enabledApp(pool, deviceAppId) {
-  const { rowCount } = await pool.query('SELECT 1 FROM apps WHERE id = $1 AND enabled', [deviceAppId]);
+async function enabledApp(pool, appId) {
+  const { rowCount } = await pool.query('SELECT 1 FROM apps WHERE id = $1 AND enabled', [appId]);
   return rowCount === 1;
 }
 
@@ -235,14 +237,19 @@ async function admitNativeRequest(pool, { appId, sourceHash }) {
 }
 
 export function registerNativeDeviceAuth(app, pool, {
-  deviceAppId, origin, issuer, callback, sessionKey, region, readCapabilities = () => fetchSignInExperience(issuer),
+  deviceAppId, nativeAppIds, origin, issuer, callback, sessionKey, region, readCapabilities = () => fetchSignInExperience(issuer),
   createAttempt, exchangeAuthorization, createPortalSession,
 }) {
+  const normalizedDefaultAppId = deviceAppId.toLowerCase();
+  const allowedAppIds = new Set([
+    normalizedDefaultAppId,
+    ...(nativeAppIds ? [...nativeAppIds].map(id => String(id).toLowerCase()) : []),
+  ]);
   const invalid = () => new NativeError(400, { error: 'invalid_request' });
-  const admit = async (request, reply) => {
+  const admit = async (request, reply, appId) => {
     const peer = request.raw.socket.remoteAddress ?? 'unknown';
     const sourceHash = createHmac('sha256', sessionKey).update('native-device:' + peer).digest();
-    const allowed = await admitNativeRequest(pool, { appId: deviceAppId, sourceHash });
+    const allowed = await admitNativeRequest(pool, { appId, sourceHash });
     if (allowed) return true;
     sendFailure(reply, { status: 429, body: { error: 'rate_limited', retry_after: 60 }, retryAfter: 60 });
     return false;
@@ -250,10 +257,8 @@ export function registerNativeDeviceAuth(app, pool, {
 
   app.get('/api/device/native/methods', async (request, reply) => {
     const queryAppId = request.query?.appId;
-    if (queryAppId !== undefined && (!isUuid(queryAppId) || queryAppId.toLowerCase() !== deviceAppId)) {
-      return sendError(reply, invalid());
-    }
-    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    const appId = queryAppId === undefined ? normalizedDefaultAppId : resolveAllowedApp(queryAppId, allowedAppIds);
+    if (!appId || !await enabledApp(pool, appId)) return sendError(reply, invalid());
     const capabilities = await readCapabilities();
     const forgotEnabled = Boolean(capabilities.forgotPassword?.email || capabilities.forgotPassword?.phone);
     return {
@@ -287,7 +292,8 @@ export function registerNativeDeviceAuth(app, pool, {
 
   app.post('/api/device/native/login', async (request, reply) => {
     const body = request.body;
-    if (!onlyFields(body, ['appId', 'identifierType', 'identifier', 'username', 'password']) || !pinnedApp(body, deviceAppId)
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'identifierType', 'identifier', 'username', 'password']) || !appId
       || typeof body.password !== 'string' || !body.password) return sendError(reply, invalid());
     const hasIdentifier = body.identifier !== undefined;
     const hasUsername = body.username !== undefined;
@@ -299,11 +305,11 @@ export function registerNativeDeviceAuth(app, pool, {
     }
     const trimmedIdentifier = rawIdentifier.trim();
     const requestedType = body.identifierType ?? (trimmedIdentifier.includes('@') ? 'email' : 'username');
-    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     const identifier = normalizeIdentifier(requestedType, rawIdentifier, region);
     if (!identifier.ok) return sendError(reply, invalid());
     try {
-      if (!await admit(request, reply)) return;
+      if (!await admit(request, reply, appId)) return;
       const attempt = await createAttempt();
       if (!attempt.capabilities.signIn.methods.some(method => method.identifier === requestedType && method.password)) {
         throw new NativeError(422, { error: 'invalid_request' });
@@ -320,11 +326,11 @@ export function registerNativeDeviceAuth(app, pool, {
           authorization: attempt.authorization.href, verifier: attempt.verifier, state: attempt.state,
           nonce: attempt.nonce, jar: await result.mfaRequired.jar.serialize(),
         });
-        const authorizationId = await transaction(pool, db => createPending(db, { appId: deviceAppId, flow, factors }));
+        const authorizationId = await transaction(pool, db => createPending(db, { appId, flow, factors }));
         return { status: 'mfa_required', authorizationId, factors };
       }
       const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession });
-      return await sessionResponse(pool, { appId: deviceAppId, sessionId });
+      return await sessionResponse(pool, { appId, sessionId });
     } catch (error) {
       return sendError(reply, error);
     }
@@ -332,14 +338,15 @@ export function registerNativeDeviceAuth(app, pool, {
 
   app.post('/api/device/native/code/send', async (request, reply) => {
     const body = request.body;
-    if (!onlyFields(body, ['appId', 'intent', 'identifierType', 'identifier']) || !pinnedApp(body, deviceAppId)
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'intent', 'identifierType', 'identifier']) || !appId
       || !['register', 'login'].includes(body.intent) || !['email', 'phone'].includes(body.identifierType)
       || typeof body.identifier !== 'string') return sendError(reply, invalid());
-    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     const normalized = normalizeIdentifier(body.identifierType, body.identifier, region);
     if (!normalized.ok) return sendError(reply, invalid());
     try {
-      if (!await admit(request, reply)) return;
+      if (!await admit(request, reply, appId)) return;
       const attempt = await createAttempt();
       const allowed = body.intent === 'register'
         ? attempt.capabilities.registrationEnabled
@@ -360,7 +367,7 @@ export function registerNativeDeviceAuth(app, pool, {
         intent: body.intent, identifierType: body.identifierType, identifierValue: normalized.value,
         requirePassword, progress: {}, sentAt: Date.now(),
       });
-      const verificationId = await transaction(pool, db => createPending(db, { appId: deviceAppId, flow: sealed, factors: [] }));
+      const verificationId = await transaction(pool, db => createPending(db, { appId, flow: sealed, factors: [] }));
       return {
         status: 'verification_required', verificationId, intent: body.intent,
         identifierType: body.identifierType, identifier: normalized.value,
@@ -373,12 +380,13 @@ export function registerNativeDeviceAuth(app, pool, {
 
   app.post('/api/device/native/code/resend', async (request, reply) => {
     const body = request.body;
-    if (!onlyFields(body, ['appId', 'verificationId']) || !pinnedApp(body, deviceAppId)
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'verificationId']) || !appId
       || !validSecret(body.verificationId)) return sendError(reply, invalid());
-    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     try {
-      if (!await admit(request, reply)) return;
-      const pending = await readPending(pool, { appId: deviceAppId, authorizationId: body.verificationId });
+      if (!await admit(request, reply, appId)) return;
+      const pending = await readPending(pool, { appId, authorizationId: body.verificationId });
       if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
       const flow = unseal(sessionKey, pending.encrypted_flow);
       if (flow.kind !== 'verification_code' || flow.progress?.verifiedId) throw new NativeError(409, { error: 'interaction_required' });
@@ -397,7 +405,7 @@ export function registerNativeDeviceAuth(app, pool, {
         ...flow, jar: await jar.serialize(), logtoVerificationId: resent.verificationId, sentAt: Date.now(),
       });
       await transaction(pool, async db => {
-        const current = await readPending(db, { appId: deviceAppId, authorizationId: body.verificationId, lock: true });
+        const current = await readPending(db, { appId, authorizationId: body.verificationId, lock: true });
         if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
         await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, updated]);
       });
@@ -413,17 +421,18 @@ export function registerNativeDeviceAuth(app, pool, {
 
   app.post('/api/device/native/code/verify', async (request, reply) => {
     const body = request.body;
-    if (!onlyFields(body, ['appId', 'verificationId', 'code', 'password']) || !pinnedApp(body, deviceAppId)
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'verificationId', 'code', 'password']) || !appId
       || !validSecret(body.verificationId)
       || (body.code !== undefined && typeof body.code !== 'string')
       || (body.password !== undefined && typeof body.password !== 'string')) return sendError(reply, invalid());
-    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     let pending = null;
     let flow = null;
     let progress = {};
     let jar = null;
     try {
-      pending = await readPending(pool, { appId: deviceAppId, authorizationId: body.verificationId });
+      pending = await readPending(pool, { appId, authorizationId: body.verificationId });
       if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
       flow = unseal(sessionKey, pending.encrypted_flow);
       if (flow.kind !== 'verification_code') throw new NativeError(409, { error: 'interaction_required' });
@@ -440,7 +449,7 @@ export function registerNativeDeviceAuth(app, pool, {
         progress,
       });
       await transaction(pool, async db => {
-        const current = await readPending(db, { appId: deviceAppId, authorizationId: body.verificationId, lock: true });
+        const current = await readPending(db, { appId, authorizationId: body.verificationId, lock: true });
         if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
         await db.query('UPDATE native_device_authorizations SET consumed_at = statement_timestamp() WHERE id = $1', [current.id]);
       });
@@ -452,19 +461,19 @@ export function registerNativeDeviceAuth(app, pool, {
           authorization: flow.authorization, verifier: flow.verifier, state: flow.state,
           nonce: flow.nonce, jar: await result.mfaRequired.jar.serialize(),
         });
-        const authorizationId = await transaction(pool, db => createPending(db, { appId: deviceAppId, flow: mfaFlow, factors }));
+        const authorizationId = await transaction(pool, db => createPending(db, { appId, flow: mfaFlow, factors }));
         return { status: 'mfa_required', authorizationId, factors };
       }
       const attempt = {
         authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
       };
       const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession });
-      return await sessionResponse(pool, { appId: deviceAppId, sessionId });
+      return await sessionResponse(pool, { appId, sessionId });
     } catch (error) {
       if (pending && flow && jar && progress.verifiedId) {
         const updated = seal(sessionKey, { ...flow, jar: await jar.serialize(), progress });
         await transaction(pool, async db => {
-          const current = await readPending(db, { appId: deviceAppId, authorizationId: body.verificationId, lock: true });
+          const current = await readPending(db, { appId, authorizationId: body.verificationId, lock: true });
           if (current && current.id === pending.id) {
             await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, updated]);
           }
@@ -480,17 +489,18 @@ export function registerNativeDeviceAuth(app, pool, {
 
   app.post('/api/device/native/authorize', async (request, reply) => {
     const body = request.body;
-    if (!onlyFields(body, ['appId', 'authorizationId', 'accountId', 'shareProfile']) || !pinnedApp(body, deviceAppId)
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'authorizationId', 'accountId', 'shareProfile']) || !appId
       || !validSecret(body.authorizationId) || !isUuid(body.accountId) || typeof body.shareProfile !== 'boolean') {
       return sendError(reply, invalid());
     }
-    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     try {
       return await transaction(pool, async db => {
-        const pending = await readPending(db, { appId: deviceAppId, authorizationId: body.authorizationId, lock: true });
+        const pending = await readPending(db, { appId, authorizationId: body.authorizationId, lock: true });
         if (!pending?.session_id || pending.encrypted_flow) throw new NativeError(409, { error: 'interaction_required' });
         const issued = await issueBearer(db, {
-          appId: deviceAppId, sessionId: pending.session_id, accountId: body.accountId.toLowerCase(), shareProfile: body.shareProfile,
+          appId, sessionId: pending.session_id, accountId: body.accountId.toLowerCase(), shareProfile: body.shareProfile,
         });
         if (!issued) throw new NativeError(403, { error: 'interaction_required' });
         const { rowCount } = await db.query(`UPDATE native_device_authorizations SET consumed_at = statement_timestamp()
@@ -505,12 +515,13 @@ export function registerNativeDeviceAuth(app, pool, {
 
   app.post('/api/device/native/mfa', async (request, reply) => {
     const body = request.body;
-    if (!onlyFields(body, ['appId', 'authorizationId', 'factor', 'code']) || !pinnedApp(body, deviceAppId)
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'authorizationId', 'factor', 'code']) || !appId
       || !validSecret(body.authorizationId) || !supportedFactors.includes(body.factor)
       || typeof body.code !== 'string' || !body.code.trim()) return sendError(reply, invalid());
-    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     try {
-      const pending = await readPending(pool, { appId: deviceAppId, authorizationId: body.authorizationId });
+      const pending = await readPending(pool, { appId, authorizationId: body.authorizationId });
       if (!pending?.encrypted_flow || pending.session_id || !pending.factors.includes(body.factor)) {
         throw new NativeError(pending ? 400 : 409, { error: pending ? 'invalid_request' : 'interaction_required' });
       }
@@ -521,7 +532,7 @@ export function registerNativeDeviceAuth(app, pool, {
         jar: await CookieJar.deserialize(flow.jar), factor: body.factor, code: body.code,
       });
       await transaction(pool, async db => {
-        const current = await readPending(db, { appId: deviceAppId, authorizationId: body.authorizationId, lock: true });
+        const current = await readPending(db, { appId, authorizationId: body.authorizationId, lock: true });
         if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
         await db.query('UPDATE native_device_authorizations SET consumed_at = statement_timestamp() WHERE id = $1', [current.id]);
       });
@@ -529,7 +540,7 @@ export function registerNativeDeviceAuth(app, pool, {
         authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
       };
       const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession });
-      return await sessionResponse(pool, { appId: deviceAppId, sessionId });
+      return await sessionResponse(pool, { appId, sessionId });
     } catch (error) {
       return sendError(reply, error, { mfa: true });
     }
@@ -537,10 +548,11 @@ export function registerNativeDeviceAuth(app, pool, {
 
   app.post('/api/device/native/register', async (request, reply) => {
     const body = request.body;
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
     if (!onlyFields(body, ['appId', 'username', 'password', 'email', 'displayName', 'idempotencyKey'])
-      || !pinnedApp(body, deviceAppId) || typeof body.username !== 'string'
+      || !appId || typeof body.username !== 'string'
       || (body.password !== undefined && (typeof body.password !== 'string' || !body.password)) || !isUuid(body.idempotencyKey)) return sendError(reply, invalid());
-    if (!await enabledApp(pool, deviceAppId)) return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     const identifier = normalizeIdentifier('username', body.username, region);
     const email = body.email === undefined ? null : normalizeIdentifier('email', body.email, region);
     const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : body.displayName;
@@ -550,16 +562,16 @@ export function registerNativeDeviceAuth(app, pool, {
       return sendError(reply, invalid());
     }
     const normalized = {
-      appId: deviceAppId, username: identifier.value, password: body.password ?? null,
+      appId, username: identifier.value, password: body.password ?? null,
       email: email?.value ?? null, displayName: displayName ?? null,
     };
     const metadataHmac = createHmac('sha256', sessionKey).update('native-register-metadata:' + JSON.stringify({ ...normalized, password: undefined })).digest();
     const requestHmac = createHmac('sha256', sessionKey).update('native-register:' + JSON.stringify(normalized)).digest();
     const idempotencyKey = body.idempotencyKey.toLowerCase();
-    if (!await admit(request, reply)) return;
-    const outcome = await withRegistrationLock(pool, `${deviceAppId}:${idempotencyKey}`, async db => {
+    if (!await admit(request, reply, appId)) return;
+    const outcome = await withRegistrationLock(pool, `${appId}:${idempotencyKey}`, async db => {
       const { rows: [existing] } = await db.query(`SELECT registration_id, metadata_hmac, request_hmac, http_status, response
-        FROM native_device_registrations WHERE app_id = $1 AND idempotency_key = $2`, [deviceAppId, idempotencyKey]);
+        FROM native_device_registrations WHERE app_id = $1 AND idempotency_key = $2`, [appId, idempotencyKey]);
       if (existing) {
         if (!timingSafeEqual(existing.metadata_hmac, metadataHmac)) return { status: 409, body: { error: 'idempotency_conflict' } };
         if (body.password !== undefined && !timingSafeEqual(existing.request_hmac, requestHmac)) return { status: 409, body: { error: 'idempotency_conflict' } };
@@ -572,7 +584,7 @@ export function registerNativeDeviceAuth(app, pool, {
       if (body.password === undefined) return { status: 400, body: { error: 'platform_registration_password_required' } };
       const registrationId = randomUUID();
       await db.query(`INSERT INTO native_device_registrations (registration_id, app_id, idempotency_key, metadata_hmac, request_hmac)
-        VALUES ($1, $2, $3, $4, $5)`, [registrationId, deviceAppId, idempotencyKey, metadataHmac, requestHmac]);
+        VALUES ($1, $2, $3, $4, $5)`, [registrationId, appId, idempotencyKey, metadataHmac, requestHmac]);
       let result;
       try {
         const attempt = await createAttempt();
