@@ -43,7 +43,10 @@ try {
     operatorUserId, region: config.region, currency: config.currency,
   });
   const aw = await seedAgentWiki(pool, {
-    operatorUserId, region: config.region, currency: config.currency,
+    operatorUserId,
+    region: config.region,
+    currency: config.currency,
+    appId: process.env.AGENTWIKI_APP_ID || undefined,
   });
   const tenders = await seedTenderApps(pool, {
     operatorUserId, region: config.region, currency: config.currency,
