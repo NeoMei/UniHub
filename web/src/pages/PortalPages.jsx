@@ -1,6 +1,6 @@
 import { EnterpriseGroups } from '../components/EnterpriseGroups.jsx';
 import { GatewayEndpoint } from '../components/GatewayEndpoint.jsx';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { AlertTriangle, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { apiRequest, formatCredits, formatDateTime, formatMoney, ROLE_LABELS } from '../lib/api.js';
@@ -46,6 +46,18 @@ function checkoutError(error) {
   return messages[error.code] ?? error.message;
 }
 
+const PAYMENT_STATUS_LABELS = {
+  pending: '待支付',
+  succeeded: '已到账',
+  failed: '失败',
+  refunded: '已退款',
+  chargeback: '已拒付',
+};
+
+function formatPaymentStatus(status) {
+  return PAYMENT_STATUS_LABELS[String(status || '').toLowerCase()] ?? status;
+}
+
 export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
   const [wallet, setWallet] = useState(null);
   const [orders, setOrders] = useState([]);
@@ -57,6 +69,8 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
   const [checkoutSession, setCheckoutSession] = useState(null);
   const [pendingOrder, setPendingOrder] = useState(null);
   const [resumableOrder, setResumableOrder] = useState(null);
+  const autoInitiatedOrderRef = useRef(null);
+  const autoCompletedOrderRef = useRef(null);
   const requestedPaymentOrderId = new URLSearchParams(locationSearch).get('paymentOrderId');
 
   const canRecharge = session.activeAccount?.kind !== 'enterprise' || Boolean(session.activeAccount?.canRecharge);
@@ -81,12 +95,46 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
       setProvider(resumable.provider);
     }
     const withPending = paymentOrders.find((o) => o.pendingCheckout && o.status === 'succeeded');
-    setPendingOrder(withPending ? { id: withPending.id, pendingCheckout: withPending.pendingCheckout } : null);
+    const nextPending = withPending ? { id: withPending.id, pendingCheckout: withPending.pendingCheckout } : null;
+    setPendingOrder(nextPending);
+    return { resumable: resumable ?? null, pending: nextPending };
+  }
+
+  async function initiatePaymentSession(targetOrder) {
+    setCheckoutSession(null);
+    try {
+      const res = await apiRequest('/api/wallet/recharges', {
+        method: 'POST',
+        csrf: session.csrf,
+        body: { paymentOrderId: targetOrder.id },
+      });
+      setCheckoutSession(res.data.checkoutSession ? { ...res.data.checkoutSession, orderId: res.data.paymentOrder.id } : null);
+      setStatusMsg({
+        tone: 'info',
+        text: targetOrder.pendingCheckout
+          ? '请直接扫码支付差额，付款成功后将自动完成商品购买。'
+          : '充值订单已生成，请使用下方渠道收银台完成支付并等待回调确认。',
+      });
+    } catch (err) {
+      const paymentErrors = {
+        payment_channel_disabled: '该支付渠道已停用，请刷新钱包选择其他渠道。',
+        payment_provider_unconfigured: '该支付渠道暂不可用，请选择其他渠道。',
+        payment_provider_checkout_failed: '支付渠道未返回收款码，请使用原订单重试。',
+      };
+      setStatusMsg({ tone: 'error', text: paymentErrors[err.data?.error] ?? err.message });
+    }
   }
 
   useEffect(() => {
-    refresh().catch((err) => setStatusMsg({ tone: 'error', text: err.message }));
-  }, [session.activeAccountId]);
+    refresh()
+      .then(({ resumable }) => {
+        if (resumable && canRecharge && autoInitiatedOrderRef.current !== resumable.id) {
+          autoInitiatedOrderRef.current = resumable.id;
+          void initiatePaymentSession(resumable);
+        }
+      })
+      .catch((err) => setStatusMsg({ tone: 'error', text: err.message }));
+  }, [session.activeAccountId, requestedPaymentOrderId]);
 
   useEffect(() => {
     if (!checkoutSession?.codeUrl) return;
@@ -97,10 +145,15 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
         const { data } = await apiRequest(`/api/wallet/payment-orders/${checkoutSession.orderId}`);
         if (stopped) return;
         if (data.paymentOrder.status === 'succeeded') {
-          await refresh();
+          const { pending } = await refresh();
           if (stopped) return;
           setCheckoutSession(null);
-          setStatusMsg({ tone: 'info', text: '支付成功，钱包余额已更新。' });
+          if (pending?.pendingCheckout && autoCompletedOrderRef.current !== pending.id) {
+            autoCompletedOrderRef.current = pending.id;
+            await resumePendingCheckout(pending);
+          } else {
+            setStatusMsg({ tone: 'info', text: '支付成功，钱包余额已更新。' });
+          }
           return;
         }
       } catch {
@@ -159,15 +212,20 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
         csrf: session.csrf,
         body: { providerTradeNo: `ui-sb-${Date.now()}` },
       });
-      setStatusMsg({ tone: 'info', text: '测试渠道入账成功，余额与现金流水已原子更新。' });
-      await refresh();
+      const { pending } = await refresh();
+      if (pending?.pendingCheckout && autoCompletedOrderRef.current !== pending.id) {
+        autoCompletedOrderRef.current = pending.id;
+        await resumePendingCheckout(pending);
+      } else {
+        setStatusMsg({ tone: 'info', text: '测试渠道入账成功，余额与现金流水已原子更新。' });
+      }
     } catch (err) {
       setStatusMsg({ tone: 'error', text: err.message });
     }
   }
 
-  async function resumePendingCheckout() {
-    const pendingCheckout = pendingOrder?.pendingCheckout;
+  async function resumePendingCheckout(targetOrder = pendingOrder) {
+    const pendingCheckout = targetOrder?.pendingCheckout;
     if (!pendingCheckout) return;
     try {
       const endpoint = pendingCheckout.orderType === 'upgrade' ? '/api/billing/upgrades' : '/api/billing/checkout';
@@ -175,7 +233,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
         ? { appId: pendingCheckout.appId, targetTierId: pendingCheckout.tierId, targetVersionId: pendingCheckout.versionId, autoRenew: pendingCheckout.autoRenew === true }
         : pendingCheckout;
       await apiRequest(endpoint, { method: 'POST', csrf: session.csrf, body });
-      setStatusMsg({ tone: 'info', text: '待购商品已二次确认购买并提交权益发放！' });
+      setStatusMsg({ tone: 'info', text: '支付成功，已自动完成购买并提交权益发放！' });
       setPendingOrder(null);
       await refresh();
     } catch (err) {
@@ -211,7 +269,9 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
 
       {checkoutSession && (
         <div className="rounded-2xl border border-[#087F8C] bg-white p-5 space-y-2">
-          <div className="text-sm font-bold text-[#142B35]">支付收银台会话已创建（{checkoutSession.provider}）</div>
+          <div className="text-sm font-bold text-[#142B35]">
+            {resumableOrder?.pendingCheckout ? '扫码支付差额完成购买' : '支付收银台会话已创建'}（{checkoutSession.provider === 'wechat' ? '微信支付' : checkoutSession.provider === 'alipay' ? '支付宝' : checkoutSession.provider}）
+          </div>
           {checkoutSession.codeUrl && (
             <PaymentQr value={checkoutSession.codeUrl} provider={checkoutSession.provider} />
           )}
@@ -234,7 +294,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={resumePendingCheckout}
+              onClick={() => resumePendingCheckout(pendingOrder)}
               className="rounded-xl bg-[#087F8C] px-4 py-2 text-sm font-semibold text-white hover:bg-[#066973]"
             >
               确认支付完成下单
@@ -335,7 +395,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
                 <tr key={o.id}>
                   <td className="py-2 pr-3 uppercase text-xs font-semibold">{o.provider}</td>
                   <td className="py-2 pr-3 tabular-nums">{formatMoney(o.amountMinor, o.currency)}</td>
-                  <td className="py-2 pr-3 text-xs">{o.status}</td>
+                  <td className="py-2 pr-3 text-xs">{formatPaymentStatus(o.status)}</td>
                   <td className="py-2 pr-3 text-xs text-[#142B35]/65">{formatDateTime(o.createdAt)}</td>
                   <td className="py-2">
                     {o.status === 'pending' && (session.allowSandboxSettle ? (
@@ -434,6 +494,10 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
       await loadStore();
     } catch (err) {
       if (err.status === 402) {
+        if (err.data?.canRecharge !== false && err.data?.paymentOrder?.id) {
+          onNavigate(walletRecoveryPath(err.data.paymentOrder.id, handoff));
+          return;
+        }
         setLowBalanceInfo(err.data);
       } else {
         setStatusMsg({ tone: 'error', text: checkoutError(err) });
@@ -471,6 +535,10 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
     } catch (err) {
       if (err.status === 402) {
         setUpgradeQuote(null);
+        if (err.data?.canRecharge !== false && err.data?.paymentOrder?.id) {
+          onNavigate(walletRecoveryPath(err.data.paymentOrder.id, handoff));
+          return;
+        }
         setLowBalanceInfo(err.data);
       } else {
         setStatusMsg({ tone: 'error', text: checkoutError(err) });
