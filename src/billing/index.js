@@ -67,12 +67,16 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
   async function sendInsufficientFundsRecovery(reply, request, error) {
     const account = await activeAccount(pool, request.auth);
     const pending = error.details.pendingCheckout;
+    const totalNeeded = BigInt(error.details.amountMinor);
+    const available = BigInt(error.details.availableMinor ?? 0);
+    const shortfall = totalNeeded > available ? totalNeeded - available : totalNeeded;
     const canRecharge = account.kind !== 'enterprise' || account.can_recharge;
     if (!canRecharge) {
       return reply.code(402).send({
         error: error.code,
         amountMinor: error.details.amountMinor,
         availableMinor: error.details.availableMinor,
+        shortfallMinor: shortfall.toString(),
         pendingCheckout: pending,
         canRecharge: false,
       });
@@ -87,7 +91,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
       currency,
       provider,
       merchant: configuredMerchant(provider, paymentConfig) ?? body.merchantId ?? `${region}-default-merchant`,
-      amountMinor: body.rechargeAmountMinor ?? error.details.amountMinor,
+      amountMinor: body.rechargeAmountMinor ?? shortfall.toString(),
       pendingCheckout: pending,
       returnUrl: body.returnUrl ?? null,
     });
@@ -95,6 +99,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
       error: error.code,
       amountMinor: error.details.amountMinor,
       availableMinor: error.details.availableMinor,
+      shortfallMinor: shortfall.toString(),
       pendingCheckout: pending,
       canRecharge: true,
       paymentOrder: serializePayment(payment),
