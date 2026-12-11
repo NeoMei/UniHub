@@ -175,6 +175,7 @@ export function registerGatewayBillingRoutes(app, pool, {
   region,
   currency,
   routeCatalogUrl, routeCatalogToken,
+  apiRouterCatalogUrl, apiRouterCatalogToken,
   gatewayServiceToken = '',
   allowedGatewayVersions = ALLOWED_DEFAULT_VERSIONS,
   fxRates = null,
@@ -210,8 +211,10 @@ export function registerGatewayBillingRoutes(app, pool, {
     try {
       const body = request.body ?? {};
       const keyCtx = await resolveModelKey(pool, body.apiKey, { region, currency });
+      const gatewayFilter = body.gateway === 'apirouter' || body.gateway === 'llmrouter' ? body.gateway : null;
       const catalog = await resolveCatalogModels(pool, {
-        routerCatalogConfig: { routeCatalogUrl, routeCatalogToken },
+        routerCatalogConfig: { routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken },
+        gateway: gatewayFilter,
         appId: keyCtx.appId,
         accountId: keyCtx.accountId,
         accountKind: keyCtx.accountKind,

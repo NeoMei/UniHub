@@ -19,6 +19,7 @@ export async function applyDeclarativeSeed(pool, {
   personalCards = [],
   enterpriseCards = [],
   routes = [],
+  replaceCards = false,
 }) {
   return transaction(pool, async (connection) => {
     let { rows: [app] } = await connection.query(
@@ -40,7 +41,9 @@ export async function applyDeclarativeSeed(pool, {
       const currentVersion = await resolveCommerceVersion(connection, {
         appId: app.id, accountKind, region, at: new Date(),
       });
-      const snapshotByTier = new Map((currentVersion?.cardsSnapshot ?? []).map((c) => [c.tierId, c]));
+      const snapshotByTier = replaceCards
+        ? new Map()
+        : new Map((currentVersion?.cardsSnapshot ?? []).map((c) => [c.tierId, c]));
 
       for (const spec of specs) {
         const parsed = validateDraftInput({ accountKind, ...spec });
@@ -71,6 +74,14 @@ export async function applyDeclarativeSeed(pool, {
           rule: draft.rule_json,
           display: draft.display_json,
         });
+      }
+
+      if (replaceCards) {
+        const activeTierIds = specs.map((s) => s.tierId.trim());
+        await connection.query(
+          'DELETE FROM product_card_drafts WHERE app_id = $1 AND account_kind = $2 AND region = $3 AND NOT (tier_id = ANY($4::text[]))',
+          [app.id, accountKind, region, activeTierIds],
+        );
       }
 
       const cardsSnapshot = [...snapshotByTier.values()].sort(

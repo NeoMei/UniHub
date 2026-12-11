@@ -186,7 +186,24 @@ export function readConfig(env) {
       publicOrigin: env.LLMROUTER_PUBLIC_ORIGIN || undefined,
       baseUrl: env.LLMROUTER_ADMIN_URL ?? '',
       token: env.LLMROUTER_ADMIN_TOKEN ?? '',
+      ...(env.APIROUTER_ADMIN_URL ? {
+        additionalTargets: [{
+          name: 'apirouter',
+          baseUrl: env.APIROUTER_ADMIN_URL,
+          token: env.APIROUTER_ADMIN_TOKEN ?? env.UNIHUB_GATEWAY_SERVICE_TOKEN ?? '',
+        }],
+      } : {}),
     },
+    apiRouterAdminConfig: {
+      statusBaseUrl: env.APIROUTER_STATUS_BASE_URL || env.APIROUTER_ADMIN_URL || '',
+      publicOrigin: env.APIROUTER_PUBLIC_ORIGIN || undefined,
+      baseUrl: env.APIROUTER_ADMIN_URL ?? '',
+      token: env.APIROUTER_ADMIN_TOKEN ?? env.UNIHUB_GATEWAY_SERVICE_TOKEN ?? '',
+    },
+    routeCatalogUrl: env.LLMROUTER_ROUTE_CATALOG_URL || undefined,
+    routeCatalogToken: env.LLMROUTER_ROUTE_CATALOG_TOKEN || undefined,
+    apiRouterCatalogUrl: env.APIROUTER_ROUTE_CATALOG_URL || undefined,
+    apiRouterCatalogToken: env.APIROUTER_ROUTE_CATALOG_TOKEN ?? env.UNIHUB_GATEWAY_SERVICE_TOKEN ?? undefined,
     agentWikiConfig: agentWikiSettings(env),
     paymentConfig: readPaymentConfig(env),
     workerConfig: {

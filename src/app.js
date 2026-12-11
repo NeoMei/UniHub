@@ -83,7 +83,8 @@ const mimeByExt = new Map([
 export async function buildApp({
   origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(),
   deviceAppId = defaultDeviceAppId, nativeAppIds, paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
-  routeCatalogUrl, routeCatalogToken, routerAdminConfig = {}, codeResendCooldownMs = 60_000, agentWikiConfig = null,
+  routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
+  routerAdminConfig = {}, apiRouterAdminConfig = {}, codeResendCooldownMs = 60_000, agentWikiConfig = null,
 }) {
   await migrateDatabase(pool, region, currency);
   const execution = [oidc.enableNonRepudiationChecks];
@@ -152,7 +153,10 @@ export async function buildApp({
   const auth = { preHandler: requireSession };
   const write = { preHandler: [requireSession, verifyCsrf] };
   const isPlatformOperator = (session) => session.issuer === issuer.href && operatorSubjects.has(session.subject);
-  registerAdminPortals(app, auth, readUserSession, isPlatformOperator);
+  registerAdminPortals(app, auth, readUserSession, isPlatformOperator, {
+    apiRouterPublicOrigin: apiRouterAdminConfig?.publicOrigin,
+    apiRouterSsoSecret: apiRouterAdminConfig?.token || gatewayServiceToken,
+  });
   const portalOptions = {
     isPlatformOperator,
     region,
@@ -210,17 +214,22 @@ export async function buildApp({
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
   registerEnterpriseGroups(app, pool, auth, write, isPlatformOperator);
   registerAppRoutes(app, pool, auth, write, isPlatformOperator);
-  registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, routeCatalogUrl, routeCatalogToken });
+  registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, {
+    region, currency, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
+  });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });
   registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, paymentConfig });
   registerGatewayKeyRoutes(app, pool, auth, write, { region, currency, routerAdminConfig });
-  registerGatewayBillingRoutes(app, pool, { region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates, routeCatalogUrl, routeCatalogToken });
+  registerGatewayBillingRoutes(app, pool, {
+    region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates,
+    routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
+  });
   registerDeviceAccountActivity(app, pool, { region, currency, routerAdminConfig });
   registerChannelPolicy(app, pool, write, isPlatformOperator, region);
   registerRuntimeControlRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, routerAdminConfig });
   registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, {
     region, currency, origin, issuer, clientId, clientSecret, operatorSubjects, lagoConfig, paymentConfig,
-    routerAdminConfig, gatewayServiceToken, allowedGatewayVersions, fxRates,
+    routerAdminConfig, apiRouterAdminConfig, gatewayServiceToken, allowedGatewayVersions, fxRates,
   });
 
   // Load the HTML and its matching renderer together for the lifetime of this service release.

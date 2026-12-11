@@ -1,5 +1,5 @@
 import { isUuid } from '../database.js';
-import { LEDGER_UNITS_PER_CREDIT, parseEffectiveAt } from './validation.js';
+import { computeMinLedgerUnits, computeUnitLedgerUnits, LEDGER_UNITS_PER_CREDIT, parseEffectiveAt } from './validation.js';
 import { resolveRoutePricingVersion } from './versions.js';
 import { matchesRouterContract, readRouterCatalog } from './router-catalog.js';
 import { deepSeekPrices } from './deepseek-pricing.js';
@@ -26,7 +26,7 @@ function formatCreditsFromUnits(unitsBigInt) {
  */
 export async function resolveCatalogModels(pool, {
   appId, accountId, accountKind, userId, region, at = new Date(),
-  entitlements = null, activeRouterRouteIds = null, routerCatalogConfig,
+  entitlements = null, activeRouterRouteIds = null, gateway = null, routerCatalogConfig,
 }) {
   const { rows: [appRow] } = await pool.query('SELECT id, name, enabled FROM apps WHERE id = $1', [appId]);
   if (!appRow || !appRow.enabled) return { error: 'app_unavailable' };
@@ -96,14 +96,38 @@ export async function resolveCatalogModels(pool, {
   const entitlementSet = entitlements ? new Set(entitlements) : null;
   const activeRouteSet = activeRouterRouteIds ? new Set(activeRouterRouteIds) : null;
 
-  const catalog = await readRouterCatalog({ ...routerCatalogConfig, appId, kind: accountKind, region, currency: pricingVersion.currency });
+  const catalog = await readRouterCatalog({ ...routerCatalogConfig, gateway, appId, kind: accountKind, region, currency: pricingVersion.currency });
   if (catalog.error) return catalog;
-  const gateway = new Map(catalog.routes.map(route => [route.routeId, route]));
+  const gatewayMap = new Map(catalog.routes.map(route => [route.routeId, route]));
   const eligibleRoutes = pricingVersion.routesSnapshot.filter((route) => {
-    if (!matchesRouterContract(route, gateway.get(route.routeId))) return false;
+    if (!matchesRouterContract(route, gatewayMap.get(route.routeId))) return false;
     if (activeRouteSet && !activeRouteSet.has(route.routeId)) return false;
     if (route.entitlementFilter && entitlementSet && !entitlementSet.has(route.entitlementFilter)) return false;
     return true;
+  }).map((route) => {
+    if (route.meterVersion === 'm_apir_dynamic_v1') {
+      const live = gatewayMap.get(route.routeId);
+      const liveUnit = live && computeUnitLedgerUnits({
+        baseAmountDecimal: live.baseAmountDecimal,
+        unihubMultiplier: route.unihubMultiplier,
+        creditsPerCurrency: pricingVersion.creditsPerCurrency,
+      });
+      const liveMin = live && computeMinLedgerUnits({
+        baseAmountDecimal: live.baseAmountDecimal,
+        unihubMultiplier: route.unihubMultiplier,
+        creditsPerCurrency: pricingVersion.creditsPerCurrency,
+        minBillableQty: live.minBillableQty ?? route.minBillableQty,
+      });
+      if (liveUnit && liveMin && liveMin > 0n) {
+        return {
+          ...route,
+          baseAmountDecimal: live.baseAmountDecimal,
+          unitLedgerUnits: liveUnit.toString(),
+          minLedgerUnits: liveMin.toString(),
+        };
+      }
+    }
+    return route;
   });
 
   // Group routes by modelId; display price range for same unit or itemized prices across units
@@ -181,7 +205,9 @@ export async function resolveCatalogModels(pool, {
   };
 }
 
-export function registerCatalogRoutes(app, pool, auth, { region, routeCatalogUrl, routeCatalogToken }) {
+export function registerCatalogRoutes(app, pool, auth, {
+  region, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
+}) {
   app.get('/api/catalog/models', auth, async (request, reply) => {
     const { appId, at, entitlements, routerRoutes } = request.query ?? {};
     if (!isUuid(appId)) return reply.code(400).send({ error: 'invalid_app' });
@@ -212,7 +238,7 @@ export function registerCatalogRoutes(app, pool, auth, { region, routeCatalogUrl
       at: atDate,
       entitlements: entList,
       activeRouterRouteIds: routerRouteList,
-      routerCatalogConfig: { routeCatalogUrl, routeCatalogToken },
+      routerCatalogConfig: { routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken },
     });
     if (result.error) return reply.code(result.status ?? 404).send({ error: result.error });
     return result;

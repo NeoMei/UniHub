@@ -188,8 +188,10 @@ export default function App({ initialPage, location = window.location }) {
   if (route.startsWith('/admin') && session?.user) {
     const { page, appId, enterpriseId } = adminRoute(route.replace(/\/+$/, ''), session);
     const defaultId = (session.isPlatformOperator ? publicApps : session.operatorApps)?.[0]?.id;
-    const kind = new URLSearchParams(locationSearch).get('kind') === 'enterprise' ? 'enterprise' : 'personal';
-    const props = { session, enterpriseId, onNavigate: navigate, onRefreshSession: refreshSession, appId: appId ?? defaultId, kind,
+    const searchParams = new URLSearchParams(locationSearch);
+    const kind = searchParams.get('kind') === 'enterprise' ? 'enterprise' : 'personal';
+    const initialGateway = searchParams.get('gateway') || '';
+    const props = { session, enterpriseId, onNavigate: navigate, onRefreshSession: refreshSession, appId: appId ?? defaultId, kind, initialGateway,
       onAppChange: id => navigate(appAdminPath(page, id, kind)),
       onKindChange: (value, id) => navigate(appAdminPath(page, id || appId, value)),
     };

@@ -178,8 +178,8 @@ function Overview({ session, onNavigate }) {
     ? channels.filter(p => p.checkoutConfigured && p.callbackConfigured).length : null;
   const shortcuts = [
     ['/admin/apps', '接入应用管理', '回调与运营授权'],
-    ['/admin/pricing', '模型路由与售价', '网关版本与积分定价'],
-    [subsystemsPath, '子系统对接', 'Logto、LLMRouter 与 Lago'],
+    ['/admin/pricing', '模型路由与售价', 'LLMRouter 模型与 APIRouter API 定价'],
+    [subsystemsPath, '子系统对接', 'Logto、LLMRouter、APIRouter 与 Lago'],
     [paymentsPath, '支付渠道配置', session.region === 'us' ? 'Stripe 收款配置' : '微信支付与支付宝'],
   ];
   const tasks = [
@@ -200,7 +200,7 @@ function Overview({ session, onNavigate }) {
         tone={stats?.reconcilingHoldsCount > 0 ? 'warn' : undefined} detail={stats && `累计超额 ${credits(stats.overageUnits)}`} />
       <Metric label="子系统与本区支付" value={channels ? `${channels.filter(c => c.enabled !== false).length} / ${channels.length} 渠道启用` : waiting(status)}
         detail={<>{paymentCount === null ? '收款配置不可用' : paymentCount + ' 个渠道配置齐备'}{status.data && ` · Lago 出账${status.data.lago.enabled ? '已启用' : '已停用'}`}<br />
-          {health.data ? `OIDC ${probeLabel(health.data.logto)} · 网关状态接口${probeLabel(health.data.router)} · Lago 健康接口${probeLabel(health.data.lago)}` : `只读探活：${waiting(health)}`}</>} />
+          {health.data ? `OIDC ${probeLabel(health.data.logto)} · LLMRouter ${probeLabel(health.data.router)}${health.data.apirouter ? ` · APIRouter ${probeLabel(health.data.apirouter)}` : ''} · Lago ${probeLabel(health.data.lago)}` : `只读探活：${waiting(health)}`}</>} />
     </div>
     <div className="ops-grid overview">
       <Panel title="待处理运维事项" action={<Link href={reconciliationPath} onNavigate={onNavigate} className="ops-link">进入账务核对与巡检 →</Link>}>
@@ -386,7 +386,7 @@ function Subsystems({ session, onNavigate }) {
   const health = useRead(healthUrl);
   const data = status.data;
   return <div className="admin-page ops-page">
-    <Header title="子系统对接" description="使用 UniHub 平台管理员账号管理用户、模型路由和组织账单。">
+    <Header title="子系统对接" description="使用 UniHub 平台管理员账号管理用户、LLMRouter 模型路由、APIRouter 接口路由与组织账单。">
       <a className="admin-action" href="#open-source-notice">开源合规声明与 NOTICE</a>
     </Header>
     <Panel title="部署区运行基线" note="启动配置只读">
@@ -402,7 +402,9 @@ function Subsystems({ session, onNavigate }) {
     <Panel title="子系统只读探活" note="检查当前部署的服务端点，记录本次 HTTP 响应。"
       action={<button type="button" className="admin-action" disabled={health.loading} onClick={health.reload}>重新探活</button>}>
       <ReadState resource={health} title="只读探活">{health.data && <Fields entries={[
-        ['Logto · OIDC 发现', health.data.logto], ['LLMRouter 原生网关 · /api/status', health.data.router], ['Lago · /health', health.data.lago],
+        ['Logto · OIDC 发现', health.data.logto], ['LLMRouter 原生网关 · /api/status', health.data.router],
+        ...(health.data.apirouter ? [['APIRouter 三方接口网关 · /api/status', health.data.apirouter]] : []),
+        ['Lago · /health', health.data.lago],
       ].map(([label, result]) => [label, [probeLabel(result), result.httpStatus && 'HTTP ' + result.httpStatus, result.version,
         result.checkedAt && formatDateTime(result.checkedAt)].filter(Boolean).join(' · ')])} />}</ReadState>
     </Panel>
@@ -417,15 +419,23 @@ function Subsystems({ session, onNavigate }) {
           {probe.busy ? '正在探测…' : '测试 OIDC 发现'}</button></div>
         <Feedback state={probe} />
       </Panel>
-      <Panel title="LLMRouter" note="模型网关与计量版本" action={<Link href="/admin/pricing" onNavigate={onNavigate}>管理模型路由与售价</Link>}>
+      <Panel title="LLMRouter" note="模型网关与计量版本" action={<Link href="/admin/pricing?gateway=llmrouter" onNavigate={onNavigate}>管理模型路由与售价</Link>}>
         <Fields entries={[
           ['内网管理端点', data?.router.adminEndpoint], ['兼容 gateway_version', data?.router.versions?.join('、') || null],
           ['管理凭据 / 计费凭据', `${mount(data?.router.tokenMounted)} / ${mount(data?.router.billingTokenMounted)}`],
           ['换算来源币种', data?.router.fxCurrencies?.join('、') || (data?.router.fxCurrencies ? '仅本币' : null)],
-          ['默认预扣 / 证据时限', '300 秒 / 3,600 秒（可按请求指定）'], ['计量目录', '可在模型路由与售价页拉取已配置的目录'],
+          ['默认预扣 / 证据时限', '300 秒 / 3,600 秒（可按请求指定）'], ['计量目录', '可在路由与售价页的 LLMRouter 分区按模型品牌管理'],
         ]} />
       </Panel>
     </div>
+    {data?.apirouter && <Panel title="APIRouter" note="三方 API 接口网关与动态倍率计量" action={<Link href="/admin/pricing?gateway=apirouter" onNavigate={onNavigate}>管理 API 路由与售价</Link>}>
+      <Fields entries={[
+        ['内网管理端点', data.apirouter.adminEndpoint],
+        ['状态探测端点', data.apirouter.statusEndpoint],
+        ['管理凭据', mount(data.apirouter.tokenMounted)],
+        ['计量目录', '可在路由与售价页的 APIRouter 分区按 API 品牌管理'],
+      ]} />
+    </Panel>}
     <Panel title="Lago OSS" note="企业账单异步出账" action={<Link href="/admin/integrations/subsystems/billing" onNavigate={onNavigate} className="admin-action primary">管理组织账单</Link>}>
       <Fields entries={[
         ['管理范围', '全部已接入的 Lago 组织'],
@@ -438,7 +448,9 @@ function Subsystems({ session, onNavigate }) {
     </Panel>
     <details className="ops-inset"><summary>原生后台</summary>
       <div className="ops-actions ops-pad"><PortalLink href="/auth">打开 Logto 原后台</PortalLink>
-        <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink><PortalLink href="/paylab/auth/unihub">打开 Lago 原后台</PortalLink></div>
+        <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink>
+        <PortalLink href="/apirouter">打开 APIRouter 原后台</PortalLink>
+        <PortalLink href="/paylab/auth/unihub">打开 Lago 原后台</PortalLink></div>
     </details>
     <AdminRuntimeControls session={session} onSaved={status.reload} />
     <details className="ops-inset"><summary>其他非密钥运行参数</summary><Settings session={session} /></details>

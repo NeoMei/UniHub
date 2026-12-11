@@ -5,6 +5,7 @@ import { migrateDatabase } from '../database.js';
 import { seedAgentWiki } from './agentwiki.js';
 import { seedDocFlow } from './docflow.js';
 import { seedSuperWagie } from './superwagie.js';
+import { seedTenderApps } from './tender.js';
 
 const config = readConfig(process.env);
 const pool = new pg.Pool({ connectionString: config.databaseUrl, connectionTimeoutMillis: 5000 });
@@ -42,6 +43,12 @@ try {
     operatorUserId, region: config.region, currency: config.currency,
   });
   const aw = await seedAgentWiki(pool, {
+    operatorUserId,
+    region: config.region,
+    currency: config.currency,
+    appId: process.env.AGENTWIKI_APP_ID || undefined,
+  });
+  const tenders = await seedTenderApps(pool, {
     operatorUserId, region: config.region, currency: config.currency,
   });
 
@@ -53,6 +60,7 @@ try {
       { id: sw.app.id, name: sw.app.name },
       { id: df.app.id, name: df.app.name },
       { id: aw.app.id, name: aw.app.name },
+      ...tenders.map((t) => ({ id: t.app.id, name: t.app.name })),
     ],
   }, null, 2));
 } finally {
