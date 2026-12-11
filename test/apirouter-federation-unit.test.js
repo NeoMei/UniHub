@@ -86,6 +86,14 @@ test('readRouterCatalog federates LLMRouter and APIRouter catalogs, isolates fau
   assert.equal(merged.error, undefined);
   assert.deepEqual(merged.routes.map((r) => r.routeId), ['deepseek:deepseek-flash']);
   assert.deepEqual(merged.independentRoutes.map((r) => r.routeId), ['shibo:bid:search']);
+  assert.equal(merged.routeSources['deepseek:deepseek-flash'], 'llmrouter');
+  assert.equal(merged.routeSources['shibo:bid:search'], 'apirouter');
+  assert.equal(merged.modelSources['deepseek-flash'], 'llmrouter');
+  assert.equal(merged.modelSources['shibo/bid-search'], 'apirouter');
+  assert.equal(merged.gateways.llmrouter.status, 'ok');
+  assert.equal(merged.gateways.llmrouter.routeCount, 1);
+  assert.equal(merged.gateways.apirouter.status, 'ok');
+  assert.equal(merged.gateways.apirouter.routeCount, 1);
 
   // Gateway-scoped query for APIRouter only hits APIRouter
   llmHealthy = false;
@@ -101,6 +109,9 @@ test('readRouterCatalog federates LLMRouter and APIRouter catalogs, isolates fau
   });
   assert.equal(apirOnly.error, undefined);
   assert.deepEqual(apirOnly.routes.map((r) => r.routeId), ['shibo:bid:search']);
+  assert.equal(apirOnly.routeSources['shibo:bid:search'], 'apirouter');
+  assert.equal(apirOnly.gateways.llmrouter, undefined);
+  assert.equal(apirOnly.gateways.apirouter.status, 'ok');
 
   // Degraded mode: LLMRouter down, APIRouter still serves merged catalog with degradedGateways tag
   const degraded = await readRouterCatalog({
@@ -113,6 +124,8 @@ test('readRouterCatalog federates LLMRouter and APIRouter catalogs, isolates fau
     apiRouterCatalogToken: 'apir-secret',
   });
   assert.deepEqual(degraded.degradedGateways, ['llmrouter']);
+  assert.equal(degraded.gateways.llmrouter.status, 'degraded');
+  assert.equal(degraded.gateways.apirouter.status, 'ok');
   assert.deepEqual(degraded.routes.map((r) => r.routeId), ['shibo:bid:search']);
 
   // Duplicate routeId collision fails closed
@@ -128,6 +141,44 @@ test('readRouterCatalog federates LLMRouter and APIRouter catalogs, isolates fau
     apiRouterCatalogToken: 'apir-secret',
   });
   assert.equal(collided.error, 'invalid_route_catalog');
+});
+
+test('readRouterCatalog extracts optional provider metadata into routeProviders without mutating route contracts', async (t) => {
+  const apirOrigin = await startJsonServer(t, (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      region: 'cn',
+      currency: 'CNY',
+      providers: [{ id: 'shibo', name: '世舶科技·全国招投标大数据 API' }],
+      gatewayModels: [{ id: 'shibo/bid-search', displayName: '世舶·标讯检索列表', compatibilityIds: [] }],
+      routes: [{
+        routeId: 'shibo:bid:search',
+        modelId: 'shibo/bid-search',
+        providerId: 'shibo',
+        operation: 'api_call',
+        unit: '次',
+        meterVersion: 'm_apir_dynamic_v1',
+        routerRateVersion: 'r_apir_dynamic_v1',
+        baseAmountDecimal: '0.1',
+        minBillableQty: '1',
+      }],
+      unmeteredModelIds: [],
+    }));
+  });
+
+  const catalog = await readRouterCatalog({
+    appId: APPRAISAL_TENDER_APP_ID,
+    kind: 'personal',
+    region: 'cn',
+    currency: 'CNY',
+    managed: true,
+    apiRouterCatalogUrl: `${apirOrigin}/api/internal/unihub/route-catalog`,
+    apiRouterCatalogToken: 'apir-secret',
+  });
+  assert.equal(catalog.error, undefined);
+  assert.equal(catalog.routeSources['shibo:bid:search'], 'apirouter');
+  assert.deepEqual(catalog.routeProviders['shibo:bid:search'], { id: 'shibo', name: '世舶科技·全国招投标大数据 API' });
+  assert.equal('providerId' in catalog.routes[0], false);
 });
 
 test('resolveCatalogModels dynamically updates retail credits when APIRouter hot-updates multiplier under m_apir_dynamic_v1', async (t) => {

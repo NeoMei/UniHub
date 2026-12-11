@@ -27,6 +27,51 @@ export function catalogRoutes(payload, region, currency) {
   return routes;
 }
 
+function cleanOptionalMeta(value, max = 128) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > max || trimmed.includes('\0')) return '';
+  return trimmed;
+}
+
+function extractProviderMap(payload) {
+  const map = new Map();
+  if (Array.isArray(payload?.providers)) {
+    for (const entry of payload.providers) {
+      const id = cleanOptionalMeta(entry?.id, 64);
+      const name = cleanOptionalMeta(entry?.name ?? entry?.displayName, 128);
+      if (id && name) map.set(id, { id, name });
+    }
+  } else if (payload?.providers && typeof payload.providers === 'object') {
+    for (const [key, value] of Object.entries(payload.providers)) {
+      const id = cleanOptionalMeta(key, 64);
+      const name = typeof value === 'string'
+        ? cleanOptionalMeta(value, 128)
+        : cleanOptionalMeta(value?.name ?? value?.displayName, 128);
+      if (id && name) map.set(id, { id, name });
+    }
+  }
+  return map;
+}
+
+function extractRouteProviders(payload) {
+  const providerDirectory = extractProviderMap(payload);
+  const routeProviders = {};
+  if (!Array.isArray(payload?.routes)) return routeProviders;
+  for (const item of payload.routes) {
+    const routeId = cleanOptionalMeta(item?.routeId, 128);
+    if (!routeId) continue;
+    const id = cleanOptionalMeta(item?.providerId ?? item?.vendorId ?? item?.brandId, 64);
+    const directName = cleanOptionalMeta(item?.providerName ?? item?.brandName ?? item?.brand ?? item?.vendor, 128);
+    const dirEntry = id ? providerDirectory.get(id) : null;
+    const name = directName || dirEntry?.name || '';
+    if (id || name) {
+      routeProviders[routeId] = { ...(id ? { id } : {}), ...(name ? { name } : {}) };
+    }
+  }
+  return routeProviders;
+}
+
 async function fetchSingleCatalog({
   sourceName,
   appId,
@@ -59,6 +104,7 @@ async function fetchSingleCatalog({
       payload,
       routes,
       unmeteredModelIds,
+      routeProviders: extractRouteProviders(payload),
     };
   } catch {
     return { ok: false, sourceName, status: 502, error: 'route_catalog_unavailable' };
@@ -97,8 +143,36 @@ export async function readRouterCatalog({ appId, kind, region, currency,
   const seenRouteIds = new Set();
   const mergedRoutes = [];
   const mergedUnmetered = [];
+  const routeSources = {};
+  const modelSources = {};
+  const routeProviders = {};
+  const gateways = {};
   let primaryPayload = null;
   let mergedGatewayModels = null;
+
+  for (const src of sources) {
+    const res = results.find((r) => r.sourceName === src.sourceName);
+    if (res?.ok) {
+      const gwModelCount = Array.isArray(res.payload?.gatewayModels)
+        ? res.payload.gatewayModels.length
+        : new Set([...res.routes.map((r) => r.modelId), ...res.unmeteredModelIds]).size;
+      gateways[src.sourceName] = {
+        configured: true,
+        status: 'ok',
+        routeCount: res.routes.length,
+        modelCount: gwModelCount,
+        unmeteredCount: res.unmeteredModelIds.length,
+      };
+    } else {
+      gateways[src.sourceName] = {
+        configured: true,
+        status: 'degraded',
+        routeCount: 0,
+        modelCount: 0,
+        unmeteredCount: 0,
+      };
+    }
+  }
 
   for (const item of succeeded) {
     if (item.sourceName === 'llmrouter') primaryPayload = item.payload;
@@ -108,10 +182,23 @@ export async function readRouterCatalog({ appId, kind, region, currency,
       }
       seenRouteIds.add(r.routeId);
       mergedRoutes.push(r);
+      routeSources[r.routeId] = item.sourceName;
+      if (!modelSources[r.modelId]) modelSources[r.modelId] = item.sourceName;
+      if (item.routeProviders?.[r.routeId]) {
+        routeProviders[r.routeId] = item.routeProviders[r.routeId];
+      }
     }
-    mergedUnmetered.push(...item.unmeteredModelIds);
+    for (const id of item.unmeteredModelIds) {
+      mergedUnmetered.push(id);
+      if (!modelSources[id]) modelSources[id] = item.sourceName;
+    }
     if (Array.isArray(item.payload?.gatewayModels)) {
       mergedGatewayModels = [...(mergedGatewayModels ?? []), ...item.payload.gatewayModels];
+      for (const m of item.payload.gatewayModels) {
+        if (typeof m?.id === 'string' && m.id && !modelSources[m.id]) {
+          modelSources[m.id] = item.sourceName;
+        }
+      }
     }
   }
   if (!primaryPayload) primaryPayload = succeeded[0].payload;
@@ -124,6 +211,10 @@ export async function readRouterCatalog({ appId, kind, region, currency,
     region,
     currency,
     routes: mergedRoutes,
+    gateways,
+    routeSources,
+    modelSources,
+    ...(Object.keys(routeProviders).length > 0 ? { routeProviders } : {}),
     ...(['receipt_store_unconfigured', 'receipt_unavailable', 'pricing_unavailable'].includes(primaryPayload?.nativeMeteringStatus)
       ? { nativeMeteringStatus: primaryPayload.nativeMeteringStatus } : {}),
     ...(degradedGateways.length > 0 ? { degradedGateways } : {}),
