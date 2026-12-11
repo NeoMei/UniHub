@@ -5,6 +5,7 @@ import fastify from 'fastify';
 import { CookieJar } from 'tough-cookie';
 import { validateDraftInput, validateRoutePricingPublishInput } from '../src/commerce/validation.js';
 import { ExperienceError } from '../src/logto-experience.js';
+import { registerDeviceCommerce } from '../src/device-commerce.js';
 import { registerNativeDeviceAuth } from '../src/native-device-auth.js';
 import {
   AGENTWIKI_APP_ID,
@@ -342,4 +343,64 @@ test('seedAgentWiki honors explicit appId on fresh DB and reuses existing AgentW
   );
   assert.equal(existing.app.id, AGENTWIKI_APP_ID);
   assert.equal(insertedIds.length, 1);
+});
+
+test('device store memberships query projects entitlementKeys from order card snapshot', async (t) => {
+  let membershipsSql = '';
+  const accountId = '11111111-1111-4111-8111-111111111111';
+  const userId = '22222222-2222-4222-8222-222222222222';
+  const pool = {
+    async query(sql) {
+      if (sql.includes('FROM accounts')) {
+        return { rows: [{ id: accountId, kind: 'personal', name: 'Personal', role: 'owner', can_purchase: true }] };
+      }
+      if (sql.includes('FROM users')) {
+        return { rows: [{ id: userId, name: 'Test', email: 'test@example.com' }] };
+      }
+      if (sql.includes('FROM commerce_versions')) {
+        return { rows: [] };
+      }
+      if (sql.includes('FROM wallet_accounts')) {
+        return { rows: [{ account_id: accountId, region: 'cn', currency: 'CNY', available_minor: '0', frozen_minor: '0', arrears_minor: '0', frozen_reason: null }] };
+      }
+      if (sql.includes('FROM credit_batches')) {
+        return { rows: [{ availableUnits: '0', heldUnits: '0' }] };
+      }
+      if (sql.includes('FROM app_subscriptions')) {
+        membershipsSql = sql;
+        return {
+          rows: [{
+            id: 'sub-1',
+            tierId: 'plus_monthly',
+            name: '天枢 Plus 月卡',
+            tierRank: 40,
+            seatCount: 1,
+            status: 'active',
+            current: true,
+            autoRenew: false,
+            periodEnd: '2027-01-11T00:00:00.000Z',
+            billingCycle: 'monthly',
+            entitlementKeys: [...AGENTWIKI_TIER_ENTITLEMENTS.plus],
+          }],
+        };
+      }
+      if (sql.includes('FROM commerce_orders') || sql.includes('FROM payment_orders') || sql.includes('FROM payment_channel_policies')) {
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const app = fastify();
+  t.after(() => app.close());
+  registerDeviceCommerce(app, pool, async (req) => {
+    req.deviceGrant = { accountId, userId, appId: AGENTWIKI_APP_ID, appName: 'AgentWiki', lockForWrite: async () => {} };
+  }, { region: 'cn', currency: 'CNY' });
+
+  const res = await app.inject({ method: 'GET', url: '/api/device/store' });
+  assert.equal(res.statusCode, 200);
+  assert.match(membershipsSql, /entitlementKeys/);
+  const body = res.json();
+  assert.equal(body.memberships.length, 1);
+  assert.deepEqual(body.memberships[0].entitlementKeys, [...AGENTWIKI_TIER_ENTITLEMENTS.plus]);
 });
