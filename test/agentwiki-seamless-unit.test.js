@@ -6,24 +6,63 @@ import { CookieJar } from 'tough-cookie';
 import { validateDraftInput, validateRoutePricingPublishInput } from '../src/commerce/validation.js';
 import { ExperienceError } from '../src/logto-experience.js';
 import { registerNativeDeviceAuth } from '../src/native-device-auth.js';
-import { AGENTWIKI_APP_ID, buildAgentWikiCards, buildAgentWikiRoutes, seedAgentWiki } from '../src/seed/agentwiki.js';
+import {
+  AGENTWIKI_APP_ID,
+  AGENTWIKI_TIER_ENTITLEMENTS,
+  buildAgentWikiCards,
+  buildAgentWikiRoutes,
+  seedAgentWiki,
+} from '../src/seed/agentwiki.js';
 
 const superwagieId = '909e1319-20f9-492c-a659-5d3d24bdcf9a';
 
-test('AgentWiki declarative seed cards and routes pass commerce validation in CN and US', () => {
+test('AgentWiki declarative seed cards and routes pass commerce validation and margin guards in CN and US', () => {
   for (const [isUs, creditsPerCurrency] of [[false, 200], [true, 1500]]) {
     const { personalCards, enterpriseCards } = buildAgentWikiCards(isUs);
-    assert.ok(personalCards.length >= 5);
-    assert.ok(enterpriseCards.length >= 3);
+    assert.equal(personalCards.length, 7);
+    assert.equal(enterpriseCards.length, 3);
 
-    for (const card of personalCards) {
-      const parsed = validateDraftInput({ accountKind: 'personal', ...card });
-      assert.ok(parsed, `personal card ${card.tierId} (isUs=${isUs}) must be valid`);
+    const byTier = new Map([...personalCards, ...enterpriseCards].map((c) => [c.tierId, c]));
+    assert.ok(byTier.get('plus_monthly').tierRank < byTier.get('plus_yearly').tierRank);
+    assert.ok(byTier.get('plus_yearly').tierRank < byTier.get('pro_monthly').tierRank);
+    assert.ok(byTier.get('pro_monthly').tierRank < byTier.get('pro_yearly').tierRank);
+
+    for (const [accountKind, cards] of [['personal', personalCards], ['enterprise', enterpriseCards]]) {
+      for (const card of cards) {
+        const parsed = validateDraftInput({ accountKind, ...card });
+        assert.ok(parsed, `${accountKind} card ${card.tierId} (isUs=${isUs}) must be valid`);
+
+        // Margin guard: lowest retail price must cover full-burn AI cost PLUS
+        // server/storage/egress bandwidth overhead (>= 2.5x AI for memberships, >= 1.95x AI for credit packs).
+        if (card.productType === 'membership') {
+          assert.ok(parsed.rule.entitlementKeys.length >= 9, `${card.tierId} must carry space/page/storage/bandwidth entitlements`);
+          const months = parsed.rule.billingCycle === 'yearly' ? 12 : 1;
+          const totalCredits = (parsed.rule.baseCredits + parsed.rule.bonusCredits) * months;
+          const lowestPriceMinor = parsed.rule.recurringPriceMinor ?? parsed.rule.priceMinor;
+          const maxUpstreamMinor = (totalCredits * 100) / creditsPerCurrency;
+          assert.ok(
+            lowestPriceMinor >= maxUpstreamMinor * 2.5,
+            `${card.tierId} (isUs=${isUs}) lacks infra/bandwidth headroom: price=${lowestPriceMinor}, upstreamAI=${maxUpstreamMinor}`,
+          );
+        } else {
+          const lowestPriceMinor = parsed.rule.memberPriceMinor ?? parsed.rule.priceMinor;
+          const maxUpstreamMinor = (parsed.rule.packCredits * 100) / creditsPerCurrency;
+          assert.ok(
+            lowestPriceMinor >= maxUpstreamMinor * 1.95,
+            `${card.tierId} (isUs=${isUs}) pack margin too thin: price=${lowestPriceMinor}, upstreamAI=${maxUpstreamMinor}`,
+          );
+        }
+      }
     }
-    for (const card of enterpriseCards) {
-      const parsed = validateDraftInput({ accountKind: 'enterprise', ...card });
-      assert.ok(parsed, `enterprise card ${card.tierId} (isUs=${isUs}) must be valid`);
-    }
+
+    assert.ok(AGENTWIKI_TIER_ENTITLEMENTS.free.includes('quota:max_spaces=2'));
+    assert.ok(AGENTWIKI_TIER_ENTITLEMENTS.free.includes('quota:max_bandwidth_gb=1'));
+    assert.ok(AGENTWIKI_TIER_ENTITLEMENTS.plus.includes('quota:max_spaces=8'));
+    assert.ok(AGENTWIKI_TIER_ENTITLEMENTS.plus.includes('quota:max_bandwidth_gb=10'));
+    assert.ok(AGENTWIKI_TIER_ENTITLEMENTS.pro.includes('quota:max_spaces=30'));
+    assert.ok(AGENTWIKI_TIER_ENTITLEMENTS.pro.includes('quota:max_bandwidth_gb=30'));
+    assert.ok(AGENTWIKI_TIER_ENTITLEMENTS.enterprise.includes('quota:max_spaces=unlimited'));
+    assert.ok(AGENTWIKI_TIER_ENTITLEMENTS.enterprise.includes('quota:max_bandwidth_gb_per_seat=50'));
 
     const routes = buildAgentWikiRoutes(isUs);
     assert.ok(routes.length >= 3);
