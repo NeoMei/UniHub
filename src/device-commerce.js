@@ -36,7 +36,8 @@ async function readStore(pool, { accountId, userId, appId, appName, provider }, 
     memberships: async () => (await pool.query(`
       SELECT s.id, s.tier_id AS "tierId", COALESCE(o.snapshot_json #>> '{card,display,name}', s.tier_id) AS name,
              s.tier_rank AS "tierRank", s.seat_count AS "seatCount", s.status, (s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()) AS current,
-             s.auto_renew AS "autoRenew", s.period_end AS "periodEnd", s.billing_cycle AS "billingCycle"
+             s.auto_renew AS "autoRenew", s.period_end AS "periodEnd", s.billing_cycle AS "billingCycle",
+             COALESCE(o.snapshot_json #> '{card,rule,entitlementKeys}', '[]'::jsonb) AS "entitlementKeys"
       FROM app_subscriptions s JOIN commerce_orders o ON o.id = s.source_order_id
       WHERE s.account_id = $1 AND s.app_id = $2 ORDER BY s.period_end DESC LIMIT 100`, [accountId, appId])).rows,
     orders: async () => (await pool.query(`

@@ -33,7 +33,7 @@ async function fixture(t, paymentConfig = {}) {
     operatorUserId: userId, region: 'cn', currency: 'CNY',
     personalCards: [
       { tierId: 'plan', tierRank: 10, productType: 'membership', display: { name: 'Plan', benefits: [] },
-        rule: { priceMinor: 100, billingCycle: 'monthly', baseCredits: 2, bonusCredits: 1 } },
+        rule: { priceMinor: 100, billingCycle: 'monthly', baseCredits: 2, bonusCredits: 1, entitlementKeys: ['quota:max_spaces=8'] } },
       { tierId: 'pack', tierRank: 20, productType: 'credit_pack', display: { name: 'Pack', benefits: [] },
         rule: { priceMinor: 50, packCredits: 2, validDays: 30, packEligibility: 'any_user' } },
     ],
@@ -83,6 +83,7 @@ test('device checkout pins the live price and debits once; grants and history fo
   assert.equal(fulfilled.credits.availableUnits, '3000000');
   assert.equal(fulfilled.orders[0].grantStatus, 'fulfilled');
   assert.equal(fulfilled.memberships[0].current, true);
+  assert.deepEqual(fulfilled.memberships[0].entitlementKeys, ['quota:max_spaces=8']);
   assert.deepEqual(fulfilled.errors, []);
   grant.appId = (await seed('Other fixture')).app.id;
   assert.deepEqual((await store()).orders, []);
