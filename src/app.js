@@ -220,7 +220,14 @@ export async function buildApp({
       return extractOidcTokens(response);
     },
   });
-  registerDeviceCommerce(app, pool, requireDeviceGrant(pool), { region, currency, lagoConfig, paymentConfig });
+  registerDeviceCommerce(app, pool, requireDeviceGrant(pool), {
+    region,
+    currency,
+    nativeAppIds: allowedNativeAppIds,
+    lagoConfig,
+    paymentConfig,
+    routerCatalogConfig: { routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken },
+  });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
   registerEnterpriseGroups(app, pool, auth, write, isPlatformOperator);
