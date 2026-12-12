@@ -20,6 +20,7 @@ export async function applyDeclarativeSeed(pool, {
   enterpriseCards = [],
   routes = [],
   replaceCards = false,
+  syncAppDescription = false,
 }) {
   return transaction(pool, async (connection) => {
     let { rows: [app] } = await connection.query(
@@ -34,6 +35,12 @@ export async function applyDeclarativeSeed(pool, {
         RETURNING id, name, description, redirect_uris AS "redirectUris", enabled`,
       [appId ?? randomUUID(), appName, appDescription, hashSecret(secret), redirectUris]);
       app = inserted;
+    } else if (syncAppDescription && appDescription && app.description !== appDescription) {
+      const { rows: [updated] } = await connection.query(`
+        UPDATE apps SET description = $2 WHERE id = $1
+        RETURNING id, name, description, redirect_uris AS "redirectUris", enabled`,
+      [app.id, appDescription]);
+      app = updated;
     }
 
     for (const [accountKind, specs] of [['personal', personalCards], ['enterprise', enterpriseCards]]) {

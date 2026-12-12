@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { readConfig } from '../config.js';
 import { migrateDatabase } from '../database.js';
+import { seedAgentsBB } from './agentsbb.js';
 import { seedAgentWiki } from './agentwiki.js';
 import { seedDocFlow } from './docflow.js';
 import { seedSuperWagie } from './superwagie.js';
@@ -48,6 +49,12 @@ try {
     currency: config.currency,
     appId: process.env.AGENTWIKI_APP_ID || undefined,
   });
+  const abb = await seedAgentsBB(pool, {
+    operatorUserId,
+    region: config.region,
+    currency: config.currency,
+    appId: process.env.AGENTSBB_APP_ID || undefined,
+  });
   const tenders = await seedTenderApps(pool, {
     operatorUserId, region: config.region, currency: config.currency,
   });
@@ -60,6 +67,7 @@ try {
       { id: sw.app.id, name: sw.app.name },
       { id: df.app.id, name: df.app.name },
       { id: aw.app.id, name: aw.app.name },
+      { id: abb.app.id, name: abb.app.name },
       ...tenders.map((t) => ({ id: t.app.id, name: t.app.name })),
     ],
   }, null, 2));
