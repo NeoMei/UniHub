@@ -391,8 +391,12 @@ export function matchHoldToSupplier(hold, cfg = {}, slug = '') {
   if (Array.isArray(cfg.routeIds) && cfg.routeIds.length > 0) {
     if (cfg.routeIds.some((id) => String(id).toLowerCase() === lowerRoute)) return true;
   }
-  if (Array.isArray(cfg.routePrefixes) && cfg.routePrefixes.length > 0) {
-    if (cfg.routePrefixes.some((p) => lowerRoute.startsWith(String(p).toLowerCase()))) return true;
+  const routePrefixes = [
+    ...(Array.isArray(cfg.routePrefixes) ? cfg.routePrefixes : []),
+    ...(slug === 'baidu-paddleocr' ? ['baidu:paddleocr'] : []),
+  ];
+  if (routePrefixes.length > 0) {
+    if (routePrefixes.some((p) => lowerRoute.startsWith(String(p).toLowerCase()))) return true;
   }
 
   // If routeId explicitly names a vendor prefix (not generic 'native:<hash>'), do not bleed into another vendor by modelId
@@ -607,7 +611,7 @@ export async function sendTestSupplierAlertEmail(pool, {
     estimatedRunwayDays: '20.12',
     subjectNote: '此邮件为归一（UniHub）供货商额度与充值监控通道连通性验证',
     rechargeUrl: origin ? `${String(origin).replace(/\/+$/, '')}/admin/suppliers` : '',
-    collectorConfig: { exclusiveRoutes: ['text-embedding-v4', 'PaddleOCR-VL-1.6', 'shibo:bid:*'] },
+    collectorConfig: { exclusiveRoutes: ['text-embedding-v4', 'PaddleOCR-VL-1.8', 'shibo:bid:*'] },
   };
   const { subject, text, html } = buildSupplierAlertEmailContent({
     level: 'warning',

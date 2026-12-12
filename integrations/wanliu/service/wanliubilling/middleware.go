@@ -39,8 +39,8 @@ var pathMappings = map[string]routeMapping{
 	"/v1/images/generations":                                                {DefaultModel: "doubao-seedream-5-5-261028", Operation: "image_generation"},
 	"/v1/multimodal/embeddings":                                             {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
 	"/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding": {DefaultModel: "qwen3-vl-embedding", Operation: "multimodal_embedding"},
-	"/v1/ocr/parse":                {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
-	"/v1/ocr":                      {DefaultModel: "PaddleOCR-VL-1.6", Operation: "ocr_parse"},
+	"/v1/ocr/parse":                {DefaultModel: "PaddleOCR-VL-1.8", Operation: "ocr_parse"},
+	"/v1/ocr":                      {DefaultModel: "PaddleOCR-VL-1.8", Operation: "ocr_parse"},
 	"/v1/audio/speech":             {DefaultModel: "qwen3-tts-flash", Operation: "speech"},
 	"/v1/native/bailian/audio/speech": {DefaultModel: "qwen3-tts-flash", Operation: "speech"},
 	"/v1/audio/transcriptions":     {DefaultModel: "qwen3-asr-flash", Operation: "transcription"},
@@ -399,17 +399,26 @@ func resolveModelRoute(catalog *CatalogResponse, requestedModel string, mapping 
 	if targetModel == "" {
 		targetModel = mapping.DefaultModel
 	}
-	for i := range catalog.Models {
-		m := &catalog.Models[i]
-		if m.ModelID != targetModel || !slices.Contains(m.Operations, mapping.Operation) {
-			continue
-		}
-		for j := range m.Routes {
-			r := &m.Routes[j]
-			if r.Operation == mapping.Operation {
-				return m, r
+	find := func(modelID string) (*CatalogModel, *CatalogRoute) {
+		for i := range catalog.Models {
+			m := &catalog.Models[i]
+			if m.ModelID != modelID || !slices.Contains(m.Operations, mapping.Operation) {
+				continue
+			}
+			for j := range m.Routes {
+				r := &m.Routes[j]
+				if r.Operation == mapping.Operation {
+					return m, r
+				}
 			}
 		}
+		return nil, nil
+	}
+	if m, r := find(targetModel); m != nil && r != nil {
+		return m, r
+	}
+	if mapping.Operation == "ocr_parse" && (targetModel == "PaddleOCR-VL-1.6" || strings.EqualFold(targetModel, "paddleocr-vl")) {
+		return find(paddleModel)
 	}
 	return nil, nil
 }

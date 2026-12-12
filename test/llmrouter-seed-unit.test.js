@@ -112,7 +112,7 @@ test('mergeLLMRouterCatalogRoutes merges live m_native_quota_v1 models and exclu
   const baseline = buildLLMRouterRoutes(false);
   const liveRoutes = [
     ...baseline.map((r) => ({ ...r })),
-    // Deprecated legacy aliases should be skipped because 5.5 and 1.6 exist
+    // Deprecated legacy aliases should be skipped because 5.5 and 1.8 exist
     {
       routeId: 'volc:seedream-4.0',
       modelId: 'seedream-4.0',
@@ -130,6 +130,16 @@ test('mergeLLMRouterCatalogRoutes merges live m_native_quota_v1 models and exclu
       unit: '页',
       minBillableQty: '1',
       meterVersion: 'm_baidu_ocr_vl_v1',
+      routerRateVersion: 'r_baidu_v1',
+      baseAmountDecimal: '0.03',
+    },
+    {
+      routeId: 'baidu:PaddleOCR-VL-1.6',
+      modelId: 'PaddleOCR-VL-1.6',
+      operation: 'ocr_parse',
+      unit: '页',
+      minBillableQty: '1',
+      meterVersion: 'm_baidu_ocr_16_v1',
       routerRateVersion: 'r_baidu_v1',
       baseAmountDecimal: '0.03',
     },
@@ -191,6 +201,7 @@ test('mergeLLMRouterCatalogRoutes merges live m_native_quota_v1 models and exclu
   assert.equal(merged.length, baseline.length + 4);
   assert.ok(!merged.some((r) => r.routeId === 'volc:seedream-4.0'));
   assert.ok(!merged.some((r) => r.routeId === 'baidu:paddleocr-vl'));
+  assert.ok(!merged.some((r) => r.routeId === 'baidu:PaddleOCR-VL-1.6'));
   assert.ok(!merged.some((r) => r.routeId === 'shibo:bid:search'));
 
   const kimi = merged.find((r) => r.modelId === 'kimi-k2.7-code');

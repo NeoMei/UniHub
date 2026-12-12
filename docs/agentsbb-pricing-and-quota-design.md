@@ -85,6 +85,6 @@
 2. `deepseek:deepseek-v4-pro`（`deepseek-v4-pro`）：多轮复杂架构辩论裁决与终版结构化 Markdown 深度纪要（CN 专享动态闲忙计费）；
 3. `ali:qwen3-asr-flash`（`qwen3-asr-flash`）：Web / 微信小程序语音插话实时转写（倍率 `1.15`）；
 4. `ali:qwen3-tts-flash`（`qwen3-tts-flash`）：圆桌纪要与关键结论语音播报（倍率 `1.15`）；
-5. `baidu:PaddleOCR-VL-1.6`（`PaddleOCR-VL-1.6`）：讨论室架构图、截图与 PDF 方案附件智能解析（倍率 `1.15`）；
+5. `baidu:PaddleOCR-VL-1.8`（`PaddleOCR-VL-1.8`）：讨论室架构图、截图与 PDF 方案附件智能解析（倍率 `1.15`）；
 6. `ali:text-embedding-v4`（`text-embedding-v4`）：跨轮次观点语义去重与历史讨论检索（倍率 `1.00`）；
 7. `ali:gte-rerank-v2`（`gte-rerank-v2`）：多角色上下文相关性重排（倍率 `1.10`）。

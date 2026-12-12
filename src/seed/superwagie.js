@@ -81,8 +81,8 @@ export async function seedSuperWagie(pool, { operatorUserId, region, currency })
         baseAmountDecimal: isUs ? '0.00028' : '0.002', unihubMultiplier: '1.10',
       },
       {
-        modelId: 'PaddleOCR-VL-1.6', routeId: 'baidu:PaddleOCR-VL-1.6', operation: 'ocr_parse',
-        unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1',
+        modelId: 'PaddleOCR-VL-1.8', routeId: 'baidu:PaddleOCR-VL-1.8', operation: 'ocr_parse',
+        unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_18_v1', routerRateVersion: 'r_baidu_v1',
         baseAmountDecimal: isUs ? '0.005' : '0.03', unihubMultiplier: '1.20',
       },
       {

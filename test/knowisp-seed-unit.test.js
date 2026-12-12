@@ -26,7 +26,7 @@ test('Knowisp baseline knowledge library routes pass validation in CN and US and
     assert.ok(modelIds.has('text-embedding-v4'));
     assert.ok(modelIds.has('gte-rerank-v2'));
     assert.ok(modelIds.has('qwen3-vl-embedding'));
-    assert.ok(modelIds.has('PaddleOCR-VL-1.6'));
+    assert.ok(modelIds.has('PaddleOCR-VL-1.8'));
     assert.ok(modelIds.has('qwen3-asr-flash'));
     assert.ok(modelIds.has('qwen3-tts-flash'));
     if (!isUs) {
@@ -242,7 +242,7 @@ test('seedKnowisp preserves existing app description and redirectUris, skips emp
       assert.equal(opts.gateway, 'llmrouter');
       return {
         routes: [
-          ...buildKnowispRoutes(false).filter((r) => r.modelId !== 'PaddleOCR-VL-1.6' && !r.modelId.includes('asr') && !r.modelId.includes('tts')),
+          ...buildKnowispRoutes(false).filter((r) => r.modelId !== 'PaddleOCR-VL-1.8' && !r.modelId.includes('asr') && !r.modelId.includes('tts')),
           {
             routeId: 'native:6918ac1f8497fbd57c88eab5ff17f7e6',
             modelId: 'qwen3-vl-plus',
@@ -255,7 +255,7 @@ test('seedKnowisp preserves existing app description and redirectUris, skips emp
           },
         ],
         independentRoutes: buildKnowispRoutes(false).filter(
-          (r) => r.modelId === 'PaddleOCR-VL-1.6' || r.modelId.includes('asr') || r.modelId.includes('tts'),
+          (r) => r.modelId === 'PaddleOCR-VL-1.8' || r.modelId.includes('asr') || r.modelId.includes('tts'),
         ),
         compatibilityRoutes: [
           {
@@ -285,7 +285,7 @@ test('seedKnowisp preserves existing app description and redirectUris, skips emp
     assert.equal(version.creditsPerCurrency, 200);
     assert.equal(version.routes.length, 9);
     assert.ok(version.routes.some((r) => r.modelId === 'qwen3-vl-plus'));
-    assert.ok(version.routes.some((r) => r.modelId === 'PaddleOCR-VL-1.6'));
+    assert.ok(version.routes.some((r) => r.modelId === 'PaddleOCR-VL-1.8'));
     assert.ok(!version.routes.some((r) => r.modelId === 'deepseek-v4.1-flash-1017'));
   }
 

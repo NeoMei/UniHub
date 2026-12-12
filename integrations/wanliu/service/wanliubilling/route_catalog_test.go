@@ -15,7 +15,7 @@ func TestWholesaleRouteCatalog(t *testing.T) {
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/models", r.URL.Path)
 		require.Equal(t, "Bearer native", r.Header.Get("Authorization"))
-		_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"},{"id":"doubao-seedream-5-5-261028"},{"id":"PaddleOCR-VL-1.6"},{"id":"unknown"}]}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"},{"id":"doubao-seedream-5-5-261028"},{"id":"PaddleOCR-VL-1.8"},{"id":"PaddleOCR-VL-1.6"},{"id":"unknown"}]}`))
 	}))
 	t.Cleanup(relay.Close)
 	cfg := Config{Enabled: true, ServiceToken: "service", Region: "cn", Currency: "CNY", UpstreamBaseURL: relay.URL, UpstreamAPIKey: "native"}
@@ -68,7 +68,7 @@ func TestWholesaleRouteCatalog(t *testing.T) {
 	cfg.OCRUpstreamBaseURL, cfg.OCRUpstreamPath, cfg.OCRUpstreamAPIKey = paddleOrigin, paddleJobsPath, "ocr"
 	routes = read(cfg, "USD", "service", 200)
 	require.Equal(t, []routeMeter{
-		{"baidu:PaddleOCR-VL-1.6", paddleModel, "ocr_parse", "页", "m_baidu_ocr_16_v1", "r_baidu_v1", "0.005", "1"},
+		{"baidu:PaddleOCR-VL-1.8", paddleModel, "ocr_parse", "页", "m_baidu_ocr_18_v1", "r_baidu_v1", "0.005", "1"},
 	}, routes)
 	cfg.UpstreamSimulator = true
 	read(cfg, "USD", "service", 503)

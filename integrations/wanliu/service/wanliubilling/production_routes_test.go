@@ -94,12 +94,12 @@ func productionRouteFixtures() []productionRouteFixture {
 			settledAmount:            "0.00016",
 		},
 		{
-			name: "ocr_parse", path: "/v1/ocr/parse", model: "PaddleOCR-VL-1.6", operation: "ocr_parse",
-			unit: "页", routeID: "baidu:PaddleOCR-VL-1.6", meterVersion: "m_baidu_ocr_16_v1", routerRateVersion: "r_baidu_v1",
-			request:          `{"model":"PaddleOCR-VL-1.6","document":"https://example.invalid/document.pdf","pages":3}`,
-			successBody:      `{"model":"PaddleOCR-VL-1.6","pages":3,"markdown":"parsed","usage":{"pages":3}}`,
-			missingUsageBody: `{"model":"PaddleOCR-VL-1.6","pages":3,"markdown":"parsed"}`,
-			conflictBody:     `{"model":"PaddleOCR-VL-1.6","pages":3,"markdown":"parsed","usage":{"pages":2}}`,
+			name: "ocr_parse", path: "/v1/ocr/parse", model: "PaddleOCR-VL-1.8", operation: "ocr_parse",
+			unit: "页", routeID: "baidu:PaddleOCR-VL-1.8", meterVersion: "m_baidu_ocr_18_v1", routerRateVersion: "r_baidu_v1",
+			request:          `{"model":"PaddleOCR-VL-1.8","document":"https://example.invalid/document.pdf","pages":3}`,
+			successBody:      `{"model":"PaddleOCR-VL-1.8","pages":3,"markdown":"parsed","usage":{"pages":3}}`,
+			missingUsageBody: `{"model":"PaddleOCR-VL-1.8","pages":3,"markdown":"parsed"}`,
+			conflictBody:     `{"model":"PaddleOCR-VL-1.8","pages":3,"markdown":"parsed","usage":{"pages":2}}`,
 			actualQty:        3,
 			settledAmount:    "0.09",
 		},
@@ -331,7 +331,7 @@ func TestProductionRejectsUnboundedRequestsBeforeHoldAndUpstream(t *testing.T) {
 		"rerank":               `{"model":"gte-rerank-v2","query":"hello","documents":[{"text":"world"}]}`,
 		"image_generation":     `{"model":"doubao-seedream-5-5-261028","prompt":"flowers","n":9}`,
 		"multimodal_embedding": `{"model":"qwen3-vl-embedding","input":["hello",{"type":"image_url","image_url":{"url":"https://example.invalid/image.png"}}]}`,
-		"ocr_parse":            `{"model":"PaddleOCR-VL-1.6","document":"https://example.invalid/document.pdf"}`,
+		"ocr_parse":            `{"model":"PaddleOCR-VL-1.8","document":"https://example.invalid/document.pdf"}`,
 	}
 	for _, fixture := range productionRouteFixtures() {
 		t.Run(fixture.name, func(t *testing.T) {
@@ -446,7 +446,7 @@ func TestNativeRelayKeyDoesNotEnterUniHubOnlyOCRHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	Register(router, NewClient(Config{Enabled: true, InternalURL: "http://127.0.0.1:1"}))
-	req := httptest.NewRequest(http.MethodPost, "/v1/ocr/parse", bytes.NewBufferString(`{"model":"PaddleOCR-VL-1.6","pages":1}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/ocr/parse", bytes.NewBufferString(`{"model":"PaddleOCR-VL-1.8","pages":1}`))
 	req.Header.Set("Authorization", "Bearer sk-native-relay")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, req)

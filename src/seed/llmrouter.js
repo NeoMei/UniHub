@@ -91,7 +91,8 @@ export const LLMROUTER_TIER_ENTITLEMENTS = Object.freeze({
 
 const LEGACY_SUPERSEDED_ROUTES = new Map([
   ['volc:seedream-4.0', 'volc:doubao-seedream-5-5-261028'],
-  ['baidu:paddleocr-vl', 'baidu:PaddleOCR-VL-1.6'],
+  ['baidu:paddleocr-vl', 'baidu:PaddleOCR-VL-1.8'],
+  ['baidu:PaddleOCR-VL-1.6', 'baidu:PaddleOCR-VL-1.8'],
 ]);
 
 const MULTIMODAL_OPERATIONS = new Set([
@@ -461,12 +462,12 @@ export function buildLLMRouterRoutes(isUs = false) {
       unihubMultiplier: '1.15',
     },
     {
-      modelId: 'PaddleOCR-VL-1.6',
-      routeId: 'baidu:PaddleOCR-VL-1.6',
+      modelId: 'PaddleOCR-VL-1.8',
+      routeId: 'baidu:PaddleOCR-VL-1.8',
       operation: 'ocr_parse',
       unit: '页',
       minBillableQty: '1',
-      meterVersion: 'm_baidu_ocr_16_v1',
+      meterVersion: 'm_baidu_ocr_18_v1',
       routerRateVersion: 'r_baidu_v1',
       baseAmountDecimal: isUs ? '0.005' : '0.03',
       unihubMultiplier: '1.15',

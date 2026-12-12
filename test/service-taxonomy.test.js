@@ -45,7 +45,7 @@ test('resolveServiceBrand distinguishes model brands (LLMRouter) from API brands
     [{ routeId: 'volc:doubao-seedream-5-5-261028', modelId: 'doubao-seedream-5-5-261028' }, '字节豆包'],
     [{ routeId: 'native:glm-5.3', modelId: 'glm-5.3' }, '智谱 GLM'],
     [{ routeId: 'native:MiniMax-M2.5', modelId: 'MiniMax-M2.5' }, 'MiniMax'],
-    [{ routeId: 'baidu:PaddleOCR-VL-1.6', modelId: 'PaddleOCR-VL-1.6' }, '百度飞桨'],
+    [{ routeId: 'baidu:PaddleOCR-VL-1.8', modelId: 'PaddleOCR-VL-1.8' }, '百度飞桨'],
     [{ routeId: 'native:unknown-model', modelId: 'unknown-model' }, '其他模型品牌'],
   ];
 

@@ -58,7 +58,7 @@ func TestAudioMultipartAndDuration(t *testing.T) {
 }
 
 func TestExtractOcrDocumentAndJobIsolation(t *testing.T) {
-	raw := []byte(`{"request_id":"job-1","model":"PaddleOCR-VL-1.6","pages":[{"markdown":{"text":"Hello OCR"},"prunedResult":{"page_index":0,"width":200,"height":80,"parsing_res_list":[{"block_label":"text","block_content":"Hello OCR","block_bbox":[1,2,3,4]}]}}],"usage":{"pages":1}}`)
+	raw := []byte(`{"request_id":"job-1","model":"PaddleOCR-VL-1.8","pages":[{"markdown":{"text":"Hello OCR"},"prunedResult":{"page_index":0,"width":200,"height":80,"parsing_res_list":[{"block_label":"text","block_content":"Hello OCR","block_bbox":[1,2,3,4]}]}}],"usage":{"pages":1}}`)
 	doc, total, err := extractOcrDocument("ocr_abc123", raw)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
