@@ -102,7 +102,7 @@ export async function verifyProductWorkflow({ origin, pool, operator }) {
     }
     await seedSuperWagie(pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
     await page.goto(origin + '/console/store');
-    await page.locator('main select').first().selectOption({ label: 'SuperWagie' });
+    await page.getByRole('radio', { name: /SuperWagie/ }).click();
     const renewal = page.getByRole('checkbox', { name: /连续包年.*6,?720/ });
     assert.equal(await renewal.isChecked(), false);
     await renewal.check();

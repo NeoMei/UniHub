@@ -1,3 +1,4 @@
+import { ConnectedAppSwitcher, usePreferredAppId } from '../components/ConnectedAppSwitcher.jsx';
 import { EnterpriseGroups } from '../components/EnterpriseGroups.jsx';
 import { GatewayEndpoint } from '../components/GatewayEndpoint.jsx';
 import React, { useEffect, useRef, useState } from 'react';
@@ -449,7 +450,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
 }
 
 export function StorePage({ session, publicApps, onNavigate, handoff }) {
-  const [appId, setAppId] = useState(handoff?.appId ?? publicApps[0]?.id ?? '');
+  const [appId, setAppId] = usePreferredAppId(publicApps, handoff?.appId);
   const [storefront, setStorefront] = useState(null);
   const [subs, setSubs] = useState([]);
   const [quantity, setQuantity] = useState(2);
@@ -458,11 +459,6 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
   const [expandQuote, setExpandQuote] = useState(null);
   const [lowBalanceInfo, setLowBalanceInfo] = useState(null);
   const [statusMsg, setStatusMsg] = useState(null);
-
-  useEffect(() => {
-    if (handoff?.appId) setAppId(handoff.appId);
-    else if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
-  }, [publicApps, appId, handoff?.appId]);
 
   async function loadStore() {
     if (!appId) return;
@@ -579,20 +575,25 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
   return (
     <div className="space-y-6">
       <HandoffActions handoff={handoff} />
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-[#142B35]">应用商店与订阅升级</h1>
-          <p className="text-sm text-[#142B35]/70">展示当前生效商品版本快照，绝不混入未上架草稿</p>
-        </div>
-        <select
-          value={appId}
-          onChange={(e) => setAppId(e.target.value)}
-          disabled={Boolean(handoff)}
-          className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm font-medium"
-        >
-          {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
+      <div>
+        <h1 className="text-xl font-bold text-[#142B35]">应用商店与订阅升级</h1>
+        <p className="mt-1 text-sm text-[#142B35]/70">展示当前生效商品版本快照，绝不混入未上架草稿</p>
       </div>
+      <ConnectedAppSwitcher
+        apps={publicApps}
+        value={appId}
+        onChange={setAppId}
+        disabled={Boolean(handoff)}
+        label="选择接入应用"
+        hint="归一钱包余额全生态通用，点击任意应用查看并购买对应会员或积分包"
+        renderBadge={(app) =>
+          subs.some((s) => s.appId === app.id && s.status === 'active') ? (
+            <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+              订阅中
+            </span>
+          ) : null
+        }
+      />
 
       {statusMsg && <StatusAlert message={statusMsg.text} tone={statusMsg.tone} onClose={() => setStatusMsg(null)} />}
 
@@ -762,16 +763,12 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
 }
 
 export function ModelsPage({ session, publicApps }) {
-  const [appId, setAppId] = useState(publicApps[0]?.id ?? '');
+  const [appId, setAppId] = usePreferredAppId(publicApps);
   const [request, setRequest] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const accountId = session.activeAccountId;
   const current = request?.appId === appId && request.accountId === accountId ? request : null;
   const catalog = current?.catalog;
-
-  useEffect(() => {
-    if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
-  }, [publicApps, appId]);
 
   useEffect(() => {
     if (!appId) return;
@@ -785,15 +782,17 @@ export function ModelsPage({ session, publicApps }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-[#142B35]">同源模型目录</h1>
-          <p className="text-sm text-[#142B35]/70">按当前付款账户、地区、企业应用席位与生效售价版本实时解析，与网关校验保持完全一致</p>
-        </div>
-        <select value={appId} onChange={(e) => setAppId(e.target.value)} className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm">
-          {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
+      <div>
+        <h1 className="text-xl font-bold text-[#142B35]">同源模型目录</h1>
+        <p className="mt-1 text-sm text-[#142B35]/70">按当前付款账户、地区、企业应用席位与生效售价版本实时解析，与网关校验保持完全一致</p>
       </div>
+      <ConnectedAppSwitcher
+        apps={publicApps}
+        value={appId}
+        onChange={setAppId}
+        label="选择接入应用"
+        hint="点击任意接入应用查看该应用下可用的模型路由与积分费率"
+      />
 
       {appId && !current && <p role="status">正在读取模型目录…</p>}
       {current?.error && <p role="alert">读取模型目录失败。 <button onClick={() => setAttempt(n => n + 1)}>重试</button></p>}
@@ -823,17 +822,12 @@ export function ModelsPage({ session, publicApps }) {
 
 export function KeysPage({ session, publicApps, handoff }) {
   const freeEnterprise = session.activeAccount?.kind === 'enterprise' && session.activeAccount?.accessTier === 'free';
-  const [appId, setAppId] = useState(handoff?.appId ?? publicApps[0]?.id ?? '');
+  const [appId, setAppId] = usePreferredAppId(publicApps, handoff?.appId);
   const [keys, setKeys] = useState([]);
   const [keyName, setKeyName] = useState('工作流统一密钥');
   const [createdPlain, setCreatedPlain] = useState('');
   const [copied, setCopied] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
-
-  useEffect(() => {
-    if (handoff?.appId) setAppId(handoff.appId);
-    else if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
-  }, [publicApps, appId, handoff?.appId]);
 
   async function loadKeys() {
     if (!appId) return;
@@ -896,12 +890,18 @@ export function KeysPage({ session, publicApps, handoff }) {
   return (
     <div className="space-y-6">
       <HandoffActions handoff={handoff} />
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div>
         <h1 className="text-xl font-bold text-[#142B35]">统一 API Key 管理</h1>
-        <select value={appId} onChange={(e) => setAppId(e.target.value)} disabled={Boolean(handoff)} className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm">
-          {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
+        <p className="mt-1 text-sm text-[#142B35]/70">按所选接入应用的模型目录与席位权限边界独立签发、轮换与吊销密钥</p>
       </div>
+      <ConnectedAppSwitcher
+        apps={publicApps}
+        value={appId}
+        onChange={setAppId}
+        disabled={Boolean(handoff)}
+        label="选择接入应用"
+        hint="点击任意接入应用即可查看并签发该应用专属 API Key"
+      />
 
       <section className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2">
         <h2 className="font-semibold">模型网关接入地址</h2>
@@ -1168,7 +1168,7 @@ export function OrdersPage({ session, publicApps = [] }) {
 export function EnterprisePage({ session, publicApps, onRefreshSession }) {
   const [newName, setNewName] = useState('');
   const [members, setMembers] = useState([]);
-  const [appId, setAppId] = useState(publicApps[0]?.id ?? '');
+  const [appId, setAppId] = usePreferredAppId(publicApps);
   const [seats, setSeats] = useState([]);
   const [subs, setSubs] = useState([]);
   const [inviteUrl, setInviteUrl] = useState('');
@@ -1180,10 +1180,6 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
   const isEnt = session.activeAccount?.kind === 'enterprise';
   const canManageEnt = isEnt && ['owner', 'admin'].includes(session.activeAccount?.role);
   const entId = session.activeAccountId;
-
-  useEffect(() => {
-    if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
-  }, [publicApps, appId]);
 
   async function loadEnterprise() {
     if (!canManageEnt) {
@@ -1361,11 +1357,27 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
           </div>
 
           <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-3">
               <div className="text-sm font-bold">应用席位分配（{activeAppSub ? `已订 ${activeAppSub.seatCount} 席 / 已分 ${seats.length} 席` : '当前应用无订阅'}）</div>
-              <select value={appId} onChange={(e) => setAppId(e.target.value)} className="rounded-xl border border-[#DEE8EC] px-3 py-1.5 text-sm">
-                {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </select>
+              <ConnectedAppSwitcher
+                variant="pills"
+                apps={publicApps}
+                value={appId}
+                onChange={setAppId}
+                label="切换分配席位的接入应用"
+                renderBadge={(app, active) => {
+                  const sub = subs.find((s) => s.appId === app.id && s.status === 'active');
+                  return sub ? (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                        active ? 'bg-white/20 text-white' : 'bg-[#087F8C]/10 text-[#087F8C]'
+                      }`}
+                    >
+                      {sub.seatCount}席
+                    </span>
+                  ) : null;
+                }}
+              />
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">

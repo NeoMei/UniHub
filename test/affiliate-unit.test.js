@@ -1831,6 +1831,15 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
 
   app.get('/api/session', async () => sessionPayload);
   app.get('/api/apps/public', async () => ({ apps: publicApps, region: 'cn', currency: 'CNY' }));
+  app.get('/api/storefront/products', async (request) => ({
+    storefronts: [{ appId: request.query?.appId ?? appId, versionId: 'v-1', cards: [] }],
+  }));
+  app.get('/api/billing/subscriptions', async () => ({
+    subscriptions: [{ id: 'sub-1', appId, status: 'active', planName: 'Pro', seatCount: 3, periodEnd: '2027-01-01T00:00:00Z' }],
+  }));
+  app.get('/api/catalog/models', async () => ({ hasAppSeat: true, models: [] }));
+  app.get('/api/keys', async () => ({ keys: [] }));
+  app.get('/api/public/gateway-endpoint', async () => ({ origin: 'https://llmrouter.quukk.com' }));
 
   app.get('/assets/*', async (request, reply) => {
     const rel = String(request.params['*'] ?? '');
@@ -1848,7 +1857,7 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
     return reply.code(404).send({ error: 'not_found' });
   });
 
-  app.get('/console/partner', async (request, reply) => {
+  const renderConsoleShell = async (request, reply) => {
     const pageData = {
       session: sessionPayload,
       publicApps,
@@ -1860,7 +1869,8 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
     const json = JSON.stringify(pageData).replace(/[<>&]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
     const shell = `<div id="root" class="spa-rendered">${markup}</div><template id="portal-data">${json}</template>`;
     return reply.type('text/html; charset=utf-8').send(webIndex.replace('<div id="root"></div>', () => shell));
-  });
+  };
+  app.get('/console/*', renderConsoleShell);
 
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   originUrl = new URL(address);
@@ -2190,6 +2200,54 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   await page.getByRole('button', { name: '移除头像' }).click();
   await page.getByText('已移除推广二维码中心头像。').waitFor({ state: 'visible' });
   assert.equal(await page.locator('svg[aria-label="专属推广注册二维码"] image').count(), 0);
+
+  // 10. Verify intuitive flat ConnectedAppSwitcher (NO <select> dropdowns hiding connected apps!) across Partner, Store, Models, and Keys pages!
+  const partnerTargetGroup = page.getByRole('radiogroup', { name: '推广目标产品' });
+  await partnerTargetGroup.waitFor({ state: 'visible' });
+  await partnerTargetGroup.getByRole('radio', { name: 'SuperWagie' }).click();
+  await page.getByText('专属分销链接（定向推广：SuperWagie）').waitFor({ state: 'visible' });
+  await partnerTargetGroup.getByRole('radio', { name: '全生态通用链接' }).click();
+  await page.getByText('专属分销链接（全生态通用）').waitFor({ state: 'visible' });
+
+  for (const consolePath of ['/console/store', '/console/models', '/console/keys']) {
+    await page.goto(address + consolePath, { waitUntil: 'networkidle' });
+    const appGroup = page.getByRole('radiogroup', { name: '选择接入应用' });
+    await appGroup.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('main select').count(), 0, `${consolePath} must not hide connected apps in a <select>`);
+    assert.ok(await page.getByText('已接入 2 款应用').isVisible());
+    assert.ok(await appGroup.getByRole('radio', { name: /SuperWagie/ }).isVisible());
+    assert.ok(await appGroup.getByRole('radio', { name: /BiddingInfo/ }).isVisible());
+
+    if (consolePath === '/console/store') {
+      // StorePage surfaces "订阅中" directly on subscribed app cards without opening any dropdown!
+      assert.ok(await appGroup.getByText('订阅中').isVisible());
+      await appGroup.getByRole('radio', { name: /BiddingInfo/ }).click();
+      assert.equal(
+        await appGroup.getByRole('radio', { name: /BiddingInfo/ }).getAttribute('aria-checked'),
+        'true',
+      );
+    } else {
+      // Preferred app selection persists across Store -> Models -> Keys navigation after SSR-safe hydration!
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[role="radiogroup"][aria-label="选择接入应用"] [role="radio"]:nth-child(2)')
+            ?.getAttribute('aria-checked') === 'true',
+      );
+      assert.equal(
+        await appGroup.getByRole('radio', { name: /BiddingInfo/ }).getAttribute('aria-checked'),
+        'true',
+        `expected BiddingInfo selection to persist on ${consolePath}`,
+      );
+    }
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+  }
+
+  // Mobile 390px viewport check: zero horizontal overflow with ConnectedAppSwitcher cards
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(address + '/console/store', { waitUntil: 'networkidle' });
+  await page.getByRole('radiogroup', { name: '选择接入应用' }).waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
 
   assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
