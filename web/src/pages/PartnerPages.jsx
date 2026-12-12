@@ -9,9 +9,11 @@ import {
   Crop,
   Download,
   Gift,
+  ImagePlus,
   QrCode,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Upload,
   Users,
   Wallet,
@@ -59,7 +61,9 @@ const MAX_RAW_QR_FILE_BYTES = 10 * 1024 * 1024; // 10 MB raw phone screenshot li
 const ERROR_MESSAGES = {
   wechat_qr_required: '微信收款方式必须上传清晰的原图收款二维码（支持 PNG / JPG / WebP）。',
   invalid_qr_image: '收款二维码图片格式无效或无法解析，请上传清晰的 PNG、JPG 或 WebP 图片。',
-  qr_image_too_large: '收款二维码原图超过 10MB，请裁剪或压缩后上传。',
+  invalid_qr_avatar: '二维码头像图片格式无效或无法解析，请上传清晰的 PNG、JPG 或 WebP 图片。',
+  profile_avatar_not_found: '当前账号尚未设置个人头像，请直接上传一张头像图片。',
+  qr_image_too_large: '原图超过 10MB，请裁剪或压缩后上传。',
   invalid_recipient_name: '请填写有效的收款人真实姓名（1~80 字）。',
   invalid_account_identifier: '请填写有效的微信或支付宝账号。',
   invalid_payout_channel: '请选择微信或支付宝作为收款方式。',
@@ -601,6 +605,9 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
   const [withdrawError, setWithdrawError] = useState('');
   const [withdrawNotice, setWithdrawNotice] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
+  const [qrAvatarCropSession, setQrAvatarCropSession] = useState(null);
+  const [qrAvatarBusy, setQrAvatarBusy] = useState(false);
+  const [qrAvatarError, setQrAvatarError] = useState('');
   const referralQrSvgRef = useRef(null);
 
   async function loadAll() {
@@ -648,9 +655,64 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
     setPayoutModalChannel(target);
   }
 
+  async function handleQrAvatarFileChange(e) {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    setQrAvatarError('');
+    setPayoutNotice('');
+    try {
+      const rawSource = await readRawQrSourceForCrop(file);
+      setQrAvatarCropSession({
+        sourceDataUrl: rawSource.sourceDataUrl,
+        fileName: rawSource.fileName,
+      });
+    } catch (err) {
+      setQrAvatarError(mapPartnerError(err));
+    }
+  }
+
+  async function saveQrAvatarPayload(payload) {
+    setQrAvatarError('');
+    setQrAvatarBusy(true);
+    try {
+      const res = await apiRequest('/api/partner/qr-avatar', {
+        method: 'PUT',
+        csrf: session.csrf,
+        body: payload,
+      });
+      setOverview(res.data);
+      setQrAvatarCropSession(null);
+      setPayoutNotice('推广二维码中心头像已更新。');
+    } catch (err) {
+      setQrAvatarError(mapPartnerError(err));
+    } finally {
+      setQrAvatarBusy(false);
+    }
+  }
+
+  async function removeQrAvatar() {
+    setQrAvatarError('');
+    setQrAvatarBusy(true);
+    try {
+      const res = await apiRequest('/api/partner/qr-avatar', {
+        method: 'DELETE',
+        csrf: session.csrf,
+      });
+      setOverview(res.data);
+      setPayoutNotice('已移除推广二维码中心头像。');
+    } catch (err) {
+      setQrAvatarError(mapPartnerError(err));
+    } finally {
+      setQrAvatarBusy(false);
+    }
+  }
+
   async function downloadReferralQrCode() {
     const svgEl = referralQrSvgRef.current;
     const code = overview?.partner?.referralCode;
+    const avatarDataUrl = overview?.partner?.qrAvatarDataUrl || null;
     if (!svgEl || !code) return;
 
     const targetApp = selectedTargetAppId !== 'all'
@@ -658,6 +720,21 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
       : null;
 
     const clone = svgEl.cloneNode(true);
+    const vbParts = String(clone.getAttribute('viewBox') || '').trim().split(/\s+/).map(Number);
+    const vbW = vbParts[2] || 0;
+    const vbH = vbParts[3] || 0;
+    const embeddedImageEl = clone.querySelector('image');
+    let overlayGeom = null;
+    if (embeddedImageEl && vbW > 0 && vbH > 0) {
+      overlayGeom = {
+        xRatio: Number(embeddedImageEl.getAttribute('x') || 0) / vbW,
+        yRatio: Number(embeddedImageEl.getAttribute('y') || 0) / vbH,
+        wRatio: Number(embeddedImageEl.getAttribute('width') || 0) / vbW,
+        hRatio: Number(embeddedImageEl.getAttribute('height') || 0) / vbH,
+      };
+      embeddedImageEl.remove();
+    }
+
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     clone.setAttribute('width', '520');
     clone.setAttribute('height', '520');
@@ -665,8 +742,12 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
     const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
 
     let qrImg;
+    let avatarImg = null;
     try {
       qrImg = await loadImageFromDataUrl(svgDataUrl);
+      if (avatarDataUrl && overlayGeom) {
+        avatarImg = await loadImageFromDataUrl(avatarDataUrl);
+      }
     } catch {
       return;
     }
@@ -686,6 +767,16 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
     const qrX = Math.round((cardW - qrSize) / 2);
     const qrY = 48;
     ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+
+    if (avatarImg && overlayGeom) {
+      ctx.drawImage(
+        avatarImg,
+        Math.round(qrX + overlayGeom.xRatio * qrSize),
+        Math.round(qrY + overlayGeom.yRatio * qrSize),
+        Math.round(overlayGeom.wRatio * qrSize),
+        Math.round(overlayGeom.hRatio * qrSize),
+      );
+    }
 
     ctx.fillStyle = '#142B35';
     ctx.font = 'bold 24px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
@@ -1228,9 +1319,19 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
             <QRCodeSVG
               ref={referralQrSvgRef}
               value={effectiveShareUrl}
-              size={128}
-              level="M"
+              size={136}
+              level={partner.qrAvatarDataUrl ? 'H' : 'M'}
               marginSize={2}
+              imageSettings={
+                partner.qrAvatarDataUrl
+                  ? {
+                      src: partner.qrAvatarDataUrl,
+                      width: 34,
+                      height: 34,
+                      excavate: true,
+                    }
+                  : undefined
+              }
               role="img"
               aria-label="专属推广注册二维码"
               className="rounded-lg bg-white p-1"
@@ -1239,15 +1340,84 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
               <QrCode className="h-3 w-3" />
               扫码注册自动绑定
             </span>
-            <button
-              type="button"
-              onClick={downloadReferralQrCode}
-              className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>下载二维码</span>
-            </button>
+
+            {qrAvatarError && (
+              <p role="alert" className="mt-1.5 max-w-[180px] text-center text-[11px] text-red-700">
+                {qrAvatarError}
+              </p>
+            )}
+
+            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+              <button
+                type="button"
+                onClick={downloadReferralQrCode}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>下载二维码</span>
+              </button>
+
+              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#087F8C] transition hover:border-[#087F8C] hover:bg-[#087F8C]/5">
+                <ImagePlus className="h-3.5 w-3.5" />
+                <span>{qrAvatarBusy ? '处理中...' : partner.hasQrAvatar ? '更换头像' : '二维码加头像'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  data-testid="qr-avatar-file-input"
+                  disabled={qrAvatarBusy}
+                  onChange={handleQrAvatarFileChange}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+
+            {(partner.hasQrAvatar || session?.profile?.avatarAvailable) && (
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5 text-[11px]">
+                {session?.profile?.avatarAvailable && (
+                  <button
+                    type="button"
+                    disabled={qrAvatarBusy}
+                    onClick={() => saveQrAvatarPayload({ useProfileAvatar: true })}
+                    className="font-medium text-[#087F8C] hover:underline disabled:opacity-50"
+                  >
+                    使用账号头像
+                  </button>
+                )}
+                {partner.hasQrAvatar && (
+                  <button
+                    type="button"
+                    disabled={qrAvatarBusy}
+                    onClick={removeQrAvatar}
+                    className="inline-flex items-center gap-0.5 font-medium text-[#536D77] hover:text-red-700 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>移除头像</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
+
+          {qrAvatarCropSession && (
+            <QrImageCropModal
+              sourceDataUrl={qrAvatarCropSession.sourceDataUrl}
+              fileName={qrAvatarCropSession.fileName}
+              defaultAspectMode="1:1"
+              title="裁剪二维码中心头像"
+              subtitle="建议使用清晰的正方形头像或品牌图标，系统将自动添加圆角白边并开启高容错率确保扫码顺畅。"
+              previewTitle="二维码头像预览"
+              confirmLabel="确认嵌入二维码"
+              onCancel={() => setQrAvatarCropSession(null)}
+              onConfirm={(cropped) =>
+                saveQrAvatarPayload({
+                  avatarImage: {
+                    contentType: cropped.contentType,
+                    dataBase64: cropped.dataBase64,
+                  },
+                })
+              }
+            />
+          )}
         </div>
       </section>
 
