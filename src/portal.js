@@ -382,8 +382,8 @@ export function renderLoginForm(form, message = '', {
 
   const consentBrand = brand === defaultBrand ? defaultBrand : ` ${escape(brand)} `;
   const referralFieldHtml = registering
-    ? `<label for="referral-code">邀请码 / 分销码（选填）</label>
-<input id="referral-code" name="referralCode" type="text" maxlength="16" value="${escape(referralCodeValue)}" placeholder="如有分销码请填写（仅注册时可绑定）" autocapitalize="characters" autocomplete="off" spellcheck="false">`
+    ? `<label for="referral-code">邀请码（选填）</label>
+<input id="referral-code" name="referralCode" type="text" maxlength="16" value="${escape(referralCodeValue)}" placeholder="如有邀请码请填写" autocapitalize="characters" autocomplete="off" spellcheck="false">`
     : '';
   let formHtml;
   if (useCodeFlow) {

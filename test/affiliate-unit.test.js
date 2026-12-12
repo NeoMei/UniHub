@@ -1549,6 +1549,8 @@ test('Fastify 分销路由、客户端原生注册分销码归因与 SSR 页面�
     productAppId: tenderAppId,
     productAppName: '招投标信息查询',
   });
+  assert.match(registerFormHtml, /<label for="referral-code">邀请码（选填）<\/label>/);
+  assert.doesNotMatch(registerFormHtml, /分销码/);
   assert.match(registerFormHtml, /name="referralCode"/);
   assert.match(registerFormHtml, new RegExp(`value="${code}"`));
   assert.match(registerFormHtml, /完成注册即可通行「招投标信息查询」/);
