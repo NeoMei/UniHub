@@ -215,7 +215,7 @@ export function BrandPage() {
           <a href="https://www.superwagie.com/brand/" className="text-[#087F8C] hover:underline">犇马 SuperWagie 品牌与标志</a>
           <a href="https://agentwiki.quukk.com/brand/" className="text-[#087F8C] hover:underline">天枢 AgentWiki 品牌与标志</a>
           <a href="https://www.xuangene.com/brand/" className="text-[#087F8C] hover:underline">璇玑 XuanGene 品牌与标志</a>
-          <a href="https://www.quukk.com/brands/knowisp/" className="text-[#087F8C] hover:underline">灵犀 Knowisp 品牌与标志</a>
+          <a href="https://knowisp.quukk.com/brand/" className="text-[#087F8C] hover:underline">灵犀 Knowisp 品牌与标志</a>
           <a href="https://agentsbb.quukk.com/brand/" className="text-[#087F8C] hover:underline">虾说 AgentsBB 品牌与标志</a>
           <a href="https://tender.quukk.com/brand/" className="text-[#087F8C] hover:underline">估界 Tender Radar 品牌与标志</a>
           <a href="https://biddinginfo.quukk.com/brand/" className="text-[#087F8C] hover:underline">标讯雷达 BiddingInfo 品牌与标志</a>
