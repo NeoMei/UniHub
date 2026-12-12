@@ -239,12 +239,12 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     ['/admin/reconciliation', '账务核对与巡检'], ['/admin/integrations/subsystems', '子系统对接'],
     [billPath, 'Lago 组织账单'], ['/admin/users', '用户管理'], ['/admin/integrations/subsystems/users', '用户管理'],
     ['/admin/integrations/payments', '支付渠道配置'], ['/admin/enterprises', '企业管理'],
-    ['/admin/affiliates', '分销与提现'],
+    ['/admin/affiliates', '分销与提现'], ['/admin/suppliers', '供货商额度与充值'],
   ]);
   for (const [url, title] of operatorPages) {
     const page = await markup(url, op.cookies);
     assert.match(page, new RegExp('<h1[^>]*>' + title + '</h1>'), url);
-    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 10);
+    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 11);
     if (title === '用户管理') {
       assert.match(page, /<h2>组织与账号<\/h2><a href="\/admin\/users"[^>]*aria-current="page"/);
     }
@@ -345,7 +345,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.match(scopedPage, /<h1[^>]*>商品卡配置<\/h1>/);
   assert.equal((scopedPage.match(/class="operator-nav-item"/g) ?? []).length, 2);
   assert.doesNotMatch(scopedPage, /接入应用管理|切换付款账户|运营总览|组织与账号|企业管理|用户管理/);
-  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', billPath, '/admin/enterprises', detailPath, '/admin/users', '/admin/integrations/subsystems/users', '/admin/affiliates']) {
+  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', billPath, '/admin/enterprises', detailPath, '/admin/users', '/admin/integrations/subsystems/users', '/admin/affiliates', '/admin/suppliers']) {
     assert.match(await markup(url, member.cookies), /无运营管理权限/);
   }
   assert.match(await markup('/admin/not-a-page', op.cookies), /未找到后台页面/);
