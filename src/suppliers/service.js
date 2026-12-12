@@ -14,6 +14,7 @@ import {
   queryTencentBillingBalance,
   queryVolcengineBillingBalance,
   queryZhipuOfficialQuota,
+  verifyBaiduAiStudioToken,
 } from './collectors.js';
 import { buildCredentialsHint, sealSupplierSecret, unsealSupplierSecret } from './crypto.js';
 import {
@@ -36,6 +37,7 @@ const VALID_COLLECTOR_TYPES = new Set([
   'aliyun_bss',
   'volcengine_billing',
   'baidu_bce_billing',
+  'aistudio_daily_quota',
   'tencent_billing',
   'deepseek_official',
   'moonshot_official',
@@ -60,6 +62,12 @@ function round4(n) {
 
 function round2(n) {
   return Math.round(n * 100) / 100;
+}
+
+function startOfRegionDayMs(now = new Date(), region = 'cn') {
+  const offsetMs = region === 'cn' ? 8 * 3_600_000 : 0;
+  const localDayMs = Math.floor((now.getTime() + offsetMs) / 86_400_000) * 86_400_000;
+  return localDayMs - offsetMs;
 }
 
 function validateCategoryAndSubtype(category, subtype) {
@@ -95,6 +103,14 @@ export function resolveAutoCalibrateCapability(row, {
         autoCalibrateHint: hasCreds
           ? '已配云厂商只读财务密钥，支持一键与定时自动校准'
           : '配一次云厂商只读财务 AK/SK 即可开启一键与定时自动校准',
+      };
+    case 'aistudio_daily_quota':
+      return {
+        supportsApiCalibration: true,
+        autoCalibrateReady: true,
+        autoCalibrateHint: hasCreds
+          ? '百度 AI Studio Token 存活直检 + 每日 00:00 自动重置配额已就绪'
+          : '按每日 00:00 自动重置配额与今日实耗核减（挂载 Token 可启用在线存活直检）',
       };
     case 'deepseek_official':
     case 'moonshot_official':
@@ -220,6 +236,7 @@ export function evaluateSupplierHealth({
   criticalRunwayDays = 2,
   warnExpiryDays = 7,
   expiresAt = null,
+  collectorType = '',
   channels = [],
   consecutiveSyncFailures = 0,
   lastSyncError = null,
@@ -234,8 +251,9 @@ export function evaluateSupplierHealth({
     : null;
   const effectiveDailyBurn = Math.max(toNum(burn24h, 0), toNum(burn7dAvg, 0));
 
+  const isCyclicQuota = unit === '%' || collectorType === 'aistudio_daily_quota';
   let runway = null;
-  if (latestBalance !== null && unit !== '%' && effectiveDailyBurn > 0.0001) {
+  if (latestBalance !== null && !isCyclicQuota && effectiveDailyBurn > 0.0001) {
     runway = Math.max(0, latestBalance / effectiveDailyBurn);
   }
   if (daysToExpiry !== null) {
@@ -920,6 +938,7 @@ export async function runSupplierMonitoringCycle(pool, {
   }
   const settledHolds = await querySettledHoldsSince(pool, earliestSince);
   const oneDayAgoMs = now.getTime() - 86_400_000;
+  const todayStartMs = startOfRegionDayMs(now, region);
   const sevenDaysAgoMs = sevenDaysAgo.getTime();
 
   const alertSettingsRow = await readAlertSettingsRow(pool);
@@ -948,17 +967,23 @@ export async function runSupplierMonitoringCycle(pool, {
     }
 
     // Compute settled holds burn & anchor deduction for this supplier
+    let qtyToday = 0;
     let qty24h = 0;
     let qty7d = 0;
     let cost24h = 0;
     let cost7d = 0;
     let deductionSinceAnchor = 0;
     const anchorMs = row.anchor_at ? new Date(row.anchor_at).getTime() : 0;
-    const metricIsQty = row.quota_kind === 'unit_pack' || cfg.deductionMetric === 'usage_qty';
+    const metricIsQty = row.collector_type === 'aistudio_daily_quota'
+      || row.quota_kind === 'unit_pack'
+      || cfg.deductionMetric === 'usage_qty';
 
     for (const h of settledHolds) {
       if (!matchHoldToSupplier(h, cfg, row.slug)) continue;
       const t = h.settledAt.getTime();
+      if (t >= todayStartMs) {
+        qtyToday += h.qty;
+      }
       if (t >= sevenDaysAgoMs) {
         qty7d += h.qty;
         cost7d += h.officialCost;
@@ -1078,6 +1103,34 @@ export async function runSupplierMonitoringCycle(pool, {
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
           }
+          break;
+        }
+        case 'aistudio_daily_quota': {
+          const dailyLimit = Math.max(1, toNum(cfg.dailyLimit, 3000));
+          let tokenVerified = false;
+          let tokenCheck = null;
+          if (creds?.apiKey) {
+            didQueryRemote = true;
+            tokenCheck = await verifyBaiduAiStudioToken({
+              apiKey: creds.apiKey,
+              endpoint: cfg.endpoint || 'https://aistudio.baidu.com/llm/lmapi/v3/models',
+              fetchImpl,
+            });
+            tokenVerified = Boolean(tokenCheck?.valid);
+          }
+          didObtainRemoteBalance = true;
+          nextQuotaKind = 'subscription_plan';
+          nextBalance = round4(Math.max(0, dailyLimit - qtyToday));
+          nextExtra = {
+            ...nextExtra,
+            mode: 'aistudio_daily_quota',
+            dailyAutoReset: true,
+            dailyLimit,
+            todayUsed: round4(qtyToday),
+            tokenVerified,
+            ...(tokenCheck ? { endpointHost: tokenCheck.endpointHost, availableModelsCount: tokenCheck.availableModelsCount } : {}),
+            planSummary: `AI Studio 每日免费额度 ${Math.round(dailyLimit).toLocaleString('zh-CN')} ${nextUnit} · 今日已用 ${round2(qtyToday)} ${nextUnit}${tokenVerified ? ' · Token 在线核验通过' : ''}`,
+          };
           break;
         }
         case 'deepseek_official': {
@@ -1304,7 +1357,8 @@ export async function runSupplierMonitoringCycle(pool, {
     }
 
     // Refine burn24h using snapshot balance drop if snapshot exists from ~24h ago (captures external wallet drain)
-    if (nextBalance !== null && !syncError) {
+    const isCyclicQuotaCollector = row.collector_type === 'aistudio_daily_quota' || nextUnit === '%';
+    if (nextBalance !== null && !syncError && !isCyclicQuotaCollector) {
       const { rows: [snap24] } = await pool.query(
         `SELECT balance, sampled_at FROM supplier_balance_snapshots
          WHERE supplier_id = $1 AND sampled_at <= $2
@@ -1357,6 +1411,7 @@ export async function runSupplierMonitoringCycle(pool, {
       riskLevel: row.risk_level,
       quotaKind: nextQuotaKind,
       unit: nextUnit,
+      collectorType: row.collector_type,
       latestBalance: nextBalance,
       burn24h,
       burn7dAvg,
@@ -1428,7 +1483,12 @@ export async function runSupplierMonitoringCycle(pool, {
     if (didObtainRemoteBalance && !syncError && nextBalance !== null) {
       const balanceDelta = prevBalance === null ? nextBalance : round4(nextBalance - prevBalance);
       const changed = prevBalance === null || Math.abs(balanceDelta) >= 0.01;
-      const autoDetectedTopup = !calibrateMode && prevBalance !== null && balanceDelta >= Math.max(1, Math.abs(prevBalance) * 0.02);
+      const isCyclicResetCollector = row.collector_type === 'aistudio_daily_quota'
+        || nextUnit === '%';
+      const autoDetectedTopup = !calibrateMode
+        && !isCyclicResetCollector
+        && prevBalance !== null
+        && balanceDelta >= Math.max(1, Math.abs(prevBalance) * 0.02);
 
       if (!skipAutoLedgerRecord && ((calibrateMode && changed) || autoDetectedTopup)) {
         const autoNote = autoDetectedTopup
@@ -1568,6 +1628,13 @@ export function describeCollectorConnectionTarget(collectorType, cfg = {}, { api
         method: 'POST',
         endpointUrl: `${String(cfg.endpoint || 'https://billing.baidubce.com').replace(/\/+$/, '')}/v1/finance/cash/balance`,
         authProtocol: '百度智能云 BCE-AUTH-V1 签名（仅企业云现金池，不含 AI Studio 页数）',
+      };
+    case 'aistudio_daily_quota':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'GET',
+        endpointUrl: cfg.endpoint || 'https://aistudio.baidu.com/llm/lmapi/v3/models',
+        authProtocol: `Bearer <AI Studio Access Token> 在线存活直检 + 每日 00:00 自动满额 (${Math.max(1, toNum(cfg.dailyLimit, 3000))} 页/天 − 今日已结算页数)`,
       };
     case 'deepseek_official':
       return {
@@ -1793,6 +1860,70 @@ export async function testSupplierConnection(pool, {
           balance: res.balance,
           unit: res.unit || row.unit,
           verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'aistudio_daily_quota': {
+        const dailyLimit = Math.max(1, toNum(cfg.dailyLimit, 3000));
+        const todayStart = new Date(startOfRegionDayMs(now, 'cn'));
+        const { rows: holdRows } = await pool.query(
+          `SELECT pricing_snapshot, official_amount_json, base_amount_json, actual_usage_json, settled_at
+           FROM credit_holds WHERE status = 'settled' AND settled_at >= $1`,
+          [todayStart],
+        );
+        let todayUsed = 0;
+        for (const rawHold of holdRows) {
+          if (!matchHoldToSupplier(rawHold, cfg, row.slug)) continue;
+          todayUsed += toNum(rawHold.actual_usage_json?.qty ?? rawHold.official_amount_json?.actualQty, 1);
+        }
+        const remainingToday = round4(Math.max(0, dailyLimit - todayUsed));
+
+        if (!creds?.apiKey) {
+          return {
+            ok: true,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource: '尚未挂载 AI Studio Token（当前仅计算每日自动重置余量，挂载后可实时直检 Token 有效性）',
+            latencyMs: Date.now() - startedAt,
+            balance: remainingToday,
+            unit: row.unit,
+            verifiedReceipt: {
+              mode: 'aistudio_daily_quota_no_token',
+              dailyLimit,
+              todayUsedPages: round4(todayUsed),
+              remainingTodayPages: remainingToday,
+              resetPolicy: '每日 00:00 (UTC+8) 自动重置满额',
+            },
+            checkedAt: new Date().toISOString(),
+            error: null,
+          };
+        }
+
+        const tokenCheck = await verifyBaiduAiStudioToken({
+          apiKey: creds.apiKey,
+          endpoint: cfg.endpoint || 'https://aistudio.baidu.com/llm/lmapi/v3/models',
+          fetchImpl,
+        });
+        return {
+          ok: true,
+          ...targetMeta,
+          connectedToExternalPlatform: true,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: remainingToday,
+          unit: row.unit,
+          verifiedReceipt: {
+            mode: 'aistudio_daily_quota',
+            tokenValidOnBaiduAiStudio: tokenCheck.valid,
+            endpointHost: tokenCheck.endpointHost,
+            availableAiStudioModelsCount: tokenCheck.availableModelsCount,
+            ocrServiceEndpoint: cfg.ocrUpstreamUrl || 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs',
+            dailyLimitPages: dailyLimit,
+            todayUsedPages: round4(todayUsed),
+            remainingTodayPages: remainingToday,
+            resetPolicy: '每日 00:00 (UTC+8) 自动恢复至每日免费额度上限',
+          },
           checkedAt: new Date().toISOString(),
           error: null,
         };
@@ -2363,12 +2494,19 @@ export async function updateSupplierAccount(pool, {
   const riskLevel = input.riskLevel !== undefined ? input.riskLevel : current.risk_level;
   if (!VALID_RISK_LEVELS.has(riskLevel)) throw new BillingError('invalid_risk_level', 400);
 
-  const quotaKind = input.quotaKind !== undefined ? input.quotaKind : current.quota_kind;
-  if (!VALID_QUOTA_KINDS.has(quotaKind)) throw new BillingError('invalid_quota_kind', 400);
-
   const unit = input.unit !== undefined ? String(input.unit).trim().slice(0, 24) || current.unit : current.unit;
   const collectorType = input.collectorType !== undefined ? input.collectorType : current.collector_type;
   if (!VALID_COLLECTOR_TYPES.has(collectorType)) throw new BillingError('invalid_collector_type', 400);
+
+  let quotaKind = input.quotaKind !== undefined ? input.quotaKind : current.quota_kind;
+  if (input.quotaKind === undefined && collectorType !== current.collector_type) {
+    if (collectorType === 'aistudio_daily_quota' || collectorType === 'subscription_watch') {
+      quotaKind = 'subscription_plan';
+    } else if (current.collector_type === 'aistudio_daily_quota') {
+      quotaKind = ['CNY', 'USD'].includes(unit) ? 'cash_balance' : 'unit_pack';
+    }
+  }
+  if (!VALID_QUOTA_KINDS.has(quotaKind)) throw new BillingError('invalid_quota_kind', 400);
 
   const collectorConfig = input.collectorConfig && typeof input.collectorConfig === 'object'
     ? { ...(current.collector_config_json ?? {}), ...input.collectorConfig }
@@ -2412,6 +2550,7 @@ export async function updateSupplierAccount(pool, {
     riskLevel,
     quotaKind,
     unit,
+    collectorType,
     latestBalance,
     burn24h: toNum(current.burn_24h, 0),
     burn7dAvg: toNum(current.burn_7d_avg, 0),
@@ -3125,7 +3264,7 @@ export function projectSupplierReplenishment(supplierBaseline, {
     };
   }
 
-  const isCyclicPct = supplierBaseline.unit === '%';
+  const isCyclicPct = supplierBaseline.unit === '%' || supplierBaseline.collectorType === 'aistudio_daily_quota';
   let daysToWarn = null;
   let daysToCritical = null;
   let daysToExhaustion = null;

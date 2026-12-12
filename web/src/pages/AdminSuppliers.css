@@ -1850,6 +1850,20 @@
   border-color: #e8cfa0;
 }
 
+.sup-conn-box[data-external="false"] .sup-step-pill {
+  background: #b5680d;
+}
+
+.sup-field-span2 {
+  grid-column: 1 / -1;
+}
+
+.sup-inline-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: .5rem;
+}
+
 .sup-conn-kv {
   display: grid;
   gap: .26rem;
