@@ -112,6 +112,24 @@ test('registration grants, scoped catalog sync, and immutable pricing readback',
   assert.equal((await request(platform, 'POST', ops, { email: 'b@example.test' })).json().error, 'ambiguous_operator_email');
   assert.deepEqual((await request(platform, 'GET', ops)).json().operators, []);
   assert.equal((await request(operator, 'GET', pricing + '/catalog')).statusCode, 403);
+
+  assert.equal((await request(operator, 'DELETE', '/api/admin/apps/' + otherId)).statusCode, 403);
+  assert.equal((await request(platform, 'DELETE', '/api/admin/apps/not-a-uuid')).statusCode, 400);
+  assert.equal((await request(platform, 'DELETE', '/api/admin/apps/' + randomUUID())).statusCode, 404);
+  const pricedDetail = (await request(platform, 'GET', base)).json().app;
+  assert.equal(pricedDetail.canDelete, false);
+  assert.deepEqual(pricedDetail.deleteBlockReasons, ['published_route_pricing']);
+  const blockedDelete = await request(platform, 'DELETE', base);
+  assert.equal(blockedDelete.statusCode, 409);
+  assert.deepEqual(blockedDelete.json(), { error: 'app_in_use', reasons: ['published_route_pricing'] });
+
+  assert.equal((await request(platform, 'PUT', `/api/admin/apps/${otherId}/operators/${operator}`)).statusCode, 204);
+  assert.equal((await request(operator, 'GET', '/api/admin/apps/' + otherId)).json().app.canDelete, undefined);
+  const unusedDetail = (await request(platform, 'GET', '/api/admin/apps/' + otherId)).json().app;
+  assert.equal(unusedDetail.canDelete, true);
+  assert.deepEqual(unusedDetail.deleteBlockReasons, []);
+  assert.equal((await request(platform, 'DELETE', '/api/admin/apps/' + otherId)).statusCode, 204);
+  assert.deepEqual((await request(platform, 'GET', '/api/admin/apps')).json().apps.map(a => a.id), [id]);
 });
 
 test('an unconfigured gateway explicitly reports unavailable sync', async t => {

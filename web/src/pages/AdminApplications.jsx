@@ -7,13 +7,36 @@ const steps = ['基础信息与回调白名单', '一次性签发 Client Secret'
 const blank = { name: '', description: '', enabled: true, redirectUris: [] };
 const errors = {
   app_forbidden: '需要平台管理员权限。',
+  app_not_found: '找不到该应用，可能已被删除。',
   app_or_user_not_found: '找不到该应用或用户，请核对 UniHub 用户 ID 或邮箱。',
   ambiguous_operator_email: '多个用户使用此邮箱，请输入要授权的 UniHub 用户 ID。',
   invalid_operator_email: '请输入有效邮箱。',
   invalid_app: '请核对应用设置或 UniHub 用户 ID。',
 };
+const deleteBlockLabels = {
+  configured_device_app: '当前服务配置为原生/设备端接入应用',
+  published_commerce_versions: '已发布商品版本快照',
+  published_route_pricing: '已发布模型路由售价版本',
+  product_drafts: '存在商品卡草稿',
+  orders_or_subscriptions: '存在历史订单或订阅记录',
+  billing_ledger: '存在积分账本或结算记录',
+  enterprise_seats: '存在企业席位或用量记录',
+  model_api_keys: '存在已签发的模型 API Key',
+  user_authorizations: '存在用户登录或设备授权记录',
+  referenced_records: '存在关联业务记录',
+};
+
+function formatDeleteReasons(reasons) {
+  const labels = (Array.isArray(reasons) ? reasons : [])
+    .map(code => deleteBlockLabels[code] || code)
+    .filter(Boolean);
+  return labels.length ? labels.join('、') : '存在关联业务或授权记录';
+}
 
 function errorText(error) {
+  if (error.code === 'app_in_use') {
+    return `该应用不可删除（${formatDeleteReasons(error.data?.reasons)}），如需下线请将应用状态设为“停用”。`;
+  }
   return errors[error.code] || `请求失败（${error.message}）。`;
 }
 
@@ -238,7 +261,7 @@ function CallbackTester({ app }) {
   </section>;
 }
 
-function Detail({ entry, session, onBack, onNavigate }) {
+function Detail({ entry, session, onBack, onDeleted, onNavigate }) {
   const path = `${base}/${entry.id}`;
   const query = useRead(path);
   const [updated, setUpdated] = useState(null);
@@ -260,6 +283,19 @@ function Detail({ entry, session, onBack, onNavigate }) {
       }
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
+  async function remove() {
+    if (!app?.canDelete || busy) return;
+    if (!window.confirm(`确认彻底删除应用“${app.name}”（${app.id}）？此操作不可恢复。`)) return;
+    setBusy(true); setMessage(''); setError('');
+    try {
+      await apiRequest(path, { method: 'DELETE', csrf: session.csrf });
+      if (onDeleted) onDeleted(app.name);
+      else onBack();
+    } catch (e) {
+      setError(errorText(e));
+      if (e.code === 'app_in_use') { setUpdated(null); query.retry(); }
+    } finally { setBusy(false); }
+  }
   if (!app) return <><button className="admin-action" onClick={onBack}>← 返回列表</button><ReadState query={query} /></>;
   return <div className="ap-stack">
     <header className="ap-row"><div><h1 className="admin-title">{app.name} · 应用接入配置</h1>
@@ -272,7 +308,17 @@ function Detail({ entry, session, onBack, onNavigate }) {
       <div className="ap-grid">
         <section className="ap-panel ap-stack"><h2>基础配置与回调白名单</h2>
           <SettingsForm key={JSON.stringify(app)} initial={app} busy={busy} onSave={change} />
-          <div className="ap-divider"><button className="admin-action" disabled={busy} onClick={() => change(null)}>轮换 Client Secret</button></div>
+          <div className="ap-divider ap-stack-small">
+            <div className="ap-actions">
+              <button className="admin-action" disabled={busy} onClick={() => change(null)}>轮换 Client Secret</button>
+              <button className="admin-action danger" disabled={busy || !app.canDelete} onClick={remove}>删除应用</button>
+            </div>
+            <p className="ap-muted">
+              {app.canDelete
+                ? '仅无商品草稿、已发布版本、订单账本、API Key 及用户授权记录的测试应用可彻底删除。'
+                : `不可删除：${formatDeleteReasons(app.deleteBlockReasons)}。如需下线请将应用状态设为“停用”。`}
+            </p>
+          </div>
         </section>
         <div className="ap-stack"><Operators appId={app.id} csrf={session.csrf} /><CallbackTester app={app} /></div>
       </div>}
@@ -301,11 +347,13 @@ function Registry({ onCreate, onDetail, onNavigate }) {
 export function AdminApplicationsPage({ session, onNavigate }) {
   const [view, setView] = useState('list');
   const [entry, setEntry] = useState(null);
+  const [notice, setNotice] = useState('');
   if (!session?.isPlatformOperator) return <p className="admin-empty" role="alert">接入应用管理仅向平台管理员开放。</p>;
   const back = () => { setEntry(null); setView('list'); };
-  return <div className="admin-page admin-ap">
-    {view === 'list' && <Registry onCreate={() => setView('wizard')} onDetail={app => { setEntry(app); setView('detail'); }} onNavigate={onNavigate} />}
+  return <div className="admin-page admin-ap ap-stack">
+    {notice && view === 'list' && <p className="ap-note good" role="status">{notice}</p>}
+    {view === 'list' && <Registry onCreate={() => { setNotice(''); setView('wizard'); }} onDetail={app => { setNotice(''); setEntry(app); setView('detail'); }} onNavigate={onNavigate} />}
     {view === 'wizard' && <Wizard session={session} onNavigate={onNavigate} onBack={back} />}
-    {view === 'detail' && <Detail entry={entry} session={session} onNavigate={onNavigate} onBack={back} />}
+    {view === 'detail' && <Detail entry={entry} session={session} onNavigate={onNavigate} onBack={back} onDeleted={name => { setNotice(`已彻底删除应用“${name}”。`); back(); }} />}
   </div>;
 }

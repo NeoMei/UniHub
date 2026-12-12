@@ -222,7 +222,7 @@ export async function buildApp({
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
   registerEnterpriseGroups(app, pool, auth, write, isPlatformOperator);
-  registerAppRoutes(app, pool, auth, write, isPlatformOperator);
+  registerAppRoutes(app, pool, auth, write, isPlatformOperator, { protectedAppIds: allowedNativeAppIds });
   registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, {
     region, currency, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
   });
