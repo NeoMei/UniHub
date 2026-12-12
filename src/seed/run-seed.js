@@ -6,6 +6,7 @@ import { seedAgentsBB } from './agentsbb.js';
 import { seedAgentWiki } from './agentwiki.js';
 import { seedAPIRouter } from './apirouter.js';
 import { seedDocFlow } from './docflow.js';
+import { seedKnowisp } from './knowisp.js';
 import { seedLLMRouter } from './llmrouter.js';
 import { seedSuperWagie } from './superwagie.js';
 import { seedTenderApps } from './tender.js';
@@ -69,6 +70,12 @@ try {
     currency: config.currency,
     appId: process.env.APIROUTER_APP_ID || undefined,
   });
+  const kw = await seedKnowisp(pool, {
+    operatorUserId,
+    region: config.region,
+    currency: config.currency,
+    appId: process.env.KNOWISP_APP_ID || undefined,
+  });
   const tenders = await seedTenderApps(pool, {
     operatorUserId, region: config.region, currency: config.currency,
   });
@@ -84,6 +91,7 @@ try {
       { id: abb.app.id, name: abb.app.name },
       { id: lr.app.id, name: lr.app.name },
       { id: apir.app.id, name: apir.app.name },
+      { id: kw.app.id, name: kw.app.name },
       ...tenders.map((t) => ({ id: t.app.id, name: t.app.name })),
     ],
   }, null, 2));
