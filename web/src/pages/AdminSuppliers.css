@@ -1744,3 +1744,83 @@
   color: #243e49;
   cursor: pointer;
 }
+
+.sup-flow-steps {
+  display: grid;
+  gap: .65rem;
+  margin: .1rem 0;
+}
+
+.sup-step-card {
+  border: 1px solid #cce0e6;
+  border-radius: 9px;
+  padding: .68rem .82rem;
+  background: #f4fafc;
+  display: grid;
+  gap: .42rem;
+}
+
+.sup-step-card[data-step="2"][data-mode="api"] {
+  background: #f3fbf6;
+  border-color: #bce0cb;
+}
+
+.sup-step-card[data-step="2"][data-mode="manual"] {
+  background: #fffbf2;
+  border-color: #ead3a4;
+}
+
+.sup-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .45rem;
+}
+
+.sup-step-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .42rem;
+  font-size: .81rem;
+  font-weight: 700;
+  color: #132c36;
+}
+
+.sup-step-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: .08rem .46rem;
+  border-radius: 999px;
+  font-size: .68rem;
+  font-weight: 700;
+  background: #087f8c;
+  color: #fff;
+}
+
+.sup-step-card[data-step="2"][data-mode="api"] .sup-step-pill {
+  background: #17824c;
+}
+
+.sup-step-card[data-step="2"][data-mode="manual"] .sup-step-pill {
+  background: #b5680d;
+}
+
+.sup-step-desc {
+  margin: 0;
+  font-size: .75rem;
+  color: #3d5863;
+  line-height: 1.48;
+}
+
+.sup-step-rec {
+  font-size: .75rem;
+  font-weight: 640;
+  color: #065d68;
+  background: #e3f4f7;
+  border: 1px solid #bce0e7;
+  border-radius: 6px;
+  padding: .3rem .55rem;
+  width: fit-content;
+}

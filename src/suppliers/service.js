@@ -836,6 +836,7 @@ export async function runSupplierMonitoringCycle(pool, {
   supplierId = null,
   refreshGatewayBalances = false,
   calibrateMode = false,
+  skipAutoLedgerRecord = false,
   operatorUserId = null,
   operatorSubject = '',
   allowLoopbackProbes = false,
@@ -1367,7 +1368,7 @@ export async function runSupplierMonitoringCycle(pool, {
       const changed = prevBalance === null || Math.abs(balanceDelta) >= 0.01;
       const autoDetectedTopup = !calibrateMode && prevBalance !== null && balanceDelta >= Math.max(1, Math.abs(prevBalance) * 0.02);
 
-      if ((calibrateMode && changed) || autoDetectedTopup) {
+      if (!skipAutoLedgerRecord && ((calibrateMode && changed) || autoDetectedTopup)) {
         const autoNote = autoDetectedTopup
           ? `检测到上游充值到账，接口自动校准上调水位（${prevBalance} → ${nextBalance} ${row.unit}）`
           : prevBalance === null
@@ -1967,10 +1968,13 @@ export async function recordSupplierTopup(pool, {
   currency = 'CNY',
   sessionKey,
   origin = '',
+  routerAdminConfig = {},
+  apiRouterAdminConfig = {},
   envMailConfig = {},
   sendMailTransport = null,
   fetchImpl = fetch,
   input = {},
+  liveDeltaQuota = 0,
   now = new Date(),
 }) {
   if (!isUuid(supplierId)) throw new BillingError('invalid_supplier_id', 400);
@@ -1978,8 +1982,16 @@ export async function recordSupplierTopup(pool, {
   if (!['topup', 'pack_purchase', 'calibrate'].includes(actionType)) {
     throw new BillingError('invalid_topup_action_type', 400);
   }
-  const addedQuota = toNum(input.addedQuota, NaN);
-  if (!Number.isFinite(addedQuota) || (actionType !== 'calibrate' && addedQuota <= 0) || (actionType === 'calibrate' && addedQuota < 0)) {
+  const preserveLiveBalance = Boolean(input.preserveLiveBalance);
+  const rawAdded = input.addedQuota === '' || input.addedQuota == null
+    ? (preserveLiveBalance ? Math.max(0, toNum(liveDeltaQuota, 0)) : NaN)
+    : toNum(input.addedQuota, NaN);
+  const addedQuota = rawAdded;
+  if (
+    !Number.isFinite(addedQuota)
+    || (!preserveLiveBalance && actionType !== 'calibrate' && addedQuota <= 0)
+    || ((preserveLiveBalance || actionType === 'calibrate') && addedQuota < 0)
+  ) {
     throw new BillingError('invalid_topup_quota', 400);
   }
   const paidAmountMinor = Math.max(0, Math.round(toNum(input.paidAmountMinor, 0)));
@@ -1994,6 +2006,9 @@ export async function recordSupplierTopup(pool, {
     newExpiresAt = new Date(input.newExpiresAt);
     if (Number.isNaN(newExpiresAt.getTime())) throw new BillingError('invalid_expires_at', 400);
   }
+  if (preserveLiveBalance && paidAmountMinor <= 0 && !String(input.externalRef ?? '').trim() && !newExpiresAt) {
+    throw new BillingError('invalid_topup_paid_amount', 400);
+  }
 
   const txResult = await transaction(pool, async (db) => {
     const { rows: [supplier] } = await db.query(
@@ -2003,9 +2018,14 @@ export async function recordSupplierTopup(pool, {
     if (!supplier) throw new BillingError('supplier_not_found', 404);
 
     const baseBefore = supplier.latest_balance == null ? toNum(supplier.anchor_balance, 0) : toNum(supplier.latest_balance, 0);
-    const balanceAfter = actionType === 'calibrate'
-      ? round4(addedQuota)
-      : round4(baseBefore + addedQuota);
+    const balanceAfter = preserveLiveBalance
+      ? round4(baseBefore)
+      : actionType === 'calibrate'
+        ? round4(addedQuota)
+        : round4(baseBefore + addedQuota);
+    const effectiveLatestBalance = preserveLiveBalance && supplier.latest_balance == null
+      ? null
+      : balanceAfter;
     const effectiveExpiresAt = newExpiresAt || supplier.expires_at;
 
     const evaluation = evaluateSupplierHealth({
@@ -2013,7 +2033,7 @@ export async function recordSupplierTopup(pool, {
       riskLevel: supplier.risk_level,
       quotaKind: supplier.quota_kind,
       unit: supplier.unit,
-      latestBalance: balanceAfter,
+      latestBalance: effectiveLatestBalance,
       burn24h: toNum(supplier.burn_24h, 0),
       burn7dAvg: toNum(supplier.burn_7d_avg, 0),
       warnThreshold: toNum(supplier.warn_threshold, 0),
@@ -2028,29 +2048,32 @@ export async function recordSupplierTopup(pool, {
       now,
     });
 
-    const { rows: [updatedSupplier] } = await db.query(
-      `UPDATE supplier_accounts SET
-         anchor_balance = $2,
-         anchor_at = $3,
-         latest_balance = $2,
-         expires_at = $4,
-         estimated_runway_days = $5,
-         health_status = $6,
-         consecutive_sync_failures = 0,
-         last_sync_error = NULL,
-         last_synced_at = COALESCE(last_synced_at, $3),
-         updated_at = $3
-       WHERE id = $1
-       RETURNING *`,
-      [
-        supplierId,
-        balanceAfter,
-        now,
-        effectiveExpiresAt,
-        evaluation.estimatedRunwayDays,
-        evaluation.healthStatus,
-      ],
-    );
+    let updatedSupplier = supplier;
+    if (!preserveLiveBalance || supplier.latest_balance != null) {
+      ({ rows: [updatedSupplier] } = await db.query(
+        `UPDATE supplier_accounts SET
+           anchor_balance = $2,
+           anchor_at = $3,
+           latest_balance = $2,
+           expires_at = $4,
+           estimated_runway_days = $5,
+           health_status = $6,
+           consecutive_sync_failures = 0,
+           last_sync_error = NULL,
+           last_synced_at = COALESCE(last_synced_at, $3),
+           updated_at = $3
+         WHERE id = $1
+         RETURNING *`,
+        [
+          supplierId,
+          balanceAfter,
+          now,
+          effectiveExpiresAt,
+          evaluation.estimatedRunwayDays,
+          evaluation.healthStatus,
+        ],
+      ));
+    }
 
     const recordId = randomUUID();
     const { rows: [record] } = await db.query(
@@ -2069,7 +2092,7 @@ export async function recordSupplierTopup(pool, {
         actionType,
         paidAmountMinor,
         paidCurrency,
-        addedQuota,
+        round4(addedQuota),
         balanceAfter,
         newExpiresAt,
         String(input.paymentMethod ?? '').trim(),
@@ -2081,16 +2104,18 @@ export async function recordSupplierTopup(pool, {
       ],
     );
 
-    await db.query(
-      `INSERT INTO supplier_balance_snapshots (supplier_id, balance, burn_24h, health_status, sampled_at)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [supplierId, balanceAfter, toNum(supplier.burn_24h, 0), evaluation.healthStatus, now],
-    );
+    if (effectiveLatestBalance !== null && !preserveLiveBalance) {
+      await db.query(
+        `INSERT INTO supplier_balance_snapshots (supplier_id, balance, burn_24h, health_status, sampled_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [supplierId, balanceAfter, toNum(supplier.burn_24h, 0), evaluation.healthStatus, now],
+      );
+    }
 
     return { updatedSupplier, record, evaluation };
   });
 
-  const mappedSupplier = mapSupplierRow(txResult.updatedSupplier, now);
+  const mappedSupplier = mapSupplierRow(txResult.updatedSupplier, now, { routerAdminConfig, apiRouterAdminConfig });
   const alertSettingsRow = await readAlertSettingsRow(pool);
   const decryptedMailSecret = alertSettingsRow.encrypted_driver_secret && sessionKey
     ? unsealSupplierSecret(sessionKey, alertSettingsRow.encrypted_driver_secret)
