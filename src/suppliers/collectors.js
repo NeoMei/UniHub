@@ -144,6 +144,8 @@ export async function queryAliyunBssBalance({
   }
 
   const extra = {
+    requestId: balJson?.RequestId || null,
+    endpointHost: new URL(effectiveEndpoint).host,
     currency: data.Currency || 'CNY',
     availableCashAmount: parseCleanNumber(data.AvailableCashAmount) ?? available,
     creditAmount: parseCleanNumber(data.CreditAmount) ?? 0,
@@ -440,6 +442,9 @@ export async function queryMoonshotOfficialBalance({
     }
 
     let planLevel = '';
+    let accountNickname = null;
+    let accountUserId = null;
+    let maskedPhone = null;
     try {
       const meResp = await fetchImpl(`${base}/me`, {
         method: 'GET',
@@ -447,8 +452,11 @@ export async function queryMoonshotOfficialBalance({
         signal: AbortSignal.timeout(8_000),
       });
       const meJson = await meResp.json().catch(() => null);
-      if (meResp.ok && meJson?.user_level_name) {
-        planLevel = String(meJson.user_level_name).trim();
+      if (meResp.ok && meJson) {
+        if (meJson.user_level_name) planLevel = String(meJson.user_level_name).trim();
+        if (meJson.nickname) accountNickname = String(meJson.nickname).trim();
+        if (meJson.user_id) accountUserId = String(meJson.user_id).trim();
+        if (meJson.phone?.number) maskedPhone = String(meJson.phone.number).trim();
       }
     } catch {
       // Optional profile enrichment
@@ -487,6 +495,10 @@ export async function queryMoonshotOfficialBalance({
       quotaKind: 'subscription_plan',
       extra: {
         mode: 'kimi_coding_plan',
+        endpointHost: new URL(base).host,
+        accountNickname,
+        accountUserId,
+        maskedPhone,
         planLevel: planLevel || null,
         remaining7dPct: rem7d,
         remaining5hPct: rem5h,

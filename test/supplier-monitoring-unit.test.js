@@ -1541,6 +1541,30 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(clearDsCredRes.json().supplier.credentialsHint, null);
   assert.equal(clearDsCredRes.json().supplier.credentialsMounted, false);
 
+  // 6i. Live connection test & upstream receipt inspection distinguishes real external APIs from local-only ledger deduction
+  const shiboTestConnRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${shiboSupplier.id}/test-connection`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {},
+  });
+  assert.equal(shiboTestConnRes.statusCode, 200);
+  assert.equal(shiboTestConnRes.json().ok, true);
+  assert.equal(shiboTestConnRes.json().connectedToExternalPlatform, true);
+  assert.equal(shiboTestConnRes.json().balance, 46820);
+  assert.equal(shiboTestConnRes.json().verifiedReceipt.packageTotalQuota, 50000);
+
+  const ocrTestConnRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${ocrSupplier.id}/test-connection`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {},
+  });
+  assert.equal(ocrTestConnRes.statusCode, 200);
+  assert.equal(ocrTestConnRes.json().ok, true);
+  assert.equal(ocrTestConnRes.json().connectedToExternalPlatform, false);
+  assert.equal(ocrTestConnRes.json().verifiedReceipt.mode, 'local_unihub_ledger_only');
+
   // 7. SSR rendering of /admin/suppliers and all ?tab= subpages must contain zero inline style="..." attributes (strict CSP style-src 'self')
   const ssrPageData = {
     session: {
@@ -1881,8 +1905,20 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   await ocrCard.getByRole('button', { name: '配置与趋势' }).click();
   const cfgDialog = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
   await cfgDialog.waitFor({ state: 'visible' });
+  assert.match(await cfgDialog.textContent(), /本地核减模式（无外部连接）/);
+  await cfgDialog.getByRole('button', { name: '核验本地账本匹配规则' }).click();
+  await cfgDialog.locator('pre.sup-conn-receipt', { hasText: 'local_unihub_ledger_only' }).waitFor({ state: 'visible' });
   await cfgDialog.locator('svg[aria-label="供货商剩余额度变化趋势图"]').waitFor({ state: 'visible' });
   await cfgDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+  await shiboCard.getByRole('button', { name: '配置与趋势' }).click();
+  const shiboCfgDialog = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
+  await shiboCfgDialog.waitFor({ state: 'visible' });
+  assert.match(await shiboCfgDialog.textContent(), /平台连接链路/);
+  await shiboCfgDialog.getByRole('button', { name: '测试平台连通性 & 查看原始回执' }).click();
+  await shiboCfgDialog.locator('pre.sup-conn-receipt', { hasText: '实测直连供货商接口成功' }).waitFor({ state: 'visible' });
+  assert.match(await shiboCfgDialog.textContent(), /5487/);
+  await shiboCfgDialog.getByRole('button', { name: '关闭', exact: true }).click();
 
   await llmPager.getByRole('button', { name: '下一页' }).click();
   const zhipuCard = page.locator('article.sup-card', { hasText: '智谱 AI' });

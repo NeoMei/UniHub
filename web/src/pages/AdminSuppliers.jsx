@@ -176,13 +176,108 @@ function humanizeSyncError(rawErr) {
   if (/NoPermission|Forbidden|NotAuthorized|UnauthorizedOperation/i.test(s)) {
     return `该子账号缺少财务只读权限（请为其授予 AliyunBSSReadOnlyAccess 或 BillingReadOnlyAccess 权限）：${s}`;
   }
-  if (/InvalidCredential/i.test(s)) {
+  if (/InvalidCredential|InvalidAccessKey/i.test(s)) {
     return `访问密钥无效（请核对火山引擎 IAM AccessKeyId 与 SecretAccessKey）：${s}`;
   }
   if (/HTTP_401|401/i.test(s)) {
     return `API Key 鉴权未通过（401 Unauthorized，请检查密钥是否有效）：${s}`;
   }
   return s;
+}
+
+function describeClientConnectionTarget(collectorType, modalSup, form) {
+  const cfg = modalSup?.collectorConfig ?? {};
+  switch (collectorType) {
+    case 'aliyun_bss':
+      return {
+        external: true,
+        endpoint: `POST ${String(cfg.endpoint || 'https://business.aliyuncs.com').replace('://bssopenapi.aliyuncs.com', '://business.aliyuncs.com')}/ (Action=QueryAccountBalance)`,
+        protocol: '阿里云官方费用中心 BssOpenApi · HMAC-SHA1 签名认证',
+      };
+    case 'volcengine_billing':
+      return {
+        external: true,
+        endpoint: `GET ${String(cfg.endpoint || 'https://open.volcengineapi.com').replace(/\/+$/, '')}/?Action=QueryBalanceAcct&Version=2022-01-01`,
+        protocol: '火山引擎官方账单中心 Billing V4 · HMAC-SHA256 签名认证',
+      };
+    case 'tencent_billing':
+      return {
+        external: true,
+        endpoint: `POST ${cfg.endpoint || 'https://billing.tencentcloudapi.com'} (DescribeAccountBalance)`,
+        protocol: '腾讯云官方账单中心 · TC3-HMAC-SHA256 签名认证',
+      };
+    case 'baidu_bce_billing':
+      return {
+        external: true,
+        endpoint: `POST ${String(cfg.endpoint || 'https://billing.baidubce.com').replace(/\/+$/, '')}/v1/finance/cash/balance`,
+        protocol: '百度智能云企业财务 BCE-AUTH-V1（注：仅查企业云现金，不可查 AI Studio 页数）',
+      };
+    case 'deepseek_official':
+      return {
+        external: true,
+        endpoint: `GET ${cfg.endpoint || 'https://api.deepseek.com/user/balance'}`,
+        protocol: 'DeepSeek 官方余额接口 · Bearer API Key 直连',
+      };
+    case 'moonshot_official':
+      return {
+        external: true,
+        endpoint: `GET ${String(cfg.codingBaseUrl || 'https://api.kimi.com/coding/v1').replace(/\/+$/, '')}/usages (+ /me) 或 ${cfg.endpoint || 'https://api.moonshot.cn/v1/users/me/balance'}`,
+        protocol: 'Kimi Coding Plan (sk-kimi-*) / Moonshot 开放平台官方接口直连',
+      };
+    case 'zhipu_official':
+      return {
+        external: true,
+        endpoint: `GET ${cfg.endpoint || 'https://open.bigmodel.cn/api/monitor/usage/quota/limit'}`,
+        protocol: '智谱 BigModel / GLM Coding Plan 官方配额监控接口 · Bearer API Key 直连',
+      };
+    case 'openrouter_official':
+      return {
+        external: true,
+        endpoint: `GET ${cfg.endpoint || 'https://openrouter.ai/api/v1/credits'}`,
+        protocol: 'OpenRouter 官方额度接口 · Bearer API Key 直连',
+      };
+    case 'apirouter_admin':
+      return {
+        external: true,
+        endpoint: `${modalSup?.connectionTarget?.endpointUrl || `内部 APIRouter /api/admin/overview (providerId=${form?.providerId || cfg.providerId || 'shibo'})`}`,
+        protocol: '通过内部 APIRouter 网关托管密钥，实时探测上游接口（如世舶 /bid/account/resources）',
+      };
+    case 'llmrouter_pat':
+      return {
+        external: true,
+        endpoint: modalSup?.connectionTarget?.endpointUrl || '内部 LLMRouter /api/channel/',
+        protocol: '通过 LLMRouter 只读监控令牌同步网关渠道余额',
+      };
+    case 'custom_http_probe':
+      return {
+        external: Boolean(form?.probeUrl || cfg.url),
+        endpoint: `GET ${form?.probeUrl || cfg.url || '（待填写余额探测 HTTPS URL）'}`,
+        protocol: `自定义 HTTPS JSONPath 余额探测（路径：${form?.balancePath || cfg.balancePath || cfg.limitPath || '未填'}）`,
+      };
+    case 'subscription_watch':
+      return {
+        external: false,
+        endpoint: '无外部供货商平台连接（不向供货商发送查账请求）',
+        protocol: '仅在本地监控手工填写的套餐到期日与网关渠道熔断状态',
+      };
+    case 'ledger_deduction':
+    default:
+      return {
+        external: false,
+        endpoint: '无外部供货商平台连接（该供货商未开放余量查询 API，系统不会连接其后台）',
+        protocol: `仅在 UniHub 本地结算账本（credit_holds）匹配路由 [${[...(cfg.routeIds || []), ...(cfg.routePrefixes || [])].join(', ') || modalSup?.slug}] 扣减初始锚点`,
+      };
+  }
+}
+
+function formatConfigCredentialSubtitle(modalSup, collectorType, providerId) {
+  if (['ledger_deduction', 'subscription_watch'].includes(collectorType)) {
+    return '无外部平台查账连接（本地账本核减，无需挂载外部密钥）';
+  }
+  if (collectorType === 'apirouter_admin') {
+    return modalSup?.credentialsHint || `复用内部 APIRouter 网关已托管密钥 (providerId: ${providerId || modalSup?.collectorConfig?.providerId || 'shibo'})`;
+  }
+  return modalSup?.credentialsHint ? `已加密挂载凭证（${modalSup.credentialsHint}）` : '尚未挂载该平台查账密钥';
 }
 
 function buildPageNumbers(current, totalPages) {
@@ -414,6 +509,8 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
   // Config form state
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [configModalError, setConfigModalError] = useState('');
+  const [testingConn, setTestingConn] = useState(false);
+  const [connTestResult, setConnTestResult] = useState(null);
   const [configForm, setConfigForm] = useState({
     name: '',
     enabled: true,
@@ -904,6 +1001,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
     setConfigModal(supplier);
     setConfirmDeleteId('');
     setConfigModalError('');
+    setConnTestResult(null);
     setConfigSnapshots([]);
     setConfigForm({
       name: supplier.name,
@@ -1045,10 +1143,58 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       if (patchRes.data?.supplier) setConfigModal(patchRes.data.supplier);
       setConfigForm((prev) => ({ ...prev, accessKeyId: '', accessKeySecret: '', apiKey: '', pat: '' }));
       setNotice(`已清空「${configModal.name}」的已存密钥，您可以重新粘贴只读财务密钥。`);
+      setConnTestResult(null);
     } catch (err) {
       setConfigModalError(ERROR_MESSAGES[err?.code] || '清空密钥失败。');
     } finally {
       setModalBusy(false);
+    }
+  }
+
+  async function handleTestConnection() {
+    if (!configModal || testingConn || modalBusy) return;
+    setTestingConn(true);
+    setConfigModalError('');
+    try {
+      const credentials = {};
+      const akTrim = configForm.accessKeyId.trim();
+      const skTrim = configForm.accessKeySecret.trim();
+      if (akTrim || skTrim) {
+        credentials.accessKeyId = akTrim;
+        credentials.accessKeySecret = skTrim;
+      }
+      if (configForm.apiKey.trim()) credentials.apiKey = configForm.apiKey.trim();
+      if (configForm.pat.trim()) credentials.pat = configForm.pat.trim();
+
+      const collectorConfig = { ...(configModal.collectorConfig ?? {}) };
+      if (configForm.collectorType === 'custom_http_probe') {
+        collectorConfig.url = configForm.probeUrl.trim();
+        collectorConfig.balancePath = configForm.balancePath.trim();
+        collectorConfig.limitPath = configForm.limitPath.trim();
+        collectorConfig.usedPath = configForm.usedPath.trim();
+      }
+      if (configForm.collectorType === 'apirouter_admin' && configForm.providerId.trim()) {
+        collectorConfig.providerId = configForm.providerId.trim();
+      }
+
+      const res = await apiRequest(`/api/admin/suppliers/${configModal.id}/test-connection`, {
+        method: 'POST',
+        csrf: session.csrf,
+        body: {
+          collectorType: configForm.collectorType,
+          collectorConfig,
+          ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
+        },
+      });
+      setConnTestResult(res.data);
+    } catch (err) {
+      setConnTestResult({
+        ok: false,
+        connectedToExternalPlatform: false,
+        error: ERROR_MESSAGES[err?.code] || '测试连接请求失败。',
+      });
+    } finally {
+      setTestingConn(false);
     }
   }
 
@@ -1951,13 +2097,18 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       )}
 
       {/* Modal 2: Config Credentials, Thresholds & Trend */}
-      {configModal && (
+      {configModal && (() => {
+        const liveConnInfo = describeClientConnectionTarget(configForm.collectorType, configModal, configForm);
+        const hasLastReceipt = configModal.extraQuota && Object.keys(configModal.extraQuota).length > 0;
+        return (
         <div className="sup-modal-backdrop" role="dialog" aria-modal="true" aria-label="供货商采集配置与趋势">
           <form className="sup-modal" autoComplete="off" onSubmit={submitConfig}>
             <div className="sup-modal-head">
               <div>
                 <h3>{configModal.name} · 高稳采集配置与水位趋势</h3>
-                <p>[{SUBTYPE_LABELS[configModal.subtype]}] 标识：<code>{configModal.slug}</code> · {configModal.credentialsHint || '尚未挂载外部密钥'}</p>
+                <p>
+                  [{SUBTYPE_LABELS[configModal.subtype]}] 标识：<code>{configModal.slug}</code> · {formatConfigCredentialSubtitle(configModal, configForm.collectorType, configForm.providerId)}
+                </p>
               </div>
               <button type="button" className="admin-action quiet sup-btn-sm" onClick={() => setConfigModal(null)} aria-label="关闭弹窗"><X size={16} /></button>
             </div>
@@ -1967,6 +2118,57 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
                 {configModalError || `最近连接报错：${humanizeSyncError(configModal.lastSyncError)}`}
               </div>
             )}
+
+            <div className="sup-conn-box" data-external={String(liveConnInfo.external)}>
+              <div className="sup-step-head">
+                <div className="sup-step-title">
+                  <span className="sup-step-pill">
+                    {liveConnInfo.external ? '平台连接链路' : '本地核减模式（无外部连接）'}
+                  </span>
+                  <span>
+                    {liveConnInfo.external
+                      ? '实际直连端点、鉴权凭据与上游实时回执核验'
+                      : '诚实说明：此采集方式不连接供货商后台，仅按本地已结算账单扣减'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="admin-action sup-btn-sm"
+                  disabled={testingConn || modalBusy}
+                  onClick={handleTestConnection}
+                >
+                  {testingConn
+                    ? '正在实测请求…'
+                    : liveConnInfo.external
+                      ? '测试平台连通性 & 查看原始回执'
+                      : '核验本地账本匹配规则'}
+                </button>
+              </div>
+
+              <div className="sup-conn-kv">
+                <div><strong>目标地址：</strong><code>{liveConnInfo.endpoint}</code></div>
+                <div><strong>鉴权与原理：</strong>{liveConnInfo.protocol}</div>
+                <div><strong>当前凭据状态：</strong>{formatConfigCredentialSubtitle(configModal, configForm.collectorType, configForm.providerId)}</div>
+              </div>
+
+              {connTestResult ? (
+                <pre
+                  className="sup-conn-receipt"
+                  data-ok={String(Boolean(connTestResult.ok))}
+                  data-external={String(Boolean(connTestResult.connectedToExternalPlatform))}
+                >
+                  {connTestResult.ok
+                    ? connTestResult.connectedToExternalPlatform
+                      ? `✓ 实测直连供货商接口成功（耗时 ${connTestResult.latencyMs} ms · ${connTestResult.credentialsSource}）\n实时返回余量：${formatQuotaValue(connTestResult.balance, connTestResult.unit)}\n上游原始核验回执：${JSON.stringify(connTestResult.verifiedReceipt, null, 2)}`
+                      : `ℹ️ 本地账本规则核验通过（此模式无外部平台连接 · 耗时 ${connTestResult.latencyMs} ms）\n核验详情：${JSON.stringify(connTestResult.verifiedReceipt, null, 2)}`
+                    : `✕ 连接测试未通过：${humanizeSyncError(connTestResult.error)}`}
+                </pre>
+              ) : (hasLastReceipt && liveConnInfo.external && configModal.latestBalance != null) ? (
+                <pre className="sup-conn-receipt" data-ok="true" data-external="true">
+                  {`最近一次同步自上游接口的真实回执（${configModal.lastSyncedAt ? formatDateTime(configModal.lastSyncedAt) : '已同步'}）：\n${JSON.stringify(configModal.extraQuota, null, 2)}`}
+                </pre>
+              ) : null}
+            </div>
 
             <SnapshotTrendChart snapshots={configSnapshots} unit={configModal.unit} />
 
@@ -2104,6 +2306,29 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
                 </label>
               )}
 
+              {configForm.collectorType === 'apirouter_admin' && (
+                <label className="admin-field">
+                  <span>绑定 APIRouter 上游 Provider ID（如 shibo）</span>
+                  <input
+                    type="text"
+                    placeholder="如 shibo"
+                    value={configForm.providerId}
+                    onChange={(e) => setConfigForm({ ...configForm, providerId: e.target.value })}
+                  />
+                </label>
+              )}
+
+              {configForm.collectorType === 'ledger_deduction' && (
+                <label className="admin-field">
+                  <span>本地账单匹配路由（只读展示，不连外部平台）</span>
+                  <input
+                    type="text"
+                    readOnly
+                    value={[...(configModal.collectorConfig?.routeIds || []), ...(configModal.collectorConfig?.routePrefixes || [])].join(', ') || configModal.slug}
+                  />
+                </label>
+              )}
+
               {configForm.collectorType === 'custom_http_probe' && (
                 <>
                   <label className="admin-field">
@@ -2197,7 +2422,8 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
 
       {/* Modal 3: Add New Supplier */}
       {addModalOpen && (
