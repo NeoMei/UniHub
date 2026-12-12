@@ -19,6 +19,7 @@ import {
   queryOpenRouterOfficialBalance,
   queryTencentBillingBalance,
   queryVolcengineBillingBalance,
+  queryZhipuOfficialQuota,
   validateProbeUrl,
 } from '../src/suppliers/collectors.js';
 import { buildCredentialsHint, sealSupplierSecret, unsealSupplierSecret } from '../src/suppliers/crypto.js';
@@ -342,6 +343,19 @@ function createSupplierMemoryPool() {
           updated_at: params[23],
           consecutive_sync_failures: params[24] ?? row.consecutive_sync_failures,
           last_sync_error: params[25] !== undefined ? params[25] : row.last_sync_error,
+        };
+        suppliers.set(row.id, updated);
+        return { rows: [{ ...updated }], rowCount: 1 };
+      }
+
+      if (sql.startsWith('UPDATE supplier_accounts SET unit = $2, quota_kind = $3')) {
+        const row = suppliers.get(params[0]);
+        const updated = {
+          ...row,
+          unit: params[1],
+          quota_kind: params[2],
+          warn_threshold: params[3],
+          critical_threshold: params[4],
         };
         suppliers.set(row.id, updated);
         return { rows: [{ ...updated }], rowCount: 1 };
@@ -829,6 +843,43 @@ test('全套官方高稳额度采集器签名与响应解析（阿里云 BSS、�
     }), { status: 200 }),
   });
   assert.equal(moonRes.balance, 680.25);
+  assert.equal(moonRes.unit, 'CNY');
+
+  const kimiCodingRes = await queryMoonshotOfficialBalance({
+    apiKey: 'sk-kimi-coding-key-123',
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/me')) {
+        return new Response(JSON.stringify({ user_level_name: 'Allegro', status: 'USER_STATUS_NORMAL' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        usage: { limit: '100', used: '19', remaining: '81', resetTime: '2026-12-17T16:03:37Z' },
+        limits: [{ window: { duration: 300 }, detail: { limit: '100', remaining: '100' } }],
+        booster_wallet: { balance: { amount: '7500000000' } },
+      }), { status: 200 });
+    },
+  });
+  assert.equal(kimiCodingRes.balance, 81);
+  assert.equal(kimiCodingRes.unit, '%');
+  assert.match(kimiCodingRes.extra.planSummary, /Allegro 套餐.*81%.*100%.*¥75\.00/);
+
+  const zhipuCodingRes = await queryZhipuOfficialQuota({
+    apiKey: 'zhipu-key-123',
+    fetchImpl: async () => new Response(JSON.stringify({
+      code: 200,
+      success: true,
+      data: {
+        level: 'max',
+        limits: [
+          { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 1 },
+          { type: 'TOKENS_LIMIT', unit: 6, number: 1, percentage: 4 },
+          { type: 'TIME_LIMIT', unit: 5, number: 1, usage: 4000, currentValue: 8, remaining: 3992, percentage: 1 },
+        ],
+      },
+    }), { status: 200 }),
+  });
+  assert.equal(zhipuCodingRes.balance, 96);
+  assert.equal(zhipuCodingRes.unit, '%');
+  assert.match(zhipuCodingRes.extra.planSummary, /GLM Coding MAX.*96%.*99%.*3992\/4000/);
 
   const orRes = await queryOpenRouterOfficialBalance({
     apiKey: 'sk-or',

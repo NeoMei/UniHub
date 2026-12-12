@@ -13,6 +13,7 @@ import {
   queryOpenRouterOfficialBalance,
   queryTencentBillingBalance,
   queryVolcengineBillingBalance,
+  queryZhipuOfficialQuota,
 } from './collectors.js';
 import { buildCredentialsHint, sealSupplierSecret, unsealSupplierSecret } from './crypto.js';
 import {
@@ -38,6 +39,7 @@ const VALID_COLLECTOR_TYPES = new Set([
   'tencent_billing',
   'deepseek_official',
   'moonshot_official',
+  'zhipu_official',
   'openrouter_official',
   'llmrouter_pat',
   'apirouter_admin',
@@ -96,14 +98,15 @@ export function resolveAutoCalibrateCapability(row, {
       };
     case 'deepseek_official':
     case 'moonshot_official':
+    case 'zhipu_official':
     case 'openrouter_official': {
-      const ready = hasCreds || hasLlmPat;
+      const ready = hasCreds || (type !== 'zhipu_official' && hasLlmPat);
       return {
         supportsApiCalibration: true,
         autoCalibrateReady: ready,
         autoCalibrateHint: ready
-          ? '官方余额查询接口已就绪，支持一键与定时自动校准'
-          : '配入官方 API Key 或连接网关监控 PAT 即可开启自动校准',
+          ? '官方配额 / 余额查询接口已就绪，支持一键与定时自动校准'
+          : '配入官方 API Key（支持 Coding Plan Key）即可开启自动校准',
       };
     }
     case 'llmrouter_pat': {
@@ -231,7 +234,7 @@ export function evaluateSupplierHealth({
   const effectiveDailyBurn = Math.max(toNum(burn24h, 0), toNum(burn7dAvg, 0));
 
   let runway = null;
-  if (latestBalance !== null && effectiveDailyBurn > 0.0001) {
+  if (latestBalance !== null && unit !== '%' && effectiveDailyBurn > 0.0001) {
     runway = Math.max(0, latestBalance / effectiveDailyBurn);
   }
   if (daysToExpiry !== null) {
@@ -995,6 +998,10 @@ export async function runSupplierMonitoringCycle(pool, {
     const prevBalance = row.latest_balance == null ? null : toNum(row.latest_balance, null);
     const cap = resolveAutoCalibrateCapability(row, gatewayCtx);
     let nextBalance = prevBalance;
+    let nextUnit = row.unit;
+    let nextQuotaKind = row.quota_kind;
+    let nextWarnThreshold = toNum(row.warn_threshold, 0);
+    let nextCritThreshold = toNum(row.critical_threshold, 0);
     let nextExtra = { ...(row.extra_quota_json ?? {}) };
     let syncError = null;
     let didQueryRemote = false;
@@ -1104,11 +1111,23 @@ export async function runSupplierMonitoringCycle(pool, {
             const res = await queryMoonshotOfficialBalance({
               apiKey: creds.apiKey,
               endpoint: cfg.endpoint || 'https://api.moonshot.cn/v1/users/me/balance',
+              codingBaseUrl: cfg.codingBaseUrl || 'https://api.kimi.com/coding/v1',
               fetchImpl,
             });
             didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
-            nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
+            if (res.unit && res.unit !== nextUnit) {
+              nextUnit = res.unit;
+              if (res.quotaKind) nextQuotaKind = res.quotaKind;
+              if (res.unit === '%' && nextWarnThreshold > 100) {
+                nextWarnThreshold = 20;
+                nextCritThreshold = 5;
+              } else if (res.unit === 'CNY' && nextWarnThreshold <= 25) {
+                nextWarnThreshold = 300;
+                nextCritThreshold = 100;
+              }
+            }
+            nextExtra = { ...nextExtra, ...res.extra, mode: res.extra?.mode || 'official_api' };
           } else if (matchedLlmChannels.length > 0 && llmSnapshot) {
             const moonChannels = matchedLlmChannels.filter((c) => c.type === 25);
             if (moonChannels.length > 0 && moonChannels.some((c) => c.balanceUpdatedTime > 0)) {
@@ -1118,6 +1137,30 @@ export async function runSupplierMonitoringCycle(pool, {
               nextBalance = round4(sumUsd * (row.unit === 'CNY' ? llmSnapshot.usdExchangeRate : 1));
               nextExtra = { ...nextExtra, mode: 'llmrouter_pat' };
             }
+          } else if (toNum(row.anchor_balance, 0) > 0) {
+            nextBalance = round4(Math.max(0, toNum(row.anchor_balance, 0) - deductionSinceAnchor));
+          }
+          break;
+        }
+        case 'zhipu_official': {
+          if (creds?.apiKey) {
+            didQueryRemote = true;
+            const res = await queryZhipuOfficialQuota({
+              apiKey: creds.apiKey,
+              endpoint: cfg.endpoint || 'https://open.bigmodel.cn/api/monitor/usage/quota/limit',
+              fetchImpl,
+            });
+            didObtainRemoteBalance = true;
+            nextBalance = round4(res.balance);
+            if (res.unit && res.unit !== nextUnit) {
+              nextUnit = res.unit;
+              if (res.quotaKind) nextQuotaKind = res.quotaKind;
+              if (res.unit === '%' && nextWarnThreshold > 100) {
+                nextWarnThreshold = 20;
+                nextCritThreshold = 5;
+              }
+            }
+            nextExtra = { ...nextExtra, ...res.extra, mode: res.extra?.mode || 'zhipu_coding_plan' };
           } else if (toNum(row.anchor_balance, 0) > 0) {
             nextBalance = round4(Math.max(0, toNum(row.anchor_balance, 0) - deductionSinceAnchor));
           }
@@ -1290,16 +1333,34 @@ export async function runSupplierMonitoringCycle(pool, {
       ? Number(row.consecutive_sync_failures ?? 0) + 1
       : 0;
 
+    if (
+      nextUnit !== row.unit
+      || nextQuotaKind !== row.quota_kind
+      || nextWarnThreshold !== toNum(row.warn_threshold, 0)
+      || nextCritThreshold !== toNum(row.critical_threshold, 0)
+    ) {
+      await pool.query(
+        `UPDATE supplier_accounts
+         SET unit = $2, quota_kind = $3, warn_threshold = $4, critical_threshold = $5
+         WHERE id = $1`,
+        [row.id, nextUnit, nextQuotaKind, nextWarnThreshold, nextCritThreshold],
+      );
+      row.unit = nextUnit;
+      row.quota_kind = nextQuotaKind;
+      row.warn_threshold = nextWarnThreshold;
+      row.critical_threshold = nextCritThreshold;
+    }
+
     const evaluation = evaluateSupplierHealth({
       enabled: Boolean(row.enabled),
       riskLevel: row.risk_level,
-      quotaKind: row.quota_kind,
-      unit: row.unit,
+      quotaKind: nextQuotaKind,
+      unit: nextUnit,
       latestBalance: nextBalance,
       burn24h,
       burn7dAvg,
-      warnThreshold: toNum(row.warn_threshold, 0),
-      criticalThreshold: toNum(row.critical_threshold, 0),
+      warnThreshold: nextWarnThreshold,
+      criticalThreshold: nextCritThreshold,
       warnRunwayDays: Number(row.warn_runway_days ?? 5),
       criticalRunwayDays: Number(row.critical_runway_days ?? 2),
       warnExpiryDays: Number(row.warn_expiry_days ?? 7),
@@ -2532,11 +2593,12 @@ export function projectSupplierReplenishment(supplierBaseline, {
     };
   }
 
+  const isCyclicPct = supplierBaseline.unit === '%';
   let daysToWarn = null;
   let daysToCritical = null;
   let daysToExhaustion = null;
 
-  if (latestBalance !== null) {
+  if (latestBalance !== null && !isCyclicPct) {
     if (latestBalance <= criticalThreshold) {
       daysToCritical = 0;
       daysToWarn = 0;
@@ -2549,6 +2611,13 @@ export function projectSupplierReplenishment(supplierBaseline, {
         ? 0
         : round2(Math.max(0, (latestBalance - warnFloor) / projectedDailyBurn));
       daysToExhaustion = round2(Math.max(0, latestBalance / projectedDailyBurn));
+    } else if (latestBalance <= warnThreshold) {
+      daysToWarn = 0;
+    }
+  } else if (latestBalance !== null && isCyclicPct) {
+    if (latestBalance <= criticalThreshold) {
+      daysToCritical = 0;
+      daysToWarn = 0;
     } else if (latestBalance <= warnThreshold) {
       daysToWarn = 0;
     }
@@ -2586,7 +2655,7 @@ export function projectSupplierReplenishment(supplierBaseline, {
   }
 
   let recommendedTopupQuota = 0;
-  if (latestBalance !== null) {
+  if (latestBalance !== null && !isCyclicPct) {
     const targetSafeStock = Math.max(
       warnThreshold * 1.2,
       criticalThreshold + projectedDailyBurn * bufferDays,
@@ -2936,15 +3005,20 @@ export async function readSupplyDemandForecast(pool, {
     // Forward-fill gaps after first known snapshot
     let firstKnownIdx = supHistory.findIndex((p) => p.balance !== null);
     if (firstKnownIdx === -1) firstKnownIdx = safeDays - 1;
+    const isRowPct = row.unit === '%';
     for (let i = firstKnownIdx + 1; i < safeDays; i++) {
       if (supHistory[i].balance === null) {
-        supHistory[i].balance = Math.max(0, supHistory[i - 1].balance + supHistory[i].topupAdded - supHistory[i].burn);
+        supHistory[i].balance = isRowPct
+          ? supHistory[i - 1].balance
+          : Math.max(0, supHistory[i - 1].balance + supHistory[i].topupAdded - supHistory[i].burn);
       }
     }
     // Back-reconstruct days prior to first known snapshot using real burn & topup deltas
     for (let i = firstKnownIdx - 1; i >= 0; i--) {
       const nextDay = supHistory[i + 1];
-      supHistory[i].balance = round2(Math.max(0, nextDay.balance + nextDay.burn - nextDay.topupAdded));
+      supHistory[i].balance = isRowPct
+        ? nextDay.balance
+        : round2(Math.max(0, nextDay.balance + nextDay.burn - nextDay.topupAdded));
     }
   }
 

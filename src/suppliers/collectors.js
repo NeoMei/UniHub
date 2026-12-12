@@ -412,21 +412,110 @@ export async function queryDeepSeekOfficialBalance({
 }
 
 /**
- * 6. Moonshot / Kimi Official Balance API (GET https://api.moonshot.cn/v1/users/me/balance)
+ * 6. Moonshot Open Platform Balance API + Kimi Coding Plan Official Quota API
+ * - Moonshot Open Platform (sk-...): GET https://api.moonshot.cn/v1/users/me/balance -> CNY cash balance
+ * - Kimi Coding Plan (sk-kimi-...): GET https://api.kimi.com/coding/v1/usages (+ /coding/v1/me) -> % remaining + booster wallet
  */
 export async function queryMoonshotOfficialBalance({
   apiKey,
   endpoint = 'https://api.moonshot.cn/v1/users/me/balance',
+  codingBaseUrl = 'https://api.kimi.com/coding/v1',
   fetchImpl = fetch,
 }) {
   if (!apiKey) throw new Error('missing_moonshot_api_key');
+  const trimmedKey = String(apiKey).trim();
+  const isKimiCodingKey = trimmedKey.startsWith('sk-kimi-');
+
+  async function queryKimiCodingPlan() {
+    const base = String(codingBaseUrl || 'https://api.kimi.com/coding/v1').replace(/\/+$/, '');
+    const headers = { Authorization: `Bearer ${trimmedKey}`, Accept: 'application/json' };
+    const usagesResp = await fetchImpl(`${base}/usages`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(15_000),
+    });
+    const usagesJson = await usagesResp.json().catch(() => null);
+    if (!usagesResp.ok || !usagesJson) {
+      throw new Error(`kimi_coding_usages_HTTP_${usagesResp.status}`);
+    }
+
+    let planLevel = '';
+    try {
+      const meResp = await fetchImpl(`${base}/me`, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(8_000),
+      });
+      const meJson = await meResp.json().catch(() => null);
+      if (meResp.ok && meJson?.user_level_name) {
+        planLevel = String(meJson.user_level_name).trim();
+      }
+    } catch {
+      // Optional profile enrichment
+    }
+
+    let rem7d = parseCleanNumber(usagesJson?.usage?.remaining);
+    if (rem7d === null && typeof usagesJson?.usages?.limit_7d?.used_ratio === 'number') {
+      rem7d = Math.round(Math.max(0, 1 - usagesJson.usages.limit_7d.used_ratio) * 1000) / 10;
+    }
+    let rem5h = parseCleanNumber(usagesJson?.limits?.[0]?.detail?.remaining);
+    if (rem5h === null && typeof usagesJson?.usages?.limit_5h?.used_ratio === 'number') {
+      rem5h = Math.round(Math.max(0, 1 - usagesJson.usages.limit_5h.used_ratio) * 1000) / 10;
+    }
+
+    const candidates = [rem7d, rem5h].filter((v) => v !== null && Number.isFinite(v));
+    if (candidates.length === 0) {
+      throw new Error('kimi_coding_usages_missing_remaining');
+    }
+    const bottleneckPct = Math.max(0, Math.min(100, Math.min(...candidates)));
+    const rawBooster = parseCleanNumber(usagesJson?.booster_wallet?.balance?.amount);
+    const boosterBalanceYuan = rawBooster !== null && rawBooster > 0
+      ? Math.round((rawBooster / 1e8) * 100) / 100
+      : 0;
+    const reset7dAt = usagesJson?.usage?.resetTime || usagesJson?.usages?.limit_7d?.reset_time || null;
+    const reset5hAt = usagesJson?.limits?.[0]?.detail?.resetTime || usagesJson?.usages?.limit_5h?.reset_time || null;
+
+    const summaryParts = [];
+    if (planLevel) summaryParts.push(`${planLevel} 套餐`);
+    if (rem7d !== null) summaryParts.push(`7d周配额剩 ${Math.round(rem7d)}%`);
+    if (rem5h !== null) summaryParts.push(`5h限频剩 ${Math.round(rem5h)}%`);
+    if (boosterBalanceYuan > 0) summaryParts.push(`加油包 ¥${boosterBalanceYuan.toFixed(2)}`);
+
+    return {
+      balance: bottleneckPct,
+      unit: '%',
+      quotaKind: 'subscription_plan',
+      extra: {
+        mode: 'kimi_coding_plan',
+        planLevel: planLevel || null,
+        remaining7dPct: rem7d,
+        remaining5hPct: rem5h,
+        reset7dAt,
+        reset5hAt,
+        boosterBalanceYuan,
+        planSummary: summaryParts.join(' · '),
+      },
+    };
+  }
+
+  if (isKimiCodingKey) {
+    return queryKimiCodingPlan();
+  }
+
   const resp = await fetchImpl(endpoint, {
     method: 'GET',
-    headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    headers: { Authorization: `Bearer ${trimmedKey}`, Accept: 'application/json' },
     signal: AbortSignal.timeout(15_000),
   });
   const json = await resp.json().catch(() => null);
   if (!resp.ok || !json?.data) {
+    if (resp.status === 401 || resp.status === 403) {
+      try {
+        return await queryKimiCodingPlan();
+      } catch {
+        // Fall through to original error
+      }
+    }
     throw new Error(`moonshot_balance_HTTP_${resp.status}`);
   }
   const avail = parseCleanNumber(json.data.available_balance);
@@ -434,10 +523,94 @@ export async function queryMoonshotOfficialBalance({
   return {
     balance: avail,
     unit: 'CNY',
+    quotaKind: 'cash_balance',
     extra: {
+      mode: 'moonshot_open_platform',
       availableBalance: avail,
       cashBalance: parseCleanNumber(json.data.cash_balance) ?? 0,
       voucherBalance: parseCleanNumber(json.data.voucher_balance) ?? 0,
+    },
+  };
+}
+
+/**
+ * 6b. Zhipu BigModel / GLM Coding Plan Official Quota API
+ * GET https://open.bigmodel.cn/api/monitor/usage/quota/limit
+ */
+export async function queryZhipuOfficialQuota({
+  apiKey,
+  endpoint = 'https://open.bigmodel.cn/api/monitor/usage/quota/limit',
+  fetchImpl = fetch,
+}) {
+  if (!apiKey) throw new Error('missing_zhipu_api_key');
+  const trimmedKey = String(apiKey).trim();
+  const resp = await fetchImpl(endpoint, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${trimmedKey}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = await resp.json().catch(() => null);
+  const limits = json?.data?.limits;
+  if (!resp.ok || !json || json.success === false || !Array.isArray(limits) || limits.length === 0) {
+    const code = json?.code || resp.status;
+    const msg = json?.msg || 'Zhipu quota query failed';
+    throw new Error(`zhipu_quota_${code}: ${msg}`);
+  }
+
+  let rem5h = null;
+  let rem7d = null;
+  let reset7dAt = null;
+  let toolRemaining = null;
+  let toolTotal = null;
+  const tokenRemainingList = [];
+
+  for (const item of limits) {
+    const usedPct = parseCleanNumber(item?.percentage);
+    const remPct = usedPct === null ? null : Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10));
+    if (item?.type === 'TOKENS_LIMIT' && remPct !== null) {
+      tokenRemainingList.push(remPct);
+      if (Number(item.unit) === 3) {
+        rem5h = remPct;
+      } else if (Number(item.unit) === 6) {
+        rem7d = remPct;
+        if (item.nextResetTime) reset7dAt = new Date(Number(item.nextResetTime)).toISOString();
+      }
+    } else if (item?.type === 'TIME_LIMIT') {
+      toolRemaining = parseCleanNumber(item?.remaining);
+      toolTotal = parseCleanNumber(item?.usage);
+      if (remPct !== null && tokenRemainingList.length === 0) {
+        tokenRemainingList.push(remPct);
+      }
+    }
+  }
+
+  if (tokenRemainingList.length === 0) {
+    throw new Error('zhipu_quota_missing_limits');
+  }
+
+  const bottleneckPct = Math.min(...tokenRemainingList);
+  const planLevel = json?.data?.level ? String(json.data.level).toUpperCase() : '';
+  const summaryParts = [];
+  if (planLevel) summaryParts.push(`GLM Coding ${planLevel}`);
+  if (rem7d !== null) summaryParts.push(`7d周配额剩 ${Math.round(rem7d)}%`);
+  if (rem5h !== null) summaryParts.push(`5h限频剩 ${Math.round(rem5h)}%`);
+  if (toolRemaining !== null && toolTotal !== null) {
+    summaryParts.push(`联网工具剩 ${Math.round(toolRemaining)}/${Math.round(toolTotal)} 次`);
+  }
+
+  return {
+    balance: bottleneckPct,
+    unit: '%',
+    quotaKind: 'subscription_plan',
+    extra: {
+      mode: 'zhipu_coding_plan',
+      planLevel: planLevel || null,
+      remaining7dPct: rem7d,
+      remaining5hPct: rem5h,
+      reset7dAt,
+      toolRemaining,
+      toolTotal,
+      planSummary: summaryParts.join(' · '),
     },
   };
 }

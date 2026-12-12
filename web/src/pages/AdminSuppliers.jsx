@@ -46,7 +46,8 @@ const COLLECTOR_LABELS = {
   tencent_billing: '腾讯云官方 Billing TC3 API 直连',
   baidu_bce_billing: '百度智能云官方 BCE 财务 API 直连',
   deepseek_official: 'DeepSeek 官方 /user/balance 直查',
-  moonshot_official: 'Moonshot 官方余额直查 + 套餐周期监控',
+  moonshot_official: 'Kimi Coding Plan / Moonshot 官方配额与余额直查',
+  zhipu_official: '智谱 BigModel / GLM Coding Plan 官方配额直查',
   openrouter_official: 'OpenRouter 官方 /api/v1/credits 直查',
   llmrouter_pat: 'LLMRouter 原生受限 PAT 渠道同步',
   apirouter_admin: 'APIRouter 原生配额探针同步',
@@ -125,6 +126,10 @@ function formatQuotaValue(val, unit, supplierCtx = null) {
   if (unit === 'USD') {
     const maxFrac = absNum > 0 && absNum < 0.01 ? 4 : 2;
     return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: maxFrac })}`;
+  }
+  if (unit === '%') {
+    const roundedPct = Math.round(num * 10) / 10;
+    return `${roundedPct}%`;
   }
   if (absNum > 0 && absNum < 0.05) {
     return `< 0.1 ${unit}`;
@@ -2067,9 +2072,9 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
                 </>
               )}
 
-              {['deepseek_official', 'moonshot_official', 'openrouter_official', 'custom_http_probe'].includes(configForm.collectorType) && (
+              {['deepseek_official', 'moonshot_official', 'zhipu_official', 'openrouter_official', 'custom_http_probe'].includes(configForm.collectorType) && (
                 <label className="admin-field">
-                  <span>官方余额查询 API Key / Token（留空保持原值）</span>
+                  <span>官方余额 / 配额查询 API Key（支持 Coding Plan Key，留空保持原值）</span>
                   <input
                     type="password"
                     name="sup_readonly_api_key"
@@ -2510,8 +2515,8 @@ function AccountsSubpage({
                         <td><strong>{formatQuotaValue(s.latestBalance, s.unit, s)}</strong></td>
                         <td>
                           <div className="sup-tbl-primary">
-                            <span>24h：{formatQuotaValue(s.burn24h, s.unit)}</span>
-                            <small>7d 均：{formatQuotaValue(s.burn7dAvg, s.unit)}</small>
+                            <span>24h：{formatQuotaValue(s.burn24h, s.unit === '%' ? 'CNY' : s.unit)}</span>
+                            <small>7d 均：{formatQuotaValue(s.burn7dAvg, s.unit === '%' ? 'CNY' : s.unit)}</small>
                           </div>
                         </td>
                         <td>
@@ -2716,7 +2721,10 @@ function SupplierCard({
   const safeCap = Math.max((supplier.warnThreshold || 1) * 3, supplier.latestBalance || 0, 1);
   const progressVal = supplier.latestBalance == null
     ? 0
-    : Math.max(4, Math.min(100, Math.round((supplier.latestBalance / safeCap) * 100)));
+    : supplier.unit === '%'
+      ? Math.max(4, Math.min(100, Math.round(supplier.latestBalance)))
+      : Math.max(4, Math.min(100, Math.round((supplier.latestBalance / safeCap) * 100)));
+  const burnDisplayUnit = supplier.unit === '%' ? 'CNY' : supplier.unit;
 
   return (
     <article className="sup-card" data-health={supplier.healthStatus}>
@@ -2752,37 +2760,51 @@ function SupplierCard({
           <div className="sup-meter-main">
             <div>
               <small>
-                {supplier.quotaKind === 'unit_pack'
-                  ? '当前剩余可用配额'
-                  : supplier.quotaKind === 'subscription_plan' && supplier.latestBalance == null
-                    ? '套餐与额度状态'
-                    : '当前可用余额'}
+                {supplier.unit === '%'
+                  ? '当前周期瓶颈剩余配额'
+                  : supplier.quotaKind === 'unit_pack'
+                    ? '当前剩余可用配额'
+                    : supplier.quotaKind === 'subscription_plan' && supplier.latestBalance == null
+                      ? '套餐与额度状态'
+                      : '当前可用余额'}
               </small>
               <div className="sup-meter-num">{formatQuotaValue(supplier.latestBalance, supplier.unit, supplier)}</div>
             </div>
             <div>
-              <small>{supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null ? '距离套餐续费' : '按消耗速率预计可用'}</small>
+              <small>
+                {supplier.unit === '%'
+                  ? '配额恢复机制'
+                  : supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null
+                    ? '距离套餐续费'
+                    : '按消耗速率预计可用'}
+              </small>
               <div className="sup-runway-num" data-health={supplier.healthStatus}>
-                {supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null
-                  ? `${supplier.daysToExpiry} 天`
-                  : supplier.estimatedRunwayDays != null
-                    ? formatRunwayDays(supplier.estimatedRunwayDays)
-                    : supplier.latestBalance != null
-                      ? '充足（近期零消耗）'
-                      : supplier.quotaKind === 'subscription_plan' && !supplier.supportsApiCalibration
-                        ? '按套餐周期有效'
-                        : supplier.supportsApiCalibration
-                          ? '配好密钥后自动测算'
-                          : '待首次取数'}
+                {supplier.unit === '%' && supplier.latestBalance != null
+                  ? '5h / 7d 自动重置'
+                  : supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null
+                    ? `${supplier.daysToExpiry} 天`
+                    : supplier.estimatedRunwayDays != null
+                      ? formatRunwayDays(supplier.estimatedRunwayDays)
+                      : supplier.latestBalance != null
+                        ? '充足（近期零消耗）'
+                        : supplier.quotaKind === 'subscription_plan' && !supplier.supportsApiCalibration
+                          ? '按套餐周期有效'
+                          : supplier.supportsApiCalibration
+                            ? '配好密钥后自动测算'
+                            : '待首次取数'}
               </div>
             </div>
           </div>
 
           <progress className="sup-progress" max="100" value={progressVal} data-health={supplier.healthStatus} />
 
+          {supplier.extraQuota?.planSummary && (
+            <div className="sup-plan-summary">{supplier.extraQuota.planSummary}</div>
+          )}
+
           <div className="sup-meter-stats">
-            <span>24h 实耗：<b>{formatQuotaValue(supplier.burn24h, supplier.unit)}</b></span>
-            <span>7d 日均：<b>{formatQuotaValue(supplier.burn7dAvg, supplier.unit)}</b></span>
+            <span>24h 实耗：<b>{formatQuotaValue(supplier.burn24h, burnDisplayUnit)}</b></span>
+            <span>7d 日均：<b>{formatQuotaValue(supplier.burn7dAvg, burnDisplayUnit)}</b></span>
             <span>预警线：<b>&lt; {formatQuotaValue(supplier.warnThreshold, supplier.unit)}</b></span>
           </div>
         </div>
@@ -3214,7 +3236,7 @@ function ReplenishmentSubpage({
 
                   <div className="sup-fc-plan-bal">
                     <strong>当前：{formatQuotaValue(sup.latestBalance, sup.unit, sup)}</strong>
-                    <small>推演日耗：{formatQuotaValue(p.projectedDailyBurn, sup.unit)} / 天</small>
+                    <small>推演日耗：{formatQuotaValue(p.projectedDailyBurn, sup.unit === '%' ? 'CNY' : sup.unit)} / 天</small>
                   </div>
 
                   <ReplenishmentMiniGantt
@@ -4359,11 +4381,12 @@ function computeClientReplenishment(sup, {
     };
   }
 
+  const isCyclicPct = sup.unit === '%';
   let daysToWarn = null;
   let daysToCritical = null;
   let daysToExhaustion = null;
 
-  if (latestBalance !== null) {
+  if (latestBalance !== null && !isCyclicPct) {
     if (latestBalance <= criticalThreshold) {
       daysToCritical = 0;
       daysToWarn = 0;
@@ -4378,6 +4401,13 @@ function computeClientReplenishment(sup, {
         ? 0
         : Math.round(Math.max(0, (latestBalance - warnFloor) / projectedDailyBurn) * 100) / 100;
       daysToExhaustion = Math.round(Math.max(0, latestBalance / projectedDailyBurn) * 100) / 100;
+    } else if (latestBalance <= warnThreshold) {
+      daysToWarn = 0;
+    }
+  } else if (latestBalance !== null && isCyclicPct) {
+    if (latestBalance <= criticalThreshold) {
+      daysToCritical = 0;
+      daysToWarn = 0;
     } else if (latestBalance <= warnThreshold) {
       daysToWarn = 0;
     }
@@ -4415,7 +4445,7 @@ function computeClientReplenishment(sup, {
   }
 
   let recommendedTopupQuota = 0;
-  if (latestBalance !== null) {
+  if (latestBalance !== null && !isCyclicPct) {
     const targetSafeStock = Math.max(
       warnThreshold * 1.2,
       criticalThreshold + projectedDailyBurn * targetBufferDays,
