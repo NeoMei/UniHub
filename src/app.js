@@ -641,7 +641,7 @@ export async function buildApp({
             referralSource = referralCode === form.cookieReferralCode ? 'link_cookie' : 'web_register';
           } catch (error) {
             if (error instanceof BillingError && error.code === 'invalid_referral_code') {
-              return renderError(422, '分销码无效或已停用，请核对后重试（若无分销码请留空）。');
+              return renderError(422, '邀请码无效或已停用，请核对后重试（若无邀请码请留空）。');
             }
             throw error;
           }
@@ -777,7 +777,7 @@ export async function buildApp({
             referralSource = referralCode === form.cookieReferralCode ? 'link_cookie' : 'web_register';
           } catch (error) {
             if (error instanceof BillingError && error.code === 'invalid_referral_code') {
-              return renderSourceError(422, '分销码无效或已停用，请核对后重试（若无分销码请留空）。');
+              return renderSourceError(422, '邀请码无效或已停用，请核对后重试（若无邀请码请留空）。');
             }
             throw error;
           }

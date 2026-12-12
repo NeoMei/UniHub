@@ -781,7 +781,7 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
     ctx.fillStyle = '#142B35';
     ctx.font = 'bold 24px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`专属分销码：${code}`, cardW / 2, qrY + qrSize + 56);
+    ctx.fillText(`邀请码：${code}`, cardW / 2, qrY + qrSize + 56);
 
     ctx.fillStyle = '#536D77';
     ctx.font = '18px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
