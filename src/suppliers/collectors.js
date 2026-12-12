@@ -1,0 +1,690 @@
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
+
+function rfc3986Encode(str) {
+  return encodeURIComponent(String(str)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function sha256Hex(content) {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+function hmacSha256(key, data, encoding) {
+  const mac = createHmac('sha256', key).update(data, 'utf8');
+  return encoding ? mac.digest(encoding) : mac.digest();
+}
+
+function parseCleanNumber(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const cleaned = raw.replace(/,/g, '').trim();
+    if (!cleaned) return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function readDotPath(obj, dotPath) {
+  if (!obj || typeof dotPath !== 'string' || !dotPath.trim()) return undefined;
+  const segments = dotPath.trim().split('.').filter(Boolean);
+  let cur = obj;
+  for (const seg of segments) {
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = cur[seg];
+  }
+  return cur;
+}
+
+function isBlockedPrivateIp(host, allowLoopback = false) {
+  const ipVersion = isIP(host);
+  if (!ipVersion) return false;
+  if (host === '169.254.169.254' || host.startsWith('169.254.')) return true;
+  if (host === '0.0.0.0' || host === '::') return true;
+  if (host === '127.0.0.1' || host === '::1' || host.startsWith('127.')) {
+    return !allowLoopback;
+  }
+  if (
+    host.startsWith('10.')
+    || host.startsWith('192.168.')
+    || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    || /^f[cd][0-9a-f]{2}:/i.test(host)
+    || /^fe80:/i.test(host)
+  ) {
+    return !allowLoopback;
+  }
+  return false;
+}
+
+export function validateProbeUrl(rawUrl, { allowLoopback = false } = {}) {
+  if (!rawUrl || !URL.canParse(rawUrl)) {
+    throw new Error('invalid_probe_url');
+  }
+  const parsed = new URL(rawUrl);
+  if (parsed.username || parsed.password) {
+    throw new Error('probe_url_credentials_forbidden');
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (hostname === 'metadata.google.internal' || hostname === 'metadata') {
+    throw new Error('probe_url_ssrf_blocked');
+  }
+  if (isBlockedPrivateIp(hostname, allowLoopback)) {
+    throw new Error('probe_url_private_ip_blocked');
+  }
+  if (parsed.protocol !== 'https:') {
+    const isLocal = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
+    if (!allowLoopback || !isLocal || parsed.protocol !== 'http:') {
+      throw new Error('probe_url_https_required');
+    }
+  }
+  return parsed.href;
+}
+
+/**
+ * 1. Aliyun Official BssOpenApi (2017-12-14)
+ * Queries QueryAccountBalance and optionally QueryResourcePackageInstances.
+ */
+export async function queryAliyunBssBalance({
+  accessKeyId,
+  accessKeySecret,
+  endpoint = 'https://bssopenapi.aliyuncs.com',
+  queryResourcePackages = true,
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  if (!accessKeyId || !accessKeySecret) {
+    throw new Error('missing_aliyun_bss_credentials');
+  }
+
+  async function callRpc(action, extraParams = {}) {
+    const params = {
+      Action: action,
+      Format: 'JSON',
+      Version: '2017-12-14',
+      AccessKeyId: accessKeyId,
+      SignatureMethod: 'HMAC-SHA1',
+      Timestamp: now.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      SignatureVersion: '1.0',
+      SignatureNonce: randomUUID(),
+      ...extraParams,
+    };
+    const canonicalized = Object.keys(params)
+      .sort()
+      .map((k) => `${rfc3986Encode(k)}=${rfc3986Encode(params[k])}`)
+      .join('&');
+    const stringToSign = `POST&${rfc3986Encode('/')}&${rfc3986Encode(canonicalized)}`;
+    const signature = createHmac('sha1', `${accessKeySecret}&`).update(stringToSign, 'utf8').digest('base64');
+    const body = `${canonicalized}&Signature=${rfc3986Encode(signature)}`;
+
+    const base = endpoint.replace(/\/+$/, '');
+    const resp = await fetchImpl(`${base}/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+      signal: AbortSignal.timeout(15_000),
+    });
+    const json = await resp.json().catch(() => null);
+    if (!resp.ok || !json || (json.Success === false && json.Code !== '200')) {
+      const code = json?.Code || `HTTP_${resp.status}`;
+      const msg = json?.Message || 'Aliyun BssOpenApi query failed';
+      throw new Error(`aliyun_bss_${code}: ${msg}`);
+    }
+    return json;
+  }
+
+  const balJson = await callRpc('QueryAccountBalance');
+  const data = balJson?.Data ?? {};
+  const available = parseCleanNumber(data.AvailableAmount ?? data.AvailableCashAmount);
+  if (available === null) {
+    throw new Error('aliyun_bss_missing_available_amount');
+  }
+
+  const extra = {
+    currency: data.Currency || 'CNY',
+    availableCashAmount: parseCleanNumber(data.AvailableCashAmount) ?? available,
+    creditAmount: parseCleanNumber(data.CreditAmount) ?? 0,
+  };
+
+  if (queryResourcePackages) {
+    try {
+      const pkgJson = await callRpc('QueryResourcePackageInstances', { PageNum: '1', PageSize: '50' });
+      const instances = pkgJson?.Data?.Instances?.Instance;
+      if (Array.isArray(instances)) {
+        const active = instances.filter((inst) => inst.Status === 'Available');
+        extra.activeResourcePackagesCount = active.length;
+        if (active.length > 0) {
+          const sortedExpiry = active
+            .map((inst) => inst.ExpiryTime)
+            .filter(Boolean)
+            .sort();
+          extra.earliestPackageExpiry = sortedExpiry[0] || null;
+          extra.packagesPreview = active.slice(0, 4).map((inst) => ({
+            code: inst.PackageType || inst.CommodityCode || 'package',
+            remaining: inst.RemainingAmount,
+            total: inst.TotalAmount,
+            unit: inst.RemainingAmountUnit || '',
+            expiryTime: inst.ExpiryTime || null,
+          }));
+        }
+      }
+    } catch {
+      // Resource package query is best-effort enrichment; cash balance remains authoritative.
+    }
+  }
+
+  return {
+    balance: available,
+    unit: extra.currency,
+    extra,
+  };
+}
+
+/**
+ * 2. Volcengine Official Billing V4 OpenAPI (QueryBalanceAcct 2022-01-01)
+ */
+export async function queryVolcengineBillingBalance({
+  accessKeyId,
+  accessKeySecret,
+  endpoint = 'https://open.volcengineapi.com',
+  region = 'cn-beijing',
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  if (!accessKeyId || !accessKeySecret) {
+    throw new Error('missing_volcengine_billing_credentials');
+  }
+
+  const iso = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const shortDate = iso.slice(0, 8);
+  const service = 'billing';
+  const query = 'Action=QueryBalanceAcct&Version=2022-01-01';
+  const parsedUrl = new URL(endpoint);
+  const host = parsedUrl.host;
+  const emptyBodyHash = sha256Hex('');
+
+  const canonicalHeaders = `host:${host}\nx-content-sha256:${emptyBodyHash}\nx-date:${iso}\n`;
+  const signedHeaders = 'host;x-content-sha256;x-date';
+  const canonicalRequest = ['GET', '/', query, canonicalHeaders, signedHeaders, emptyBodyHash].join('\n');
+
+  const credentialScope = `${shortDate}/${region}/${service}/request`;
+  const stringToSign = ['HMAC-SHA256', iso, credentialScope, sha256Hex(canonicalRequest)].join('\n');
+
+  const kDate = hmacSha256(accessKeySecret, shortDate);
+  const kRegion = hmacSha256(kDate, region);
+  const kService = hmacSha256(kRegion, service);
+  const kSigning = hmacSha256(kService, 'request');
+  const signature = hmacSha256(kSigning, stringToSign, 'hex');
+
+  const authorization = `HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  const url = `${endpoint.replace(/\/+$/, '')}/?${query}`;
+
+  const resp = await fetchImpl(url, {
+    method: 'GET',
+    headers: {
+      Host: host,
+      'X-Date': iso,
+      'X-Content-Sha256': emptyBodyHash,
+      Authorization: authorization,
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  const json = await resp.json().catch(() => null);
+  const errObj = json?.ResponseMetadata?.Error;
+  if (!resp.ok || !json || errObj) {
+    const code = errObj?.Code || `HTTP_${resp.status}`;
+    const msg = errObj?.Message || 'Volcengine QueryBalanceAcct failed';
+    throw new Error(`volcengine_billing_${code}: ${msg}`);
+  }
+
+  const result = json.Result ?? {};
+  const available = parseCleanNumber(result.AvailableBalance);
+  if (available === null) {
+    throw new Error('volcengine_billing_missing_available_balance');
+  }
+  const arrears = parseCleanNumber(result.ArrearsBalance) ?? 0;
+  const netBalance = arrears > 0 && available <= 0 ? -arrears : available;
+
+  return {
+    balance: netBalance,
+    unit: result.Currency || 'CNY',
+    extra: {
+      accountId: result.AccountID ?? null,
+      availableBalance: available,
+      cashBalance: parseCleanNumber(result.CashBalance) ?? available,
+      arrearsBalance: arrears,
+      creditLimit: parseCleanNumber(result.CreditLimit) ?? 0,
+      freezeAmount: parseCleanNumber(result.FreezeAmount) ?? 0,
+      currency: result.Currency || 'CNY',
+    },
+  };
+}
+
+/**
+ * 3. Tencent Cloud Official Billing TC3-HMAC-SHA256 (DescribeAccountBalance 2018-07-09)
+ */
+export async function queryTencentBillingBalance({
+  secretId,
+  secretKey,
+  accessKeyId,
+  accessKeySecret,
+  endpoint = 'https://billing.tencentcloudapi.com',
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  const sid = secretId || accessKeyId;
+  const skey = secretKey || accessKeySecret;
+  if (!sid || !skey) throw new Error('missing_tencent_billing_credentials');
+
+  const timestamp = Math.floor(now.getTime() / 1000);
+  const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
+  const service = 'billing';
+  const parsedUrl = new URL(endpoint);
+  const host = parsedUrl.host;
+  const payload = '{}';
+  const hashedPayload = sha256Hex(payload);
+  const contentType = 'application/json; charset=utf-8';
+
+  const canonicalHeaders = `content-type:${contentType}\nhost:${host}\nx-tc-action:describeaccountbalance\n`;
+  const signedHeaders = 'content-type;host;x-tc-action';
+  const canonicalRequest = ['POST', '/', '', canonicalHeaders, signedHeaders, hashedPayload].join('\n');
+  const credentialScope = `${date}/${service}/tc3_request`;
+  const stringToSign = ['TC3-HMAC-SHA256', String(timestamp), credentialScope, sha256Hex(canonicalRequest)].join('\n');
+
+  const kDate = hmacSha256(`TC3${skey}`, date);
+  const kService = hmacSha256(kDate, service);
+  const kSigning = hmacSha256(kService, 'tc3_request');
+  const signature = hmacSha256(kSigning, stringToSign, 'hex');
+
+  const authorization = `TC3-HMAC-SHA256 Credential=${sid}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  const resp = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': contentType,
+      Host: host,
+      'X-TC-Action': 'DescribeAccountBalance',
+      'X-TC-Version': '2018-07-09',
+      'X-TC-Timestamp': String(timestamp),
+      Authorization: authorization,
+    },
+    body: payload,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = await resp.json().catch(() => null);
+  const errObj = json?.Response?.Error;
+  if (!resp.ok || !json?.Response || errObj) {
+    throw new Error(`tencent_billing_${errObj?.Code || resp.status}: ${errObj?.Message || 'query failed'}`);
+  }
+  const cents = parseCleanNumber(json.Response.RealBalance ?? json.Response.Balance);
+  if (cents === null) throw new Error('tencent_billing_missing_balance');
+  return {
+    balance: cents / 100,
+    unit: 'CNY',
+    extra: {
+      realBalanceYuan: cents / 100,
+      oweAmountYuan: (parseCleanNumber(json.Response.OweAmount) ?? 0) / 100,
+    },
+  };
+}
+
+/**
+ * 4. Baidu Intelligent Cloud Official BCE V1 Finance API (/v1/finance/cash/balance)
+ */
+export async function queryBaiduBceBalance({
+  accessKeyId,
+  accessKeySecret,
+  endpoint = 'https://billing.baidubce.com',
+  fetchImpl = fetch,
+  now = new Date(),
+}) {
+  if (!accessKeyId || !accessKeySecret) throw new Error('missing_baidu_bce_credentials');
+  const timestamp = now.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const pathStr = '/v1/finance/cash/balance';
+  const host = new URL(endpoint).host;
+  const authStringPrefix = `bce-auth-v1/${accessKeyId}/${timestamp}/1800`;
+  const signingKey = hmacSha256(accessKeySecret, authStringPrefix, 'hex');
+  const canonicalRequest = ['POST', pathStr, '', `host:${rfc3986Encode(host)}`].join('\n');
+  const signature = hmacSha256(signingKey, canonicalRequest, 'hex');
+  const authorization = `${authStringPrefix}/host/${signature}`;
+
+  const resp = await fetchImpl(`${endpoint.replace(/\/+$/, '')}${pathStr}`, {
+    method: 'POST',
+    headers: {
+      Host: host,
+      'Content-Type': 'application/json',
+      Authorization: authorization,
+    },
+    body: '{}',
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json) {
+    throw new Error(`baidu_bce_HTTP_${resp.status}: ${json?.message || 'query failed'}`);
+  }
+  const bal = parseCleanNumber(json.balance ?? json.cashBalance);
+  if (bal === null) throw new Error('baidu_bce_missing_balance');
+  return {
+    balance: bal,
+    unit: 'CNY',
+    extra: { cashBalance: bal },
+  };
+}
+
+/**
+ * 5. DeepSeek Official Balance API (GET https://api.deepseek.com/user/balance)
+ */
+export async function queryDeepSeekOfficialBalance({
+  apiKey,
+  endpoint = 'https://api.deepseek.com/user/balance',
+  preferredCurrency = 'CNY',
+  fetchImpl = fetch,
+}) {
+  if (!apiKey) throw new Error('missing_deepseek_api_key');
+  const resp = await fetchImpl(endpoint, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json || !Array.isArray(json.balance_infos)) {
+    throw new Error(`deepseek_balance_HTTP_${resp.status}`);
+  }
+  const info = json.balance_infos.find((b) => b.currency === preferredCurrency)
+    || json.balance_infos.find((b) => b.currency === 'CNY')
+    || json.balance_infos[0];
+  if (!info) throw new Error('deepseek_balance_currency_not_found');
+  const total = parseCleanNumber(info.total_balance);
+  if (total === null) throw new Error('deepseek_balance_invalid_number');
+  return {
+    balance: total,
+    unit: info.currency || preferredCurrency,
+    extra: {
+      isAvailable: Boolean(json.is_available),
+      toppedUpBalance: parseCleanNumber(info.topped_up_balance) ?? 0,
+      grantedBalance: parseCleanNumber(info.granted_balance) ?? 0,
+      currency: info.currency || preferredCurrency,
+    },
+  };
+}
+
+/**
+ * 6. Moonshot / Kimi Official Balance API (GET https://api.moonshot.cn/v1/users/me/balance)
+ */
+export async function queryMoonshotOfficialBalance({
+  apiKey,
+  endpoint = 'https://api.moonshot.cn/v1/users/me/balance',
+  fetchImpl = fetch,
+}) {
+  if (!apiKey) throw new Error('missing_moonshot_api_key');
+  const resp = await fetchImpl(endpoint, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.data) {
+    throw new Error(`moonshot_balance_HTTP_${resp.status}`);
+  }
+  const avail = parseCleanNumber(json.data.available_balance);
+  if (avail === null) throw new Error('moonshot_balance_missing');
+  return {
+    balance: avail,
+    unit: 'CNY',
+    extra: {
+      availableBalance: avail,
+      cashBalance: parseCleanNumber(json.data.cash_balance) ?? 0,
+      voucherBalance: parseCleanNumber(json.data.voucher_balance) ?? 0,
+    },
+  };
+}
+
+/**
+ * 7. OpenRouter Official Credits API (GET https://openrouter.ai/api/v1/credits)
+ */
+export async function queryOpenRouterOfficialBalance({
+  apiKey,
+  endpoint = 'https://openrouter.ai/api/v1/credits',
+  fetchImpl = fetch,
+}) {
+  if (!apiKey) throw new Error('missing_openrouter_api_key');
+  const resp = await fetchImpl(endpoint, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json?.data) {
+    throw new Error(`openrouter_credits_HTTP_${resp.status}`);
+  }
+  const totalCredits = parseCleanNumber(json.data.total_credits);
+  const totalUsage = parseCleanNumber(json.data.total_usage) ?? 0;
+  if (totalCredits === null) throw new Error('openrouter_credits_missing');
+  return {
+    balance: Math.max(0, totalCredits - totalUsage),
+    unit: 'USD',
+    extra: { totalCredits, totalUsage },
+  };
+}
+
+/**
+ * 8. Universal Custom HTTP JSONPath Probe (for hosted paid MCPs & 3rd-party APIs)
+ */
+export async function queryCustomHttpProbeBalance({
+  config = {},
+  credentials = {},
+  allowLoopback = false,
+  fetchImpl = fetch,
+}) {
+  const safeUrl = validateProbeUrl(config.url, { allowLoopback });
+  const method = String(config.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
+  const headers = { Accept: 'application/json' };
+  const secret = credentials.apiKey || credentials.adminToken || credentials.pat || '';
+  const targetUrl = new URL(safeUrl);
+
+  if (secret) {
+    if (config.authQueryParam) {
+      targetUrl.searchParams.set(config.authQueryParam, secret);
+    } else {
+      const headerName = config.authHeader || 'Authorization';
+      const prefix = config.authPrefix !== undefined ? config.authPrefix : (headerName.toLowerCase() === 'authorization' ? 'Bearer ' : '');
+      headers[headerName] = `${prefix}${secret}`;
+    }
+  }
+  if (method === 'POST') headers['Content-Type'] = 'application/json';
+
+  const resp = await fetchImpl(targetUrl.href, {
+    method,
+    headers,
+    ...(method === 'POST' ? { body: config.requestBody ? JSON.stringify(config.requestBody) : '{}' } : {}),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json || typeof json !== 'object') {
+    throw new Error(`custom_probe_HTTP_${resp.status}`);
+  }
+
+  let balance = null;
+  if (config.balancePath) {
+    balance = parseCleanNumber(readDotPath(json, config.balancePath));
+  } else if (config.limitPath && config.usedPath) {
+    const limitVal = parseCleanNumber(readDotPath(json, config.limitPath));
+    const usedVal = parseCleanNumber(readDotPath(json, config.usedPath)) ?? 0;
+    if (limitVal !== null) balance = Math.max(0, limitVal - usedVal);
+  }
+  if (balance === null) {
+    throw new Error('custom_probe_balance_path_not_found');
+  }
+  return {
+    balance,
+    extra: { probedUrl: targetUrl.origin + targetUrl.pathname },
+  };
+}
+
+/**
+ * 9. Fetch LLMRouter Native Channel Snapshot via Scoped PAT (channel:read [+ channel:operate])
+ */
+export async function fetchLlmRouterChannelsSnapshot({
+  baseUrl,
+  pat,
+  userId,
+  refreshChannelIds = [],
+  fetchImpl = fetch,
+}) {
+  if (!baseUrl || !pat) return null;
+  const root = baseUrl.replace(/\/+$/, '');
+  const headers = {
+    Authorization: `Bearer ${pat}`,
+    Accept: 'application/json',
+    ...(userId ? { 'New-Api-User': String(userId) } : {}),
+  };
+
+  for (const chId of refreshChannelIds) {
+    if (!Number.isInteger(chId) || chId <= 0) continue;
+    await fetchImpl(`${root}/api/channel/update_balance/${chId}`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(20_000),
+    }).catch(() => {});
+  }
+
+  const [listResp, statusResp] = await Promise.all([
+    fetchImpl(`${root}/api/channel/?p=1&page_size=200`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(15_000),
+    }),
+    fetchImpl(`${root}/api/status`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => null),
+  ]);
+
+  if (!listResp.ok) {
+    throw new Error(`llmrouter_pat_HTTP_${listResp.status}`);
+  }
+  const listJson = await listResp.json().catch(() => null);
+  const items = Array.isArray(listJson?.data?.items)
+    ? listJson.data.items
+    : Array.isArray(listJson?.data)
+      ? listJson.data
+      : null;
+  if (!items) {
+    throw new Error('llmrouter_pat_invalid_channel_list');
+  }
+
+  let quotaPerUnit = 500_000;
+  let usdExchangeRate = 7.2;
+  if (statusResp?.ok) {
+    const stJson = await statusResp.json().catch(() => null);
+    const qpu = parseCleanNumber(stJson?.data?.quota_per_unit);
+    const fx = parseCleanNumber(stJson?.data?.usd_exchange_rate ?? stJson?.data?.price);
+    if (qpu && qpu > 0) quotaPerUnit = qpu;
+    if (fx && fx > 0) usdExchangeRate = fx;
+  }
+
+  return {
+    quotaPerUnit,
+    usdExchangeRate,
+    channels: items.map((ch) => ({
+      id: Number(ch.id),
+      name: String(ch.name ?? `#${ch.id}`),
+      type: Number(ch.type ?? 0),
+      status: Number(ch.status ?? 0), // 1=enabled, 2=manual_disabled, 3=auto_disabled
+      balanceUsd: parseCleanNumber(ch.balance) ?? 0,
+      balanceDetail: ch.balance_detail ?? null,
+      balanceUpdatedTime: Number(ch.balance_updated_time ?? 0),
+      usedQuota: parseCleanNumber(ch.used_quota) ?? 0,
+      models: typeof ch.models === 'string' ? ch.models.split(',').map((s) => s.trim()).filter(Boolean) : [],
+      autoDisabledReason: ch.other_info?.admin_reason || ch.channel_info?.auto_disabled_reason || ch.reason || '',
+    })),
+  };
+}
+
+/**
+ * 10. Fetch APIRouter Native Provider & Key Quota Snapshot (zero changes to APIRouter)
+ */
+export async function fetchApiRouterProvidersSnapshot({
+  baseUrl,
+  adminToken,
+  refreshQuotas = false,
+  fetchImpl = fetch,
+}) {
+  if (!baseUrl || !adminToken) return null;
+  const root = baseUrl.replace(/\/+$/, '');
+  const headers = {
+    'X-APIRouter-Admin-Token': adminToken,
+    Accept: 'application/json',
+  };
+
+  if (refreshQuotas) {
+    await fetchImpl(`${root}/api/admin/quotas/probe`, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(20_000),
+    }).catch(() => {});
+  }
+
+  const resp = await fetchImpl(`${root}/api/admin/overview`, {
+    method: 'GET',
+    headers,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!resp.ok) {
+    throw new Error(`apirouter_admin_HTTP_${resp.status}`);
+  }
+  const json = await resp.json().catch(() => null);
+  if (!json || !Array.isArray(json.providers)) {
+    throw new Error('apirouter_admin_invalid_overview');
+  }
+  return {
+    providers: json.providers,
+    keys: Array.isArray(json.keys) ? json.keys : [],
+    routes: Array.isArray(json.routes) ? json.routes : [],
+    analytics: json.analytics ?? null,
+  };
+}
+
+/**
+ * Extracts a numeric quota from APIRouter's ProviderKey.remainingQuota JSON payload
+ * (e.g. Shibo /bid/account/resources responses).
+ */
+export function extractNumericRemainingFromQuotaJson(quotaJson, customPath = '') {
+  if (quotaJson == null) return null;
+  if (typeof quotaJson === 'number' || typeof quotaJson === 'string') {
+    return parseCleanNumber(quotaJson);
+  }
+  if (typeof quotaJson !== 'object') return null;
+
+  if (customPath) {
+    const val = parseCleanNumber(readDotPath(quotaJson, customPath));
+    if (val !== null) return val;
+  }
+
+  const candidateKeys = [
+    'remainingCount', 'remainCount', 'remainingQuota', 'remainQuota',
+    'remaining', 'surplus', 'surplusCount', 'availableCount',
+    'available', 'leftCount', 'balance', 'totalRemaining', 'quota',
+  ];
+  for (const key of candidateKeys) {
+    if (Object.hasOwn(quotaJson, key)) {
+      const val = parseCleanNumber(quotaJson[key]);
+      if (val !== null) return val;
+    }
+  }
+  if (Array.isArray(quotaJson.resources)) {
+    let sum = 0;
+    let matched = 0;
+    for (const item of quotaJson.resources) {
+      const v = extractNumericRemainingFromQuotaJson(item);
+      if (v !== null) {
+        sum += v;
+        matched++;
+      }
+    }
+    if (matched > 0) return sum;
+  }
+  return null;
+}

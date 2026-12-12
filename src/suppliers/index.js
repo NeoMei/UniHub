@@ -1,0 +1,246 @@
+import { sendBillingError } from '../billing/errors.js';
+import { isUuid } from '../database.js';
+import {
+  ackSupplierAlertEvent,
+  createSupplierAccount,
+  getSupplierAlertSettings,
+  listSupplierAlertEvents,
+  listSupplierSnapshots,
+  listSupplierTopups,
+  readSuppliersDashboard,
+  recordSupplierTopup,
+  runSupplierMonitoringCycle,
+  sendTestSupplierAlertEmail,
+  updateSupplierAccount,
+  updateSupplierAlertSettings,
+  updateSupplierTopupInvoice,
+} from './service.js';
+
+export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOperator, config) {
+  const {
+    region,
+    currency,
+    origin,
+    sessionKey,
+    routerAdminConfig = {},
+    apiRouterAdminConfig = {},
+    fxRates = null,
+    supplierMailConfig = {},
+    allowLoopbackProbes = false,
+    sendMailTransport = null,
+    supplierFetchImpl = fetch,
+  } = config;
+
+  app.get('/api/admin/suppliers', auth, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    reply.header('cache-control', 'no-store');
+    try {
+      return await readSuppliersDashboard(pool, { region, currency });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  const jsonWrite = { ...write, bodyLimit: 32_768 };
+
+  app.post('/api/admin/suppliers', jsonWrite, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const supplier = await createSupplierAccount(pool, {
+        sessionKey,
+        input: request.body ?? {},
+      });
+      return reply.code(201).send({ supplier });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.patch('/api/admin/suppliers/:supplierId', jsonWrite, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const supplier = await updateSupplierAccount(pool, {
+        supplierId: request.params.supplierId,
+        sessionKey,
+        input: request.body ?? {},
+      });
+      return { supplier };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/sync-all', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      return await runSupplierMonitoringCycle(pool, {
+        region,
+        currency,
+        sessionKey,
+        origin,
+        routerAdminConfig,
+        apiRouterAdminConfig,
+        fxRates,
+        envMailConfig: supplierMailConfig,
+        refreshGatewayBalances: request.body?.refreshGatewayBalances !== false,
+        allowLoopbackProbes,
+        sendMailTransport,
+        fetchImpl: supplierFetchImpl,
+      });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/:supplierId/sync', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    const { supplierId } = request.params;
+    if (!isUuid(supplierId)) return reply.code(400).send({ error: 'invalid_supplier_id' });
+    try {
+      const res = await runSupplierMonitoringCycle(pool, {
+        region,
+        currency,
+        sessionKey,
+        origin,
+        routerAdminConfig,
+        apiRouterAdminConfig,
+        fxRates,
+        envMailConfig: supplierMailConfig,
+        supplierId,
+        refreshGatewayBalances: true,
+        allowLoopbackProbes,
+        sendMailTransport,
+        fetchImpl: supplierFetchImpl,
+      });
+      return { supplier: res.suppliers[0] ?? null, checkedAt: res.checkedAt };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.get('/api/admin/suppliers/:supplierId/snapshots', auth, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const snapshots = await listSupplierSnapshots(pool, request.params.supplierId, {
+        days: request.query?.days,
+      });
+      return { snapshots };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.get('/api/admin/suppliers/topups', auth, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const topups = await listSupplierTopups(pool, {
+        category: request.query?.category,
+        supplierId: request.query?.supplierId,
+        invoiceStatus: request.query?.invoiceStatus,
+        limit: request.query?.limit,
+      });
+      return { topups };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/:supplierId/topups', jsonWrite, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const result = await recordSupplierTopup(pool, {
+        supplierId: request.params.supplierId,
+        operatorUserId: request.auth.userId,
+        currency,
+        sessionKey,
+        origin,
+        envMailConfig: supplierMailConfig,
+        sendMailTransport,
+        fetchImpl: supplierFetchImpl,
+        input: request.body ?? {},
+      });
+      return reply.code(201).send(result);
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.patch('/api/admin/suppliers/topups/:topupId', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const topup = await updateSupplierTopupInvoice(pool, {
+        topupId: request.params.topupId,
+        invoiceStatus: request.body?.invoiceStatus,
+        externalRef: request.body?.externalRef,
+      });
+      return { topup };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.get('/api/admin/suppliers/alert-settings', auth, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const alertSettings = await getSupplierAlertSettings(pool);
+      return { alertSettings };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.put('/api/admin/suppliers/alert-settings', jsonWrite, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const alertSettings = await updateSupplierAlertSettings(pool, {
+        sessionKey,
+        operatorUserId: request.auth.userId,
+        input: request.body ?? {},
+      });
+      return { alertSettings };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/alert-settings/test', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      return await sendTestSupplierAlertEmail(pool, {
+        sessionKey,
+        origin,
+        envMailConfig: supplierMailConfig,
+        sendMailTransport,
+        fetchImpl: supplierFetchImpl,
+      });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.get('/api/admin/suppliers/alerts', auth, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const events = await listSupplierAlertEvents(pool, {
+        category: request.query?.category,
+        limit: request.query?.limit,
+      });
+      return { events };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/alerts/:eventId/ack', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const event = await ackSupplierAlertEvent(pool, {
+        eventId: request.params.eventId,
+        operatorUserId: request.auth.userId,
+      });
+      return { event };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+}

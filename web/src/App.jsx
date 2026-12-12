@@ -22,6 +22,7 @@ import { OperatorUsersPage, OperatorBillingPage } from './pages/OperatorDirector
 import { operatorLoginQuery } from '../../src/integrations/operator-paths.js';
 import { AdminOverviewPage, AdminReconciliationPage, AdminSubsystemsPage, AdminPaymentsPage } from './pages/AdminOperations.jsx';
 import { AdminAffiliatesPage } from './pages/AdminAffiliates.jsx';
+import { AdminSuppliersPage } from './pages/AdminSuppliers.jsx';
 import { InviteClaimPage } from './pages/FocusPages.jsx';
 import { PartnerConsolePage, PartnerLandingPage } from './pages/PartnerPages.jsx';
 import { ProfilePage } from './pages/ProfilePage.jsx';
@@ -202,7 +203,7 @@ export default function App({ initialPage, location = window.location }) {
     };
     const pages = {
       overview: AdminOverviewPage, enterprises: AdminEnterprisesPage, apps: AdminApplicationsPage, products: AdminProductsPage,
-      routes: AdminPricingPage, affiliates: AdminAffiliatesPage, reconciliation: AdminReconciliationPage,
+      routes: AdminPricingPage, suppliers: AdminSuppliersPage, affiliates: AdminAffiliatesPage, reconciliation: AdminReconciliationPage,
       subsystems: AdminSubsystemsPage, users: OperatorUsersPage, billing: OperatorBillingPage, payments: AdminPaymentsPage,
     };
     const Page = pages[page];

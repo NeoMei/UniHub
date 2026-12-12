@@ -182,11 +182,13 @@ function Overview({ session, onNavigate }) {
   const shortcuts = [
     ['/admin/apps', '接入应用管理', '回调与运营授权'],
     ['/admin/pricing', '模型路由与售价', 'LLMRouter 模型与 APIRouter API 定价'],
+    ['/admin/suppliers', '供货商额度与充值', 'LLM 模型与 API/MCP 供货商水位'],
     ['/admin/affiliates', '分销与提现', '合伙人管理与人工打款审核'],
     [subsystemsPath, '子系统对接', 'Logto、LLMRouter、APIRouter 与 Lago'],
     [paymentsPath, '支付渠道配置', session.region === 'us' ? 'Stripe 收款配置' : '微信支付与支付宝'],
   ];
   const tasks = [
+    [stats?.suppliersAlertCount, '上游供货商额度待充值预警', '/admin/suppliers'],
     [affiliate.data?.pendingWithdrawalCount, '分销合伙人提现待打款', '/admin/affiliates'],
     [stats?.reconcilingHoldsCount, '预扣等待网关证据', reconciliationPath],
     [stats?.failedLagoSyncsCount, 'Lago 出账失败', reconciliationPath],
@@ -426,7 +428,7 @@ function Subsystems({ session, onNavigate }) {
           {probe.busy ? '正在探测…' : '测试 OIDC 发现'}</button></div>
         <Feedback state={probe} />
       </Panel>
-      <Panel title="LLMRouter" note="模型网关与计量版本" action={<Link href="/admin/pricing?gateway=llmrouter" onNavigate={onNavigate}>管理模型路由与售价</Link>}>
+      <Panel title="LLMRouter" note="模型网关与计量版本" action={<div className="ops-actions"><Link href="/admin/suppliers" onNavigate={onNavigate}>查看供货商额度</Link><Link href="/admin/pricing?gateway=llmrouter" onNavigate={onNavigate}>管理模型路由与售价</Link></div>}>
         <Fields entries={[
           ['内网管理端点', data?.router.adminEndpoint], ['兼容 gateway_version', data?.router.versions?.join('、') || null],
           ['管理凭据 / 计费凭据', `${mount(data?.router.tokenMounted)} / ${mount(data?.router.billingTokenMounted)}`],
@@ -435,7 +437,7 @@ function Subsystems({ session, onNavigate }) {
         ]} />
       </Panel>
     </div>
-    {data?.apirouter && <Panel title="APIRouter" note="三方 API 接口网关与动态倍率计量" action={<Link href="/admin/pricing?gateway=apirouter" onNavigate={onNavigate}>管理 API 路由与售价</Link>}>
+    {data?.apirouter && <Panel title="APIRouter" note="三方 API 接口网关与动态倍率计量" action={<div className="ops-actions"><Link href="/admin/suppliers" onNavigate={onNavigate}>查看供货商额度</Link><Link href="/admin/pricing?gateway=apirouter" onNavigate={onNavigate}>管理 API 路由与售价</Link></div>}>
       <Fields entries={[
         ['内网管理端点', data.apirouter.adminEndpoint],
         ['状态探测端点', data.apirouter.statusEndpoint],

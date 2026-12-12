@@ -1,0 +1,1196 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import Fastify from 'fastify';
+import {
+  extractNumericRemainingFromQuotaJson,
+  fetchApiRouterProvidersSnapshot,
+  fetchLlmRouterChannelsSnapshot,
+  queryAliyunBssBalance,
+  queryBaiduBceBalance,
+  queryCustomHttpProbeBalance,
+  queryDeepSeekOfficialBalance,
+  queryMoonshotOfficialBalance,
+  queryOpenRouterOfficialBalance,
+  queryTencentBillingBalance,
+  queryVolcengineBillingBalance,
+  validateProbeUrl,
+} from '../src/suppliers/collectors.js';
+import { buildCredentialsHint, sealSupplierSecret, unsealSupplierSecret } from '../src/suppliers/crypto.js';
+import { registerAdminSupplierRoutes } from '../src/suppliers/index.js';
+import { dispatchSupplierAlertEmail, parseAlertRecipients } from '../src/suppliers/mailer.js';
+import { adminGroups, adminRoute } from '../web/src/lib/admin-navigation.js';
+import { isOperatorPath } from '../src/integrations/operator-paths.js';
+
+const { renderPage } = await import('../web/dist/server/entry-server.cjs');
+
+/**
+ * In-memory PostgreSQL pool implementing exact SQL semantics of
+ * migrations/018_supplier_monitoring.sql + credit_holds for fast, deterministic testing.
+ */
+function createSupplierMemoryPool() {
+  const suppliers = new Map(); // id -> row
+  const topups = new Map(); // id -> row
+  const snapshots = [];
+  const alertEvents = new Map(); // id -> row
+  const settledHolds = [];
+  const users = new Map();
+  let alertSettings = null;
+
+  return {
+    state: { suppliers, topups, snapshots, alertEvents, settledHolds, users },
+    seedUser(id, name, email) {
+      users.set(id, { id, name, email });
+    },
+    seedSettledHold({ settledAt = new Date(), settledUnits = '1000000', routeId, modelId, qty = 1, officialAmount = null }) {
+      settledHolds.push({
+        status: 'settled',
+        settled_at: settledAt,
+        settled_units: settledUnits,
+        pricing_snapshot: { routeId, modelId },
+        official_amount_json: officialAmount != null ? { amount: String(officialAmount), actualQty: qty } : { actualQty: qty },
+        base_amount_json: officialAmount != null ? { amount: String(officialAmount) } : {},
+        actual_usage_json: { routeId, modelId, qty },
+      });
+    },
+    async connect() {
+      return {
+        query: (sql, params) => this.query(sql, params),
+        release() {},
+      };
+    },
+    async query(rawSql, params = []) {
+      const sql = rawSql.replace(/\s+/g, ' ').trim();
+
+      if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes("to_regclass('supplier_accounts')")) {
+        return { rows: [{ present: true }], rowCount: 1 };
+      }
+
+      // Alert settings singleton
+      if (sql.startsWith('INSERT INTO supplier_alert_settings')) {
+        if (!alertSettings) {
+          alertSettings = {
+            singleton: true,
+            enabled: true,
+            recipients: params[0] || 'ffdeml@gmail.com',
+            driver: 'smtp',
+            sender_address: '',
+            sender_name: 'UniHub 供货商额度监控',
+            driver_config_json: {},
+            encrypted_driver_secret: null,
+            secret_hint: null,
+            critical_repeat_minutes: 120,
+            warning_repeat_minutes: 1440,
+            updated_by: null,
+            updated_at: new Date(),
+          };
+        }
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql === 'SELECT * FROM supplier_alert_settings WHERE singleton = true') {
+        return { rows: alertSettings ? [{ ...alertSettings }] : [], rowCount: alertSettings ? 1 : 0 };
+      }
+      if (sql.startsWith('UPDATE supplier_alert_settings SET')) {
+        alertSettings = {
+          ...alertSettings,
+          enabled: params[0],
+          recipients: params[1],
+          driver: params[2],
+          sender_address: params[3],
+          sender_name: params[4],
+          driver_config_json: JSON.parse(params[5]),
+          encrypted_driver_secret: params[6],
+          secret_hint: params[7],
+          critical_repeat_minutes: params[8],
+          warning_repeat_minutes: params[9],
+          updated_by: params[10],
+          updated_at: new Date(),
+        };
+        return { rows: [{ ...alertSettings }], rowCount: 1 };
+      }
+
+      // Supplier accounts
+      if (sql === 'SELECT COUNT(*)::int AS count FROM supplier_accounts') {
+        return { rows: [{ count: suppliers.size }], rowCount: 1 };
+      }
+      if (sql.startsWith('INSERT INTO supplier_accounts')) {
+        const isSeed = params.length === 18;
+        const slug = params[1];
+        for (const existing of suppliers.values()) {
+          if (existing.slug === slug) {
+            if (sql.includes('ON CONFLICT (slug) DO NOTHING')) return { rows: [], rowCount: 0 };
+            const err = new Error('duplicate slug');
+            err.code = '23505';
+            throw err;
+          }
+        }
+        const now = isSeed ? new Date() : params[21];
+        const row = isSeed
+          ? {
+              id: params[0],
+              slug: params[1],
+              name: params[2],
+              category: params[3],
+              subtype: params[4],
+              gateway_scope: params[5],
+              risk_level: params[6],
+              quota_kind: params[7],
+              unit: params[8],
+              collector_type: params[9],
+              collector_config_json: JSON.parse(params[10]),
+              encrypted_credentials: null,
+              credentials_hint: null,
+              subject_note: params[11],
+              recharge_url: params[12],
+              warn_threshold: Number(params[13]),
+              critical_threshold: Number(params[14]),
+              warn_runway_days: Number(params[15]),
+              critical_runway_days: Number(params[16]),
+              warn_expiry_days: Number(params[17]),
+              anchor_balance: 0,
+              anchor_at: now,
+              latest_balance: null,
+              extra_quota_json: {},
+              burn_24h: 0,
+              burn_7d_avg: 0,
+              cost_24h_currency: 0,
+              estimated_runway_days: null,
+              expires_at: null,
+              channels_snapshot_json: [],
+              health_status: 'unconfigured',
+              consecutive_sync_failures: 0,
+              last_synced_at: null,
+              last_sync_error: null,
+              enabled: true,
+              created_at: now,
+              updated_at: now,
+            }
+          : {
+              id: params[0],
+              slug: params[1],
+              name: params[2],
+              category: params[3],
+              subtype: params[4],
+              gateway_scope: params[5],
+              risk_level: params[6],
+              quota_kind: params[7],
+              unit: params[8],
+              collector_type: params[9],
+              collector_config_json: JSON.parse(params[10]),
+              encrypted_credentials: params[11],
+              credentials_hint: params[12],
+              subject_note: params[13],
+              recharge_url: params[14],
+              warn_threshold: Number(params[15]),
+              critical_threshold: Number(params[16]),
+              warn_runway_days: Number(params[17]),
+              critical_runway_days: Number(params[18]),
+              warn_expiry_days: Number(params[19]),
+              anchor_balance: Number(params[20]),
+              anchor_at: params[21],
+              latest_balance: params[22],
+              extra_quota_json: {},
+              burn_24h: 0,
+              burn_7d_avg: 0,
+              cost_24h_currency: 0,
+              estimated_runway_days: params[23],
+              expires_at: params[24],
+              channels_snapshot_json: [],
+              health_status: params[25],
+              consecutive_sync_failures: 0,
+              last_synced_at: null,
+              last_sync_error: null,
+              enabled: params[26],
+              created_at: params[21],
+              updated_at: params[21],
+            };
+        suppliers.set(row.id, row);
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+
+      if (sql.startsWith('SELECT * FROM supplier_accounts')) {
+        let list = [...suppliers.values()];
+        if (sql.includes('WHERE id = $1')) {
+          list = list.filter((s) => s.id === params[0]);
+        } else if (sql.includes('WHERE enabled = true')) {
+          list = list.filter((s) => s.enabled);
+        }
+        list.sort((a, b) => a.created_at - b.created_at);
+        return { rows: list.map((r) => ({ ...r })), rowCount: list.length };
+      }
+
+      if (sql.startsWith('SELECT id, name, category, subtype, health_status')) {
+        const list = [...suppliers.values()].filter((s) => s.enabled);
+        return { rows: list.map((r) => ({ ...r })), rowCount: list.length };
+      }
+
+      if (sql.startsWith('UPDATE supplier_accounts SET latest_balance = $2')) {
+        const row = suppliers.get(params[0]);
+        const updated = {
+          ...row,
+          latest_balance: params[1],
+          extra_quota_json: JSON.parse(params[2]),
+          burn_24h: params[3],
+          burn_7d_avg: params[4],
+          cost_24h_currency: params[5],
+          estimated_runway_days: params[6],
+          channels_snapshot_json: JSON.parse(params[7]),
+          health_status: params[8],
+          consecutive_sync_failures: params[9],
+          last_synced_at: params[10],
+          last_sync_error: params[11],
+          updated_at: params[12],
+        };
+        suppliers.set(row.id, updated);
+        return { rows: [{ ...updated }], rowCount: 1 };
+      }
+
+      if (sql.startsWith('UPDATE supplier_accounts SET name = $2')) {
+        const row = suppliers.get(params[0]);
+        const updated = {
+          ...row,
+          name: params[1],
+          category: params[2],
+          subtype: params[3],
+          gateway_scope: params[4],
+          risk_level: params[5],
+          quota_kind: params[6],
+          unit: params[7],
+          collector_type: params[8],
+          collector_config_json: JSON.parse(params[9]),
+          encrypted_credentials: params[10],
+          credentials_hint: params[11],
+          subject_note: params[12],
+          recharge_url: params[13],
+          warn_threshold: params[14],
+          critical_threshold: params[15],
+          warn_runway_days: params[16],
+          critical_runway_days: params[17],
+          warn_expiry_days: params[18],
+          expires_at: params[19],
+          estimated_runway_days: params[20],
+          health_status: params[21],
+          enabled: params[22],
+          updated_at: params[23],
+        };
+        suppliers.set(row.id, updated);
+        return { rows: [{ ...updated }], rowCount: 1 };
+      }
+
+      if (sql.startsWith('UPDATE supplier_accounts SET anchor_balance = $2')) {
+        const row = suppliers.get(params[0]);
+        const updated = {
+          ...row,
+          anchor_balance: params[1],
+          anchor_at: params[2],
+          latest_balance: params[1],
+          expires_at: params[3],
+          estimated_runway_days: params[4],
+          health_status: params[5],
+          consecutive_sync_failures: 0,
+          last_sync_error: null,
+          last_synced_at: row.last_synced_at || params[2],
+          updated_at: params[2],
+        };
+        suppliers.set(row.id, updated);
+        return { rows: [{ ...updated }], rowCount: 1 };
+      }
+
+      // Settled credit_holds query
+      if (sql.includes('FROM credit_holds WHERE status = \'settled\'')) {
+        const sinceMs = new Date(params[0]).getTime();
+        const matched = settledHolds.filter((h) => new Date(h.settled_at).getTime() >= sinceMs);
+        return { rows: matched, rowCount: matched.length };
+      }
+
+      // Snapshots
+      if (sql.startsWith('INSERT INTO supplier_balance_snapshots')) {
+        snapshots.push({
+          id: snapshots.length + 1,
+          supplier_id: params[0],
+          balance: params[1],
+          burn_24h: params[2],
+          health_status: params[3],
+          sampled_at: params[4],
+        });
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT balance, sampled_at FROM supplier_balance_snapshots')) {
+        const cutoff = new Date(params[1]).getTime();
+        const found = snapshots
+          .filter((s) => s.supplier_id === params[0] && new Date(s.sampled_at).getTime() <= cutoff)
+          .sort((a, b) => new Date(b.sampled_at) - new Date(a.sampled_at))[0];
+        return { rows: found ? [found] : [], rowCount: found ? 1 : 0 };
+      }
+      if (sql.startsWith('SELECT balance, burn_24h, health_status, sampled_at FROM supplier_balance_snapshots')) {
+        const since = new Date(params[1]).getTime();
+        const list = snapshots
+          .filter((s) => s.supplier_id === params[0] && new Date(s.sampled_at).getTime() >= since)
+          .sort((a, b) => new Date(a.sampled_at) - new Date(b.sampled_at));
+        return { rows: list, rowCount: list.length };
+      }
+
+      // Topups
+      if (sql.startsWith('INSERT INTO supplier_topup_records')) {
+        const row = {
+          id: params[0],
+          supplier_id: params[1],
+          action_type: params[2],
+          paid_amount_minor: params[3],
+          paid_currency: params[4],
+          added_quota: params[5],
+          balance_after: params[6],
+          new_expires_at: params[7],
+          payment_method: params[8],
+          external_ref: params[9],
+          invoice_status: params[10],
+          note: params[11],
+          created_by: params[12],
+          created_at: params[13],
+          updated_at: params[13],
+        };
+        topups.set(row.id, row);
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT s.category, COALESCE(SUM(t.paid_amount_minor)')) {
+        const cur = params[0];
+        const sums = new Map();
+        for (const t of topups.values()) {
+          if (t.paid_currency !== cur) continue;
+          const s = suppliers.get(t.supplier_id);
+          if (!s) continue;
+          sums.set(s.category, (sums.get(s.category) || 0) + Number(t.paid_amount_minor));
+        }
+        return {
+          rows: [...sums.entries()].map(([category, total_paid_minor]) => ({ category, total_paid_minor })),
+          rowCount: sums.size,
+        };
+      }
+      if (sql.startsWith('SELECT COALESCE(SUM(added_quota), 0) AS added FROM supplier_topup_records')) {
+        const since = new Date(params[1]).getTime();
+        let added = 0;
+        for (const t of topups.values()) {
+          if (t.supplier_id === params[0] && ['topup', 'pack_purchase'].includes(t.action_type) && new Date(t.created_at).getTime() > since) {
+            added += Number(t.added_quota);
+          }
+        }
+        return { rows: [{ added }], rowCount: 1 };
+      }
+      if (sql.includes('FROM supplier_topup_records t JOIN supplier_accounts s')) {
+        const limit = params[params.length - 1];
+        let list = [...topups.values()].map((t) => {
+          const s = suppliers.get(t.supplier_id) || {};
+          const u = users.get(t.created_by);
+          return {
+            ...t,
+            supplier_name: s.name,
+            supplier_category: s.category,
+            supplier_subtype: s.subtype,
+            supplier_unit: s.unit,
+            operator_name: u?.name || u?.email || null,
+          };
+        });
+        if (sql.includes('s.category = $1')) {
+          list = list.filter((r) => r.supplier_category === params[0]);
+        }
+        list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        return { rows: list.slice(0, limit), rowCount: Math.min(list.length, limit) };
+      }
+      if (sql.startsWith('UPDATE supplier_topup_records t SET invoice_status = $2')) {
+        const row = topups.get(params[0]);
+        if (!row) return { rows: [], rowCount: 0 };
+        const updated = {
+          ...row,
+          invoice_status: params[1],
+          external_ref: params[2] ?? row.external_ref,
+          updated_at: new Date(),
+        };
+        topups.set(row.id, updated);
+        const s = suppliers.get(updated.supplier_id) || {};
+        return {
+          rows: [{
+            ...updated,
+            supplier_name: s.name,
+            supplier_category: s.category,
+            supplier_subtype: s.subtype,
+            supplier_unit: s.unit,
+          }],
+          rowCount: 1,
+        };
+      }
+
+      // Alert events
+      if (sql.startsWith('SELECT COUNT(*)::int AS active_count FROM supplier_alert_events')) {
+        const activeCount = [...alertEvents.values()].filter((e) => e.status === 'active').length;
+        return { rows: [{ active_count: activeCount }], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT * FROM supplier_alert_events WHERE supplier_id = $1 AND status IN (\'active\', \'acked\')')) {
+        const list = [...alertEvents.values()]
+          .filter((e) => e.supplier_id === params[0] && ['active', 'acked'].includes(e.status))
+          .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        return { rows: list, rowCount: list.length };
+      }
+      if (sql.startsWith('UPDATE supplier_alert_events SET status = \'resolved\'')) {
+        let count = 0;
+        for (const [id, ev] of alertEvents.entries()) {
+          if (ev.supplier_id === params[0] && ['active', 'acked'].includes(ev.status)) {
+            alertEvents.set(id, { ...ev, status: 'resolved', resolved_at: params[1] });
+            count++;
+          }
+        }
+        return { rows: [], rowCount: count };
+      }
+      if (sql.startsWith('INSERT INTO supplier_alert_events')) {
+        const isRecovered = sql.includes("'recovered'");
+        const row = isRecovered
+          ? {
+              id: params[0],
+              supplier_id: params[1],
+              category: params[2],
+              subtype: params[3],
+              level: 'recovered',
+              subject: params[4],
+              reason: params[5],
+              status: 'resolved',
+              acked_at: null,
+              acked_by: null,
+              notification_count: 1,
+              last_notified_at: params[6],
+              delivery_status: params[7],
+              delivery_detail: params[8],
+              created_at: params[6],
+              resolved_at: params[6],
+            }
+          : {
+              id: params[0],
+              supplier_id: params[1],
+              category: params[2],
+              subtype: params[3],
+              level: params[4],
+              subject: params[5],
+              reason: params[6],
+              status: 'active',
+              acked_at: null,
+              acked_by: null,
+              notification_count: 1,
+              last_notified_at: params[7],
+              delivery_status: params[8],
+              delivery_detail: params[9],
+              created_at: params[7],
+              resolved_at: null,
+            };
+        alertEvents.set(row.id, row);
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+      if (sql.startsWith('UPDATE supplier_alert_events SET subject = $2')) {
+        const ev = alertEvents.get(params[0]);
+        const updated = {
+          ...ev,
+          subject: params[1],
+          reason: params[2],
+          status: 'active',
+          notification_count: ev.notification_count + 1,
+          last_notified_at: params[3],
+          delivery_status: params[4],
+          delivery_detail: params[5],
+        };
+        alertEvents.set(ev.id, updated);
+        return { rows: [updated], rowCount: 1 };
+      }
+      if (sql.includes('FROM supplier_alert_events e JOIN supplier_accounts s')) {
+        const limit = params[params.length - 1];
+        let list = [...alertEvents.values()].map((e) => ({
+          ...e,
+          supplier_name: suppliers.get(e.supplier_id)?.name || '',
+        }));
+        if (sql.includes('WHERE e.category = $1')) {
+          list = list.filter((e) => e.category === params[0]);
+        }
+        list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        return { rows: list.slice(0, limit), rowCount: Math.min(list.length, limit) };
+      }
+      if (sql.startsWith('UPDATE supplier_alert_events SET status = \'acked\'')) {
+        const ev = alertEvents.get(params[0]);
+        if (!ev || ev.status !== 'active') return { rows: [], rowCount: 0 };
+        const updated = { ...ev, status: 'acked', acked_at: params[1], acked_by: params[2] };
+        alertEvents.set(ev.id, updated);
+        return { rows: [updated], rowCount: 1 };
+      }
+
+      throw new Error(`Unhandled SQL in supplier memory pool: ${sql}`);
+    },
+  };
+}
+
+test('HKDF + AES-256-GCM 凭据加密、防篡改校验与脱敏掩码生成', () => {
+  const sessionKey = randomBytes(32);
+  const rawCreds = { accessKeyId: 'LTAI5t9876543210x9Q', accessKeySecret: 'top-secret-bss-key' };
+  const sealed = sealSupplierSecret(sessionKey, rawCreds);
+  assert.match(sealed, /^v1\./);
+  assert.doesNotMatch(sealed, /LTAI5t/);
+  assert.doesNotMatch(sealed, /top-secret/);
+
+  const unsealed = unsealSupplierSecret(sessionKey, sealed);
+  assert.deepEqual(unsealed, rawCreds);
+
+  // Wrong key or tampered ciphertext must fail authentication
+  assert.throws(() => unsealSupplierSecret(randomBytes(32), sealed));
+  const tampered = sealed.slice(0, -2) + (sealed.endsWith('A') ? 'B' : 'A');
+  assert.throws(() => unsealSupplierSecret(sessionKey, tampered));
+
+  assert.equal(buildCredentialsHint('aliyun_bss', rawCreds), '阿里云 RAM: LTAI5t****x9Q');
+  assert.equal(buildCredentialsHint('deepseek_official', { apiKey: 'sk-123456789abcdef' }), 'Key: sk-12****cdef');
+});
+
+test('全套官方高稳额度采集器签名与响应解析（阿里云 BSS、火山 Billing V4、腾讯 TC3、百度 BCE、DeepSeek/Moonshot/OpenRouter、网关 PAT & APIRouter & SSRF 防护）', async () => {
+  // 1. Aliyun BssOpenApi (QueryAccountBalance + QueryResourcePackageInstances)
+  const aliyunCalls = [];
+  const aliyunRes = await queryAliyunBssBalance({
+    accessKeyId: 'LTAI5tTestKey',
+    accessKeySecret: 'AliyunSecret123',
+    fetchImpl: async (url, init) => {
+      aliyunCalls.push({ url, body: init.body });
+      if (init.body.includes('Action=QueryAccountBalance')) {
+        assert.match(init.body, /Signature=/);
+        return new Response(JSON.stringify({
+          Code: '200',
+          Success: true,
+          Data: { AvailableAmount: '8,420.50', AvailableCashAmount: '8,420.50', CreditAmount: '0.00', Currency: 'CNY' },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        Code: '200',
+        Success: true,
+        Data: {
+          Instances: {
+            Instance: [
+              { Status: 'Available', PackageType: 'bailian_tokens', RemainingAmount: '4500000', TotalAmount: '5000000', ExpiryTime: '2027-06-01T00:00:00Z' },
+            ],
+          },
+        },
+      }), { status: 200 });
+    },
+  });
+  assert.equal(aliyunRes.balance, 8420.5);
+  assert.equal(aliyunRes.extra.activeResourcePackagesCount, 1);
+  assert.equal(aliyunCalls.length, 2);
+
+  // 2. Volcengine Billing V4 HMAC-SHA256 (QueryBalanceAcct)
+  const volcRes = await queryVolcengineBillingBalance({
+    accessKeyId: 'AKLTVolcTest',
+    accessKeySecret: 'VolcSecretKey',
+    fetchImpl: async (url, init) => {
+      assert.match(url, /Action=QueryBalanceAcct&Version=2022-01-01/);
+      assert.match(init.headers.Authorization, /^HMAC-SHA256 Credential=AKLTVolcTest\/\d{8}\/cn-beijing\/billing\/request/);
+      return new Response(JSON.stringify({
+        ResponseMetadata: { RequestId: 'req-1', Action: 'QueryBalanceAcct' },
+        Result: { AccountID: 210049, AvailableBalance: '1,260.80', CashBalance: '1,260.80', ArrearsBalance: '0.00', Currency: 'CNY' },
+      }), { status: 200 });
+    },
+  });
+  assert.equal(volcRes.balance, 1260.8);
+
+  // 3. Tencent Cloud TC3-HMAC-SHA256 (cents -> yuan) & Baidu BCE V1
+  const tencentRes = await queryTencentBillingBalance({
+    secretId: 'AKIDTencent',
+    secretKey: 'TencentSecret',
+    fetchImpl: async (_url, init) => {
+      assert.match(init.headers.Authorization, /^TC3-HMAC-SHA256 Credential=AKIDTencent\//);
+      return new Response(JSON.stringify({ Response: { RealBalance: 35680, OweAmount: 0 } }), { status: 200 });
+    },
+  });
+  assert.equal(tencentRes.balance, 356.8);
+
+  const bceRes = await queryBaiduBceBalance({
+    accessKeyId: 'BCEAK123',
+    accessKeySecret: 'BCESK456',
+    fetchImpl: async (_url, init) => {
+      assert.match(init.headers.Authorization, /^bce-auth-v1\/BCEAK123\//);
+      return new Response(JSON.stringify({ balance: '920.45' }), { status: 200 });
+    },
+  });
+  assert.equal(bceRes.balance, 920.45);
+
+  // 4. DeepSeek / Moonshot / OpenRouter Official APIs
+  const dsRes = await queryDeepSeekOfficialBalance({
+    apiKey: 'sk-ds',
+    fetchImpl: async () => new Response(JSON.stringify({
+      is_available: true,
+      balance_infos: [{ currency: 'CNY', total_balance: '3650.80', topped_up_balance: '3650.80', granted_balance: '0.00' }],
+    }), { status: 200 }),
+  });
+  assert.equal(dsRes.balance, 3650.8);
+
+  const moonRes = await queryMoonshotOfficialBalance({
+    apiKey: 'sk-moon',
+    fetchImpl: async () => new Response(JSON.stringify({
+      code: 0, status: true, data: { available_balance: 680.25, cash_balance: 680.25, voucher_balance: 0 },
+    }), { status: 200 }),
+  });
+  assert.equal(moonRes.balance, 680.25);
+
+  const orRes = await queryOpenRouterOfficialBalance({
+    apiKey: 'sk-or',
+    fetchImpl: async () => new Response(JSON.stringify({ data: { total_credits: 500, total_usage: 142.5 } }), { status: 200 }),
+  });
+  assert.equal(orRes.balance, 357.5);
+
+  // 5. LLMRouter Scoped PAT & APIRouter Native Snapshot
+  const llmSnap = await fetchLlmRouterChannelsSnapshot({
+    baseUrl: 'http://127.0.0.1:13010',
+    pat: 'pat_readonly_123',
+    refreshChannelIds: [1],
+    fetchImpl: async (url) => {
+      if (url.endsWith('/api/status')) {
+        return new Response(JSON.stringify({ success: true, data: { quota_per_unit: 500000, usd_exchange_rate: 7.2 } }), { status: 200 });
+      }
+      if (url.includes('/update_balance/1')) {
+        return new Response(JSON.stringify({ success: true, balance: 100 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          items: [
+            { id: 1, name: 'DeepSeek CN', type: 43, status: 1, balance: 100, balance_updated_time: 1700000000, used_quota: 2500000, models: 'deepseek-flash' },
+            { id: 8, name: 'Kimi Highspeed', type: 58, status: 3, balance: 0, used_quota: 500000, reason: 'Insufficient balance' },
+          ],
+        },
+      }), { status: 200 });
+    },
+  });
+  assert.equal(llmSnap.channels.length, 2);
+  assert.equal(llmSnap.channels[1].status, 3);
+  assert.equal(llmSnap.channels[1].autoDisabledReason, 'Insufficient balance');
+
+  const apirSnap = await fetchApiRouterProvidersSnapshot({
+    baseUrl: 'http://127.0.0.1:14200',
+    adminToken: 'apir_adm_tok',
+    refreshQuotas: true,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/quotas/probe')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response(JSON.stringify({
+        providers: [{ id: 'shibo', name: '世舶科技', enabled: true }],
+        keys: [{ id: 'k1', providerId: 'shibo', label: 'Shibo Primary', status: 'active', remainingQuota: { remainingCount: '46,820' } }],
+        routes: [],
+      }), { status: 200 });
+    },
+  });
+  assert.equal(extractNumericRemainingFromQuotaJson(apirSnap.keys[0].remainingQuota), 46820);
+
+  // 6. Custom HTTP JSONPath Probe (MCP supplier) & SSRF protection
+  assert.throws(() => validateProbeUrl('http://169.254.169.254/latest/meta-data'), /probe_url_private_ip_blocked/);
+  assert.throws(() => validateProbeUrl('http://api.tavily.com/usage'), /probe_url_https_required/);
+
+  const mcpRes = await queryCustomHttpProbeBalance({
+    config: { url: 'https://api.tavily.com/usage', limitPath: 'account.plan_limit', usedPath: 'account.plan_usage' },
+    credentials: { apiKey: 'tvly-live-key' },
+    fetchImpl: async (_url, init) => {
+      assert.equal(init.headers.Authorization, 'Bearer tvly-live-key');
+      return new Response(JSON.stringify({ account: { plan_limit: 30000, plan_usage: 11550 } }), { status: 200 });
+    },
+  });
+  assert.equal(mcpRes.balance, 18450);
+});
+
+test('本地真实 TCP SMTP 服务验证邮件投递协议（UTF-8 Base64 多部分邮件直发 ffdeml@gmail.com）', async (t) => {
+  const receivedFrames = [];
+  let dataMode = false;
+  let mailData = '';
+
+  const smtpServer = net.createServer((socket) => {
+    socket.setEncoding('utf8');
+    socket.write('220 mock-smtp.local ESMTP Ready\r\n');
+    let buf = '';
+    socket.on('data', (chunk) => {
+      if (dataMode) {
+        mailData += chunk;
+        if (mailData.includes('\r\n.\r\n')) {
+          dataMode = false;
+          socket.write('250 2.0.0 Queued\r\n');
+        }
+        return;
+      }
+      buf += chunk;
+      const lines = buf.split('\r\n');
+      buf = lines.pop() ?? '';
+      for (const cmd of lines) {
+        receivedFrames.push(cmd);
+        if (cmd.startsWith('EHLO')) socket.write('250-mock-smtp.local\r\n250 AUTH LOGIN PLAIN\r\n');
+        else if (cmd === 'AUTH LOGIN') socket.write('334 VXNlcm5hbWU6\r\n');
+        else if (receivedFrames.at(-2) === 'AUTH LOGIN') socket.write('334 UGFzc3dvcmQ6\r\n');
+        else if (receivedFrames.at(-3) === 'AUTH LOGIN') socket.write('235 2.7.0 Authenticated\r\n');
+        else if (cmd.startsWith('MAIL FROM:')) socket.write('250 2.1.0 OK\r\n');
+        else if (cmd.startsWith('RCPT TO:')) socket.write('250 2.1.5 OK\r\n');
+        else if (cmd === 'DATA') {
+          dataMode = true;
+          socket.write('354 End data with <CR><LF>.<CR><LF>\r\n');
+        } else if (cmd === 'QUIT') {
+          socket.write('221 Bye\r\n');
+          socket.end();
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => smtpServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => smtpServer.close(resolve)));
+  const port = smtpServer.address().port;
+
+  const recipients = parseAlertRecipients('ffdeml@gmail.com');
+  assert.deepEqual(recipients, ['ffdeml@gmail.com']);
+
+  const res = await dispatchSupplierAlertEmail({
+    alertSettings: {
+      driver: 'smtp',
+      senderAddress: 'noreply@quukk.com',
+      senderName: 'UniHub 额度监控',
+      driverConfig: { host: '127.0.0.1', port, secure: false, username: 'smtp-user' },
+    },
+    decryptedSecret: { password: 'smtp-secret-password' },
+    envMailConfig: {},
+    recipients,
+    subject: '[UniHub P0 紧急][LLM 供应商] 百度飞桨 OCR 余额预警',
+    text: '剩余 1400 页',
+    html: '<p>剩余 1400 页</p>',
+  });
+
+  assert.equal(res.status, 'sent');
+  assert.ok(receivedFrames.includes('AUTH LOGIN'));
+  assert.ok(receivedFrames.includes('MAIL FROM:<noreply@quukk.com>'));
+  assert.ok(receivedFrames.includes('RCPT TO:<ffdeml@gmail.com>'));
+  assert.match(mailData, /To: ffdeml@gmail\.com/);
+  assert.match(mailData, /Subject: =\?UTF-8\?B\?/);
+  assert.ok(mailData.includes(Buffer.from('剩余 1400 页', 'utf8').toString('base64')));
+});
+
+test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核减、ffdeml@gmail.com 告警冷却/静默/充值恢复闭环与 SSR 零内联样式', async (t) => {
+  const pool = createSupplierMemoryPool();
+  const operatorId = randomUUID();
+  pool.seedUser(operatorId, '平台管理员', 'neomei@quukk.com');
+  const sessionKey = randomBytes(32);
+  const sentEmails = [];
+
+  let isOperator = true;
+  const app = Fastify({ logger: false, bodyLimit: 4096 });
+  t.after(() => app.close());
+
+  const requireAuth = async (req) => {
+    req.auth = { userId: operatorId, csrf: 'csrf-tok-1', subject: isOperator ? 'op-sub' : 'user-sub' };
+  };
+  const verifyCsrf = async (req, reply) => {
+    if (req.headers['x-csrf-token'] !== req.auth.csrf) return reply.code(403).send({ error: 'invalid_request' });
+  };
+
+  registerAdminSupplierRoutes(
+    app,
+    pool,
+    { preHandler: requireAuth },
+    { preHandler: [requireAuth, verifyCsrf] },
+    (auth) => auth.subject === 'op-sub',
+    {
+      region: 'cn',
+      currency: 'CNY',
+      origin: new URL('https://unihub.quukk.com'),
+      sessionKey,
+      apiRouterAdminConfig: { baseUrl: 'http://apirouter.internal', token: 'apir-tok' },
+      allowLoopbackProbes: true,
+      sendMailTransport: async (mail) => {
+        sentEmails.push(mail);
+        return { detail: `已投递至 ${mail.recipients.join(', ')}` };
+      },
+      supplierFetchImpl: async (url) => {
+        if (String(url).includes('apirouter.internal/api/admin/quotas/probe')) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (String(url).includes('apirouter.internal/api/admin/overview')) {
+          return new Response(JSON.stringify({
+            providers: [{ id: 'shibo', name: '世舶科技', enabled: true }],
+            keys: [{ id: 'k1', providerId: 'shibo', label: 'Shibo Primary', status: 'active', remainingQuota: { remainingCount: 46820 } }],
+            routes: [],
+          }), { status: 200 });
+        }
+        if (String(url).includes('https://mcp.example.test/credits')) {
+          return new Response(JSON.stringify({ data: { remaining: 18500 } }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      },
+    },
+  );
+
+  // 1. Navigation & operator permission boundaries
+  assert.equal(isOperatorPath('/admin/suppliers'), true);
+  assert.deepEqual(adminRoute('/admin/suppliers', { isPlatformOperator: true }), { page: 'suppliers' });
+  assert.deepEqual(adminRoute('/admin/suppliers', { isPlatformOperator: false, operatorApps: [{ id: 'a1' }] }), { page: 'forbidden' });
+  const navGroups = adminGroups({ isPlatformOperator: true }, null, 'personal');
+  const accountingGroup = navGroups.find((g) => g.label === '账务与对账');
+  assert.ok(accountingGroup.items.some((i) => i.page === 'suppliers' && i.href === '/admin/suppliers'));
+
+  isOperator = false;
+  const forbiddenRes = await app.inject({ method: 'GET', url: '/api/admin/suppliers' });
+  assert.equal(forbiddenRes.statusCode, 403);
+  isOperator = true;
+
+  // 2. Initial dashboard load seeds 7 LLM suppliers + 1 API supplier (Shibo) and ffdeml@gmail.com
+  const dash1 = (await app.inject({ method: 'GET', url: '/api/admin/suppliers' })).json();
+  assert.equal(dash1.alertSettings.recipients, 'ffdeml@gmail.com');
+  assert.equal(dash1.summary.llm.total, 7);
+  assert.equal(dash1.summary.apiMcp.total, 1);
+
+  const ocrSupplier = dash1.suppliers.find((s) => s.slug === 'baidu-paddleocr');
+  const shiboSupplier = dash1.suppliers.find((s) => s.slug === 'shibo-tender-api');
+  assert.equal(ocrSupplier.category, 'llm');
+  assert.equal(ocrSupplier.subtype, 'llm_model');
+  assert.equal(shiboSupplier.category, 'api_mcp');
+  assert.equal(shiboSupplier.subtype, 'data_api');
+
+  // 3. Reject mismatched category & subtype (e.g. llm + mcp_server)
+  const badCatRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/suppliers',
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { slug: 'bad-pair', name: '错误分类', category: 'llm', subtype: 'mcp_server', unit: 'CNY' },
+  });
+  assert.equal(badCatRes.statusCode, 400);
+  assert.equal(badCatRes.json().error, 'invalid_supplier_category_subtype_pair');
+
+  // 4. Add a new MCP Tool Supplier under api_mcp / mcp_server
+  const addMcpRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/suppliers',
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {
+      slug: 'tavily-search-mcp',
+      name: 'Tavily 联网深度搜索 MCP',
+      category: 'api_mcp',
+      subtype: 'mcp_server',
+      gatewayScope: 'mcp_gateway',
+      riskLevel: 'p1',
+      quotaKind: 'unit_pack',
+      unit: 'Credits',
+      collectorType: 'custom_http_probe',
+      collectorConfig: { url: 'https://mcp.example.test/credits', balancePath: 'data.remaining' },
+      credentials: { apiKey: 'tvly-secret-token' },
+      warnThreshold: 4000,
+      criticalThreshold: 1000,
+    },
+  });
+  assert.equal(addMcpRes.statusCode, 201, addMcpRes.body);
+  assert.equal(addMcpRes.json().supplier.category, 'api_mcp');
+  assert.equal(addMcpRes.json().supplier.subtype, 'mcp_server');
+
+  // 5. Calibrate Baidu OCR to 6,000 pages (> 5,000 warn threshold -> healthy, 0 emails),
+  //    then settle 1,200 pages -> remaining 4,800 pages, runway 4.0 days (<= 5,000 warn -> P1 email),
+  //    then settle 3,400 more pages -> remaining 1,400 pages (<= 2,000 critical -> P0 escalation email bypassing cooldown!)
+  const calRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${ocrSupplier.id}/topups`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { actionType: 'calibrate', addedQuota: 6000, paidAmountMinor: 0 },
+  });
+  assert.equal(calRes.statusCode, 201);
+  assert.equal(calRes.json().supplier.latestBalance, 6000);
+  assert.equal(calRes.json().supplier.healthStatus, 'healthy');
+  assert.equal(sentEmails.length, 0);
+
+  pool.seedSettledHold({
+    settledAt: new Date(Date.now() + 500),
+    routeId: 'baidu:PaddleOCR-VL-1.6',
+    modelId: 'PaddleOCR-VL-1.6',
+    qty: 1200,
+    officialAmount: 36,
+  });
+
+  const warnSyncRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/suppliers/sync-all',
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { refreshGatewayBalances: true },
+  });
+  assert.equal(warnSyncRes.statusCode, 200);
+  assert.equal(warnSyncRes.json().suppliers.find((s) => s.slug === 'baidu-paddleocr').latestBalance, 4800);
+  assert.equal(warnSyncRes.json().suppliers.find((s) => s.slug === 'baidu-paddleocr').healthStatus, 'warning');
+  assert.equal(sentEmails.length, 1);
+  assert.deepEqual(sentEmails[0].recipients, ['ffdeml@gmail.com']);
+  assert.match(sentEmails[0].subject, /\[UniHub P1 预警\]\[LLM 供应商\].*百度飞桨/);
+
+  pool.seedSettledHold({
+    settledAt: new Date(Date.now() + 1000),
+    routeId: 'baidu:PaddleOCR-VL-1.6',
+    modelId: 'PaddleOCR-VL-1.6',
+    qty: 3400,
+    officialAmount: 102,
+  });
+
+  const syncRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/suppliers/sync-all',
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { refreshGatewayBalances: true },
+  });
+  assert.equal(syncRes.statusCode, 200);
+  const syncedList = syncRes.json().suppliers;
+  const syncedOcr = syncedList.find((s) => s.slug === 'baidu-paddleocr');
+  const syncedShibo = syncedList.find((s) => s.slug === 'shibo-tender-api');
+  const syncedMcp = syncedList.find((s) => s.slug === 'tavily-search-mcp');
+
+  assert.equal(syncedOcr.latestBalance, 1400);
+  assert.equal(syncedOcr.burn24h, 4600);
+  assert.equal(syncedOcr.healthStatus, 'critical');
+  assert.equal(syncedShibo.latestBalance, 46820);
+  assert.equal(syncedShibo.healthStatus, 'healthy');
+  assert.equal(syncedMcp.latestBalance, 18500);
+  assert.equal(syncedMcp.healthStatus, 'healthy');
+
+  // Verify P0 Critical escalation email sent immediately to ffdeml@gmail.com with [LLM 供应商] category prefix!
+  assert.equal(sentEmails.length, 2);
+  assert.deepEqual(sentEmails[1].recipients, ['ffdeml@gmail.com']);
+  assert.match(sentEmails[1].subject, /\[UniHub P0 紧急\]\[LLM 供应商\].*百度飞桨/);
+
+  // Immediate re-sync respects 2-hour cooldown (no duplicate email spam!)
+  await app.inject({
+    method: 'POST',
+    url: '/api/admin/suppliers/sync-all',
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {},
+  });
+  assert.equal(sentEmails.length, 2);
+
+  // Operator acknowledges the active P0 alert
+  const alertsList = (await app.inject({ method: 'GET', url: '/api/admin/suppliers/alerts' })).json().events;
+  const activeAlert = alertsList.find((e) => e.status === 'active');
+  assert.ok(activeAlert);
+  assert.equal(activeAlert.level, 'critical');
+  const ackRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/alerts/${activeAlert.id}/ack`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {},
+  });
+  assert.equal(ackRes.statusCode, 200);
+  assert.equal(ackRes.json().event.status, 'acked');
+
+  // 6. Recharge +30,000 pages (paid ¥900 = 90000 minor) -> balance rises to 31,400 (runway 6.8d > 5d) -> healthy -> sends Recovery email!
+  const topupRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${ocrSupplier.id}/topups`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {
+      actionType: 'pack_purchase',
+      addedQuota: 30000,
+      paidAmountMinor: 90000,
+      paymentMethod: '企业支付宝',
+      externalRef: 'BD-20261212',
+      invoiceStatus: 'pending',
+    },
+  });
+  assert.equal(topupRes.statusCode, 201);
+  assert.equal(topupRes.json().supplier.latestBalance, 31400);
+  assert.equal(topupRes.json().supplier.healthStatus, 'healthy');
+  assert.equal(sentEmails.length, 3);
+  assert.match(sentEmails[2].subject, /\[UniHub 已恢复\]\[LLM 供应商\]/);
+
+  // Categorized topup ledger filtering & invoice status toggle
+  const llmTopups = (await app.inject({ method: 'GET', url: '/api/admin/suppliers/topups?category=llm' })).json().topups;
+  const apiTopups = (await app.inject({ method: 'GET', url: '/api/admin/suppliers/topups?category=api_mcp' })).json().topups;
+  assert.equal(llmTopups.length, 2);
+  assert.equal(apiTopups.length, 0);
+
+  const invRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/admin/suppliers/topups/${topupRes.json().topup.id}`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { invoiceStatus: 'received' },
+  });
+  assert.equal(invRes.statusCode, 200);
+  assert.equal(invRes.json().topup.invoiceStatus, 'received');
+
+  // 7. SSR rendering of /admin/suppliers must contain zero inline style="..." attributes (strict CSP style-src 'self')
+  const ssrHtml = renderPage({
+    session: {
+      csrf: 'csrf-tok-1',
+      region: 'cn',
+      currency: 'CNY',
+      isPlatformOperator: true,
+      user: { id: operatorId, name: '平台管理员', email: 'neomei@quukk.com' },
+      accounts: [],
+    },
+    publicApps: [],
+    regionInfo: { region: 'cn', currency: 'CNY' },
+  }, new URL('https://unihub.quukk.com/admin/suppliers'));
+
+  assert.match(ssrHtml, /供货商额度与充值/);
+  assert.match(ssrHtml, /LLM 模型供应商/);
+  assert.match(ssrHtml, /API 与 MCP 供应商/);
+  assert.match(ssrHtml, /ffdeml@gmail\.com/);
+  assert.doesNotMatch(ssrHtml, /\sstyle=/i);
+});
+
+test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、登记充值与水位重算零 CSP 违规', async (t) => {
+  let chromium;
+  try {
+    ({ chromium } = await import('../web/node_modules/playwright/index.mjs'));
+  } catch {
+    t.skip('Playwright not installed');
+    return;
+  }
+  const sysChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const execPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+    || (existsSync(chromium.executablePath()) ? chromium.executablePath() : (existsSync(sysChrome) ? sysChrome : ''));
+  if (!execPath) {
+    t.skip('No Chromium executable available');
+    return;
+  }
+
+  const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const webDistDir = path.join(repoDir, 'web', 'dist');
+  const webPublicDir = path.join(repoDir, 'web', 'public');
+  const webIndex = await readFile(path.join(webDistDir, 'index.html'), 'utf8');
+  const mimeByExt = new Map([
+    ['.js', 'application/javascript; charset=utf-8'],
+    ['.css', 'text/css; charset=utf-8'],
+    ['.png', 'image/png'],
+    ['.svg', 'image/svg+xml'],
+    ['.woff2', 'font/woff2'],
+  ]);
+
+  const pool = createSupplierMemoryPool();
+  const operatorId = randomUUID();
+  pool.seedUser(operatorId, 'NeoMei', 'neomei@quukk.com');
+  const sessionPayload = {
+    csrf: 'browser-op-csrf',
+    region: 'cn',
+    currency: 'CNY',
+    isPlatformOperator: true,
+    operatorApps: [],
+    user: { id: operatorId, name: 'NeoMei', email: 'neomei@quukk.com', phone: '' },
+    accounts: [],
+  };
+
+  let originUrl = new URL('http://127.0.0.1:0');
+  const app = Fastify({ logger: false, bodyLimit: 4096 });
+  t.after(() => app.close());
+
+  app.addHook('onRequest', async (_request, reply) => {
+    reply.headers({
+      'cache-control': 'no-store',
+      'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+    });
+  });
+
+  const requireAuth = async (req) => {
+    req.auth = { userId: operatorId, csrf: sessionPayload.csrf, subject: 'op-sub' };
+  };
+  const verifyCsrf = async (req, reply) => {
+    if (req.headers['x-csrf-token'] !== req.auth.csrf) return reply.code(403).send({ error: 'invalid_request' });
+  };
+
+  registerAdminSupplierRoutes(
+    app,
+    pool,
+    { preHandler: requireAuth },
+    { preHandler: [requireAuth, verifyCsrf] },
+    () => true,
+    {
+      region: 'cn',
+      currency: 'CNY',
+      get origin() { return originUrl; },
+      sessionKey: randomBytes(32),
+      sendMailTransport: async () => ({ detail: 'sent' }),
+    },
+  );
+
+  app.get('/api/session', async () => sessionPayload);
+  app.get('/api/apps/public', async () => ({ apps: [], region: 'cn', currency: 'CNY' }));
+  app.get('/assets/*', async (request, reply) => {
+    const rel = String(request.params['*'] ?? '');
+    const ext = path.extname(rel).toLowerCase();
+    const contentType = mimeByExt.get(ext) || 'application/octet-stream';
+    for (const baseDir of [path.join(webDistDir, 'assets'), path.join(webPublicDir, 'assets')]) {
+      const target = path.resolve(baseDir, rel);
+      if (!target.startsWith(baseDir + path.sep)) continue;
+      try {
+        return reply.type(contentType).send(await readFile(target));
+      } catch {
+        // try next
+      }
+    }
+    return reply.code(404).send({ error: 'not_found' });
+  });
+
+  app.get('/admin/suppliers', async (request, reply) => {
+    const pageData = {
+      session: sessionPayload,
+      publicApps: [],
+      regionInfo: { region: 'cn', currency: 'CNY' },
+      handoff: null,
+      handoffError: false,
+    };
+    const markup = renderPage(pageData, new URL(request.url, originUrl));
+    const json = JSON.stringify(pageData).replace(/[<>&]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+    const shell = `<div id="root" class="spa-rendered">${markup}</div><template id="portal-data">${json}</template>`;
+    return reply.type('text/html; charset=utf-8').send(webIndex.replace('<div id="root"></div>', () => shell));
+  });
+
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  originUrl = new URL(address);
+
+  const browser = await chromium.launch({ executablePath: execPath });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 1440, height: 920 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') pageErrors.push(`console.error: ${msg.text()}`);
+  });
+  await page.addInitScript(() => {
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.__cspViolations.push(`${e.violatedDirective}:${e.blockedURI}`);
+    });
+  });
+
+  await page.goto(`${address}/admin/suppliers`, { waitUntil: 'networkidle' });
+  await page.locator('h1', { hasText: '供货商额度与充值' }).waitFor({ state: 'visible' });
+
+  // Verify both categorized sections render distinctly
+  await page.locator('section[aria-label="LLM 模型供应商分区"]').waitFor({ state: 'visible' });
+  await page.locator('section[aria-label="API 与 MCP 供应商分区"]').waitFor({ state: 'visible' });
+  assert.ok(await page.getByText('邮件预警：ffdeml@gmail.com').isVisible());
+
+  // Filter to API / MCP section only, then switch back to All
+  await page.getByRole('tab', { name: /API \/ MCP 供应商/ }).click();
+  assert.equal(await page.locator('section[aria-label="LLM 模型供应商分区"]').count(), 0);
+  assert.equal(await page.locator('section[aria-label="API 与 MCP 供应商分区"]').count(), 1);
+  await page.getByRole('tab', { name: /全部分区视图/ }).click();
+
+  // Calibrate/Topup Baidu OCR via modal and verify live update + trend chart modal
+  const ocrCard = page.locator('article.sup-card', { hasText: '百度飞桨 AI Studio' });
+  await ocrCard.getByRole('button', { name: '登记充值 / 校准' }).click();
+  const dialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
+  await dialog.waitFor({ state: 'visible' });
+  await dialog.getByRole('button', { name: '确认入账并重算水位' }).click();
+  await page.locator('[role="status"]', { hasText: '已入账并更新' }).waitFor({ state: 'visible' });
+  assert.match(await ocrCard.textContent(), /20,000 页/);
+
+  // Open trend & config modal (renders SVG trend line without CSP inline style violations)
+  await ocrCard.getByRole('button', { name: '配置与趋势' }).click();
+  const cfgDialog = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
+  await cfgDialog.waitFor({ state: 'visible' });
+  await cfgDialog.locator('svg[aria-label="供货商剩余额度变化趋势图"]').waitFor({ state: 'visible' });
+  await cfgDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+  const violations = await page.evaluate(() => window.__cspViolations);
+  assert.deepEqual(violations, [], `CSP violations detected: ${violations.join(', ')}`);
+  assert.deepEqual(pageErrors, [], `Browser errors detected: ${pageErrors.join('; ')}`);
+});

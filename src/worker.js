@@ -6,10 +6,17 @@ import { processPendingOutbox } from './billing/orders.js';
 import { processRenewalCycle } from './billing/subscriptions.js';
 import { processRefundRequests } from './billing/refund-processing.js';
 import { reconcileExpiredHolds } from './gateway/billing-v1.js';
+import { runSupplierMonitoringCycle } from './suppliers/service.js';
 
 export function startBackgroundWorkers(pool, {
   region,
   currency,
+  origin = '',
+  sessionKey = null,
+  routerAdminConfig = {},
+  apiRouterAdminConfig = {},
+  fxRates = null,
+  supplierMailConfig = {},
   lagoConfig = {},
   paymentConfig = {},
   workerConfig = {},
@@ -47,6 +54,19 @@ export function startBackgroundWorkers(pool, {
       lagoEnabled: await readLagoEnabled(pool, lagoConfig),
     }),
     affiliateSettlements: () => settleMaturedAffiliateCommissions(pool, { limit: 50 }),
+    supplierMonitor: async () => {
+      if (!sessionKey) return;
+      await runSupplierMonitoringCycle(pool, {
+        region,
+        currency,
+        sessionKey,
+        origin,
+        routerAdminConfig,
+        apiRouterAdminConfig,
+        fxRates,
+        envMailConfig: supplierMailConfig,
+      });
+    },
   };
 
   if (workerConfig.enabled !== false) {
@@ -56,6 +76,7 @@ export function startBackgroundWorkers(pool, {
     schedule('creditExpire', workerConfig.creditExpireIntervalMs ?? 60_000, jobs.creditExpire);
     schedule('renewals', workerConfig.renewalIntervalMs ?? 60_000, jobs.renewals);
     schedule('affiliateSettlements', workerConfig.affiliateSettleIntervalMs ?? 60_000, jobs.affiliateSettlements);
+    schedule('supplierMonitor', workerConfig.supplierMonitorIntervalMs ?? 900_000, jobs.supplierMonitor);
   }
 
   return {
@@ -66,6 +87,7 @@ export function startBackgroundWorkers(pool, {
       await runGuarded('creditExpire', jobs.creditExpire);
       await runGuarded('renewals', jobs.renewals);
       await runGuarded('affiliateSettlements', jobs.affiliateSettlements);
+      await runGuarded('supplierMonitor', jobs.supplierMonitor);
     },
     stop() {
       for (const timer of timers) clearInterval(timer);
