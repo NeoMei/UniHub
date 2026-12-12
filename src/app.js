@@ -220,13 +220,22 @@ export async function buildApp({
       return extractOidcTokens(response);
     },
   });
+  const nativePricingBaseUrl = routerAdminConfig?.nativePricingBaseUrl
+    || routerAdminConfig?.statusBaseUrl
+    || routerAdminConfig?.baseUrl;
   registerDeviceCommerce(app, pool, requireDeviceGrant(pool), {
     region,
     currency,
     nativeAppIds: allowedNativeAppIds,
     lagoConfig,
     paymentConfig,
-    routerCatalogConfig: { routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken },
+    routerCatalogConfig: {
+      routeCatalogUrl,
+      routeCatalogToken,
+      apiRouterCatalogUrl,
+      apiRouterCatalogToken,
+      nativePricingBaseUrl,
+    },
   });
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
@@ -238,7 +247,7 @@ export async function buildApp({
     ),
   });
   registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, {
-    region, currency, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
+    region, currency, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken, nativePricingBaseUrl,
   });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });
   registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, paymentConfig });

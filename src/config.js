@@ -182,6 +182,7 @@ export function readConfig(env) {
       organizationKeys: readLagoOrganizationKeys(env.LAGO_OPERATIONS_ORG_KEYS_JSON),
     },
     routerAdminConfig: {
+      nativePricingBaseUrl: env.LLMROUTER_NATIVE_PRICING_URL || env.LLMROUTER_STATUS_BASE_URL || env.LLMROUTER_ADMIN_URL,
       statusBaseUrl: env.LLMROUTER_STATUS_BASE_URL || env.LLMROUTER_ADMIN_URL,
       publicOrigin: env.LLMROUTER_PUBLIC_ORIGIN || undefined,
       baseUrl: env.LLMROUTER_ADMIN_URL ?? '',
