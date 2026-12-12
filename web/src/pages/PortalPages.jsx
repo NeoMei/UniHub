@@ -263,7 +263,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
 
   return (
     <div className="space-y-6">
-      <HandoffActions handoff={handoff} />
+      <HandoffActions handoff={handoff} onNavigate={onNavigate} />
       <h1 className="text-xl font-bold text-[#142B35]">现金钱包与充值</h1>
       {statusMsg && <StatusAlert message={statusMsg.text} tone={statusMsg.tone} onClose={() => setStatusMsg(null)} />}
 
@@ -578,7 +578,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
 
   return (
     <div className="space-y-6">
-      <HandoffActions handoff={handoff} />
+      <HandoffActions handoff={handoff} onNavigate={onNavigate} />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-[#142B35]">应用商店与订阅升级</h1>
@@ -761,8 +761,8 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
   );
 }
 
-export function ModelsPage({ session, publicApps }) {
-  const [appId, setAppId] = useState(publicApps[0]?.id ?? '');
+export function ModelsPage({ session, publicApps, handoff, onNavigate }) {
+  const [appId, setAppId] = useState(handoff?.appId ?? publicApps[0]?.id ?? '');
   const [request, setRequest] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const accountId = session.activeAccountId;
@@ -770,8 +770,9 @@ export function ModelsPage({ session, publicApps }) {
   const catalog = current?.catalog;
 
   useEffect(() => {
-    if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
-  }, [publicApps, appId]);
+    if (handoff?.appId) setAppId(handoff.appId);
+    else if (!appId && publicApps[0]?.id) setAppId(publicApps[0].id);
+  }, [publicApps, appId, handoff?.appId]);
 
   useEffect(() => {
     if (!appId) return;
@@ -785,12 +786,13 @@ export function ModelsPage({ session, publicApps }) {
 
   return (
     <div className="space-y-6">
+      <HandoffActions handoff={handoff} onNavigate={onNavigate} />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-[#142B35]">同源模型目录</h1>
           <p className="text-sm text-[#142B35]/70">按当前付款账户、地区、企业应用席位与生效售价版本实时解析，与网关校验保持完全一致</p>
         </div>
-        <select value={appId} onChange={(e) => setAppId(e.target.value)} className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm">
+        <select value={appId} onChange={(e) => setAppId(e.target.value)} disabled={Boolean(handoff)} className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm">
           {publicApps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
       </div>
@@ -821,7 +823,7 @@ export function ModelsPage({ session, publicApps }) {
   );
 }
 
-export function KeysPage({ session, publicApps, handoff }) {
+export function KeysPage({ session, publicApps, handoff, onNavigate }) {
   const freeEnterprise = session.activeAccount?.kind === 'enterprise' && session.activeAccount?.accessTier === 'free';
   const [appId, setAppId] = useState(handoff?.appId ?? publicApps[0]?.id ?? '');
   const [keys, setKeys] = useState([]);
@@ -895,7 +897,7 @@ export function KeysPage({ session, publicApps, handoff }) {
 
   return (
     <div className="space-y-6">
-      <HandoffActions handoff={handoff} />
+      <HandoffActions handoff={handoff} onNavigate={onNavigate} />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-xl font-bold text-[#142B35]">统一 API Key 管理</h1>
         <select value={appId} onChange={(e) => setAppId(e.target.value)} disabled={Boolean(handoff)} className="rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm">

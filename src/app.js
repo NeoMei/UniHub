@@ -323,7 +323,17 @@ export async function buildApp({
     if (!handoff) return reply.code(400).send({ error: 'invalid_app_handoff' });
     const session = await readSession(pool, request.session.get('sessionId'));
     if (!session) {
-      return reply.redirect(`/login?return_to=${encodeURIComponent(appHandoffPath(handoff))}`, 303);
+      const wantsRegister = request.query?.intent === 'register';
+      const authPath = wantsRegister ? '/register' : '/login';
+      const params = new URLSearchParams({ return_to: appHandoffPath(handoff) });
+      const rawRef = typeof request.query?.ref === 'string' ? request.query.ref.trim() : '';
+      if (/^[A-Za-z0-9]{6,16}$/.test(rawRef)) {
+        params.set('ref', rawRef.toUpperCase());
+      }
+      if (wantsRegister || params.has('ref')) {
+        params.set('product', handoff.appId);
+      }
+      return reply.redirect(`${authPath}?${params.toString()}`, 303);
     }
     return reply.redirect(appHandoffTarget(handoff), 303);
   });

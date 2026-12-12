@@ -170,8 +170,8 @@ export default function App({ initialPage, location = window.location }) {
     const consolePage = (() => {
       if (route === '/console/wallet') return <WalletPage key={locationSearch} locationSearch={locationSearch} session={session} onNavigate={navigate} handoff={handoff} />;
       if (route === '/console/store') return <StorePage session={session} publicApps={publicApps} onNavigate={navigate} handoff={handoff} />;
-      if (route === '/console/models') return <ModelsPage session={session} publicApps={publicApps} />;
-      if (route === '/console/keys') return <KeysPage session={session} publicApps={publicApps} handoff={handoff} />;
+      if (route === '/console/models') return <ModelsPage session={session} publicApps={publicApps} onNavigate={navigate} handoff={handoff} />;
+      if (route === '/console/keys') return <KeysPage session={session} publicApps={publicApps} onNavigate={navigate} handoff={handoff} />;
       if (route === '/console/orders') return <OrdersPage session={session} publicApps={publicApps} />;
       if (route === '/console/partner') return <PartnerConsolePage session={session} publicApps={publicApps} onNavigate={navigate} />;
       if (route === '/console/enterprise') return <EnterprisePage session={session} publicApps={publicApps} onRefreshSession={refreshSession} />;

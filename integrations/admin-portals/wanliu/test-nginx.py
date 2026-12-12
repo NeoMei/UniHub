@@ -20,6 +20,15 @@ FRAME = {**NAV, 'Sec-Fetch-Dest': 'iframe'}
 CSP = 'frame-ancestors https://unihub.quukk.com'
 MODEL = 'gpt-4o-mini'
 ORIGIN = 'https://llmrouter.quukk.com'
+APP_ID = 'b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab'
+HANDOFF_BASE = (
+    f'https://unihub.quukk.com/handoff?app_id={APP_ID}'
+    '&redirect_uri=https%3A%2F%2Fllmrouter.quukk.com%2F'
+)
+
+
+def handoff_url(action, state, extra=''):
+    return f'{HANDOFF_BASE}&action={action}&state={state}{extra}#'
 
 
 def free_port():
@@ -118,20 +127,43 @@ class Provider(BaseHTTPRequestHandler):
 
 
 def check_navigation(native, edge):
-    destinations = {
-        '/': '/', '/?utm=mail': '/', '/sign-in?utm=mail': '/', '/brand': '/', '/brand.html': '/',
-        '/pricing/gpt-4o-mini': '/', '/new-ui/deep/page?token=fixture': '/',
-        '/dashboard': '/console', '/dashboard/overview?utm=mail': '/console',
-        '/usage-logs': '/console', '/usage-logs/?pay=success': '/console',
-        '/wallet': '/console/wallet', '/wallet?pay=success&token=fixture': '/console/wallet',
-        '/console/topup?show_history=true': '/console/wallet',
-    }
     legacy = {'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'}
+
+    # Public landing, docs, about, and legal pages remain directly accessible on llmrouter.quukk.com.
+    for public_path in ['/', '/?utm=mail', '/?ref=UH7K9M2P', '/docs', '/docs/', '/about', '/privacy-policy', '/user-agreement']:
+        for client in (NAV, legacy):
+            status, h, page = request(edge, public_path, headers=client)
+            assert status == 200 and '<html' in page.decode(), (public_path, status)
+            assert h['Content-Security-Policy'] == CSP
+
+    # Auth, keys, pricing/store, models, wallet, and native user console routes hand off to UniHub.
+    destinations = {
+        '/sign-up': handoff_url('issue_key', 'llmrouter-signup', '&intent=register'),
+        '/sign-up?ref=UH7K9M2P&utm=mail': handoff_url('issue_key', 'llmrouter-signup', '&intent=register&ref=UH7K9M2P'),
+        '/sign-up?ref=bad<script>': handoff_url('issue_key', 'llmrouter-signup', '&intent=register'),
+        '/sign-in?utm=mail': handoff_url('issue_key', 'llmrouter-signin'),
+        '/keys': handoff_url('issue_key', 'llmrouter-keys'),
+        '/tokens': handoff_url('issue_key', 'llmrouter-keys'),
+        '/console/token': handoff_url('issue_key', 'llmrouter-keys'),
+        '/pricing': handoff_url('checkout', 'llmrouter-store'),
+        '/pricing/gpt-4o-mini': handoff_url('checkout', 'llmrouter-store'),
+        '/store': handoff_url('checkout', 'llmrouter-store'),
+        '/models': handoff_url('models', 'llmrouter-models'),
+        '/rankings': handoff_url('models', 'llmrouter-models'),
+        '/wallet': handoff_url('recharge', 'llmrouter-wallet'),
+        '/wallet?pay=success&token=fixture': handoff_url('recharge', 'llmrouter-wallet'),
+        '/console/topup?show_history=true': handoff_url('recharge', 'llmrouter-wallet'),
+        '/dashboard': handoff_url('issue_key', 'llmrouter-console'),
+        '/dashboard/overview?utm=mail': handoff_url('issue_key', 'llmrouter-console'),
+        '/usage-logs': handoff_url('issue_key', 'llmrouter-console'),
+        '/usage-logs/?pay=success': handoff_url('issue_key', 'llmrouter-console'),
+        '/brand': handoff_url('issue_key', 'llmrouter-console'),
+        '/new-ui/deep/page?token=fixture': handoff_url('issue_key', 'llmrouter-console'),
+    }
     for path, destination in destinations.items():
         for client in (NAV, legacy):
             status, headers, _ = request(edge, path, headers=client)
-            # The empty fragment prevents the browser from inheriting a source fragment.
-            assert (status, headers['Location']) == (302, 'https://unihub.quukk.com' + destination + '#'), path
+            assert (status, headers['Location']) == (302, destination), (path, headers['Location'], destination)
             assert headers['Cache-Control'] == 'no-store' and headers['Referrer-Policy'] == 'no-referrer'
             assert {'Accept', 'Sec-Fetch-Mode', 'Sec-Fetch-Dest', 'Upgrade', 'Cookie'} <= set(headers['Vary'].split(', '))
 
@@ -155,7 +187,7 @@ def check_navigation(native, edge):
             assert data == body, path
         if path == '/logo.png':
             assert h['Content-Security-Policy'] is None and h['Cache-Control'] == dh['Cache-Control']
-    print('PASS top-level redirects, native iframe, missing metadata, callbacks, assets and loopback')
+    print('PASS public pages, UniHub handoff redirects, referral allowlist, native iframe, callbacks and assets')
 
 
 def check_operator_entry(native, edge):

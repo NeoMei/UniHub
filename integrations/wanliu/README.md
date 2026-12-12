@@ -18,6 +18,8 @@ go build -o new-api .
 
 万流 rc.52 的控制台使用 `router-rc52-chat-module-visibility.patch`。在匹配的网关源码应用该补丁并重建 `web/dist` 后再编译网关。在「系统设置 → 侧边栏模块」关闭聊天区域、游乐场和聊天，概览引导、密钥菜单及旧页面地址会一并生效。
 
+万流 rc.52 作为独立 Token 服务应用对外开放公开门户时，叠加应用 `router-rc52-unihub-token-app.patch` 并重建 `web/dist`（配合 `integrations/admin-portals/wanliu/` 的公网 Nginx 导航规则）：公开首页（`/`）、接入文档（`/docs`）与关于页保留直出，顶栏、首屏、底部行动区与文档中的「开始使用 / 登录 / 获取 API Key / 定价 / 模型目录」统一交接至锁定 `LLMRouter` 应用（`b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab`）的 UniHub Handoff，支持 `?ref=` 推广码跨页保留透传，终端示例统一展示 `uh_live_••••` 与已核验统一模型 ID，不向终端用户暴露原生 `sk-` 账户体系。
+
 万流 rc.52 的同型号多渠道汇聚使用 `router-rc52-shared-model-endpoints.patch`。按调用方可用分组，对同一模型所有启用渠道的协议取交集。模型广场、原生 Key 的模型清单和标准推理协议选择使用这组能力。模型资料可以描述已有协议的路径。
 
 万流 rc.52 的模型管理使用 `router-rc52-flash-catalog-aliases.patch` 把渠道发现的 DeepSeek V4.1 Flash 名称（含 Economy）归入一条模型资料。应用补丁并重建前端和网关后，运营员可以在 `deepseek-flash` 行展开兼容调用 ID，也可以使用旧名搜索。搜索 Economy 的旧 ID 或旧展示名会返回同一条 Flash 资料。已有独立元数据的别名仍可直接管理。

@@ -12,6 +12,7 @@ const handoffPages = new Map([
   ['checkout', '/console/store'],
   ['recharge', '/console/wallet'],
   ['issue_key', '/console/keys'],
+  ['models', '/console/models'],
 ]);
 
 function hash(value) {

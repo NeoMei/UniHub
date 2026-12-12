@@ -21,6 +21,7 @@ export async function applyDeclarativeSeed(pool, {
   routes = [],
   replaceCards = false,
   syncAppDescription = false,
+  mergeRedirectUris = false,
 }) {
   return transaction(pool, async (connection) => {
     let { rows: [app] } = await connection.query(
@@ -35,12 +36,35 @@ export async function applyDeclarativeSeed(pool, {
         RETURNING id, name, description, redirect_uris AS "redirectUris", enabled`,
       [appId ?? randomUUID(), appName, appDescription, hashSecret(secret), redirectUris]);
       app = inserted;
-    } else if (syncAppDescription && appDescription && app.description !== appDescription) {
-      const { rows: [updated] } = await connection.query(`
-        UPDATE apps SET description = $2 WHERE id = $1
-        RETURNING id, name, description, redirect_uris AS "redirectUris", enabled`,
-      [app.id, appDescription]);
-      app = updated;
+    } else {
+      const nextDescription = syncAppDescription && appDescription && app.description !== appDescription
+        ? appDescription
+        : app.description;
+      const existingUris = Array.isArray(app.redirectUris) ? app.redirectUris : [];
+      const mergedUris = mergeRedirectUris && Array.isArray(redirectUris)
+        ? [...new Set([...existingUris, ...redirectUris])].slice(0, 20)
+        : existingUris;
+      const urisChanged = mergedUris.length !== existingUris.length
+        || mergedUris.some((uri, idx) => uri !== existingUris[idx]);
+      if (nextDescription !== app.description && urisChanged) {
+        const { rows: [updated] } = await connection.query(`
+          UPDATE apps SET description = $2, redirect_uris = $3 WHERE id = $1
+          RETURNING id, name, description, redirect_uris AS "redirectUris", enabled`,
+        [app.id, nextDescription, mergedUris]);
+        app = updated;
+      } else if (nextDescription !== app.description) {
+        const { rows: [updated] } = await connection.query(`
+          UPDATE apps SET description = $2 WHERE id = $1
+          RETURNING id, name, description, redirect_uris AS "redirectUris", enabled`,
+        [app.id, nextDescription]);
+        app = updated;
+      } else if (urisChanged) {
+        const { rows: [updated] } = await connection.query(`
+          UPDATE apps SET redirect_uris = $2 WHERE id = $1
+          RETURNING id, name, description, redirect_uris AS "redirectUris", enabled`,
+        [app.id, mergedUris]);
+        app = updated;
+      }
     }
 
     for (const [accountKind, specs] of [['personal', personalCards], ['enterprise', enterpriseCards]]) {

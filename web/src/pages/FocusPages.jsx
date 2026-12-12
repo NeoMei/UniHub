@@ -58,14 +58,53 @@ const UNAVAILABLE_STATES = {
   },
 };
 
-export function HandoffActions({ handoff }) {
+const HANDOFF_SIBLING_TABS = [
+  { action: 'checkout', path: '/console/store', label: '购买套餐 / 积分包' },
+  { action: 'issue_key', path: '/console/keys', label: 'API Key 管理' },
+  { action: 'models', path: '/console/models', label: '同源模型目录' },
+  { action: 'recharge', path: '/console/wallet', label: '钱包充值' },
+];
+
+function buildSiblingHandoffHref(handoff, targetAction, targetPath) {
+  const params = new URLSearchParams({
+    app_id: handoff.appId,
+    redirect_uri: handoff.redirectUri,
+    action: targetAction,
+    state: handoff.state,
+    ...(targetAction === 'checkout' && handoff.skuId ? { sku_id: handoff.skuId } : {}),
+    ...(targetAction === 'checkout' && handoff.tierId ? { tier_id: handoff.tierId } : {}),
+  });
+  return `${targetPath}?${params.toString()}`;
+}
+
+export function HandoffActions({ handoff, onNavigate }) {
   if (!handoff) return null;
   const product = [handoff.skuId, handoff.tierId].filter(Boolean).join(' · ');
   return (
     <section aria-label="外部应用交接" className="rounded-2xl border border-[#087F8C] bg-white p-5 space-y-4">
-      <div className="text-sm text-[#142B35]">
-        来源应用：<span className="font-semibold">{handoff.appName}</span>
-        {product && <span className="ml-3 text-xs text-[#142B35]/65">商品上下文：<span className="font-mono">{product}</span></span>}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm text-[#142B35]">
+          来源应用：<span className="font-semibold">{handoff.appName}</span>
+          {product && <span className="ml-3 text-xs text-[#142B35]/65">商品上下文：<span className="font-mono">{product}</span></span>}
+        </div>
+        <nav aria-label="来源应用关联操作" className="flex flex-wrap items-center gap-1.5">
+          {HANDOFF_SIBLING_TABS.map((tab) => {
+            const active = handoff.action === tab.action;
+            const href = buildSiblingHandoffHref(handoff, tab.action, tab.path);
+            const cls = active
+              ? 'rounded-lg bg-[#087F8C]/10 px-3 py-1.5 text-xs font-semibold text-[#087F8C]'
+              : 'rounded-lg border border-[#DEE8EC] bg-[#F3F8FA] px-3 py-1.5 text-xs font-medium text-[#142B35]/80 hover:border-[#087F8C] hover:text-[#087F8C]';
+            return onNavigate ? (
+              <NavLink key={tab.action} href={href} onNavigate={onNavigate} active={active} className={cls}>
+                {tab.label}
+              </NavLink>
+            ) : (
+              <a key={tab.action} href={href} aria-current={active ? 'page' : undefined} className={cls}>
+                {tab.label}
+              </a>
+            );
+          })}
+        </nav>
       </div>
       <div className="flex flex-wrap gap-3">
         <a href={handoff.returnUrl} className="rounded-xl bg-[#087F8C] px-4 py-2.5 text-sm font-semibold text-white">

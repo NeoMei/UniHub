@@ -282,22 +282,24 @@ Web 应用无需自己实现收银台、支付回调或 API Key 管理界面，�
 将用户浏览器导航至：
 
 ```text
-GET https://<UNIHUB_ORIGIN>/handoff?app_id=<APP_UUID>&redirect_uri=<ENCODED_URI>&action=<ACTION>&state=<STATE>[&sku_id=<SKU>&tier_id=<TIER>]
+GET https://<UNIHUB_ORIGIN>/handoff?app_id=<APP_UUID>&redirect_uri=<ENCODED_URI>&action=<ACTION>&state=<STATE>[&sku_id=<SKU>&tier_id=<TIER>&intent=register&ref=<PARTNER_CODE>]
 ```
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
-| `app_id` | 是 | 已启用的 UniHub 应用 UUID |
+| `app_id` | 是 | 已启用的 UniHub 应用 UUID（例如独立 Token 服务应用 `LLMRouter` 为 `b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab`） |
 | `redirect_uri` | 是 | 必须逐字匹配应用已登记的 `redirectUris` 白名单之一 |
-| `action` | 是 | 交接动作，支持三个枚举值：<br>• `checkout`：跳转到 `/console/store`（会员与积分商城）<br>• `recharge`：跳转到 `/console/wallet`（钱包与充值页）<br>• `issue_key`：跳转到 `/console/keys`（模型 API Key 管理页） |
+| `action` | 是 | 交接动作，支持四个枚举值：<br>• `checkout`：跳转到 `/console/store`（锁定该应用的会员与积分商城）<br>• `recharge`：跳转到 `/console/wallet`（钱包与充值页）<br>• `issue_key`：跳转到 `/console/keys`（锁定该应用的模型 API Key 管理页）<br>• `models`：跳转到 `/console/models`（锁定该应用的同源模型目录与实时积分价格页） |
 | `state` | 是 | 应用生成的防篡改上下文标识（非空，≤ 256 字节） |
 | `sku_id` | 否 | 预选商品 SKU 标识（≤ 160 字节，用于商城定位） |
 | `tier_id` | 否 | 预选套餐档位 ID（≤ 160 字节，用于商城高亮/定位） |
+| `intent` | 否 | 传 `register` 时，若用户尚未登录 UniHub，将直接打开 `/register` 注册页（已登录用户则直接进入目标控制台页） |
+| `ref` | 否 | 6–16 位字母数字分销邀请码（如 `UH7K9M2P`）；未登录时自动透传至 `/login` 或 `/register` 并写入 30 天归因 Cookie |
 
 ### 4.2 流转行为
 
-1. 若参数合法但用户尚未登录 UniHub，`/handoff` 会自动 303 重定向到 `/login?return_to=/handoff?...`，登录完成后自动回到目标控制台页面。
-2. 若用户已登录，直接 303 跳转至对应的控制台页面（`/console/store`、`/console/wallet` 或 `/console/keys`）并保留交接上下文。
+1. 若参数合法但用户尚未登录 UniHub，`/handoff` 会自动 303 重定向到 `/login?return_to=/handoff?...`（或当 `intent=register` 时跳转 `/register?return_to=/handoff?...`，并自动附带合法的 `ref` 与 `product`），登录或注册完成后自动回到目标控制台页面。
+2. 若用户已登录，直接 303 跳转至对应的控制台页面（`/console/store`、`/console/wallet`、`/console/keys` 或 `/console/models`）并保留交接上下文；交接顶栏支持在这四个关联页面之间一键切换而不丢失来源应用返回上下文。
 3. 门户前端通过 `GET /api/handoff?<query>` 验证交接上下文并获取 `returnUrl`（即 `<redirect_uri>?state=<state>`）。用户在门户完成付款账户确认、充值、下单或签发 Key 后，点击返回即可回到应用并携带原 `state`。
 4. 参数非法或应用未登记时返回 **HTTP 400** `{"error": "invalid_app_handoff"}`。
 
