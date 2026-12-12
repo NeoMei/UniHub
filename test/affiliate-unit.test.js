@@ -1725,10 +1725,10 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   originUrl = new URL(address);
 
-  // Create a >1.3 MB 1800x1800 PNG to verify browser <canvas> auto-compression under strict CSP!
-  const bigNoise = randomBytes(1100 * 1100 * 3);
-  const overOneMbPng = await sharp(bigNoise, { raw: { width: 1100, height: 1100, channels: 3 } })
-    .resize(1800, 1800, { kernel: 'nearest' })
+  // Create a >1.3 MB 900x1950 tall phone screenshot PNG to verify interactive QR cropping & compression under strict CSP!
+  const bigNoise = randomBytes(450 * 975 * 3);
+  const overOneMbPng = await sharp(bigNoise, { raw: { width: 450, height: 975, channels: 3 } })
+    .resize(900, 1950, { kernel: 'nearest' })
     .png({ compressionLevel: 0 })
     .toBuffer();
   assert.ok(overOneMbPng.length > 1024 * 1024, `expected >1MB test image, got ${overOneMbPng.length}`);
@@ -1779,7 +1779,7 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   assert.equal(await accountInput.inputValue(), '');
   assert.ok(await page.getByText('请上传支付宝「收付 → 二维码收钱 → 保存图片」').isVisible());
 
-  // 4. Switch back to WeChat, type account, upload >1MB 1800x1800 PNG screenshot -> auto-compress & preview!
+  // 4. Switch back to WeChat, type account, upload >1MB 900x1950 tall phone screenshot -> opens interactive Crop Modal!
   await page.getByRole('button', { name: '微信收款' }).click();
   assert.equal(await nameInput.inputValue(), '梅测试合伙人');
   await accountInput.fill('wx_live_partner');
@@ -1789,11 +1789,57 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
     buffer: overOneMbPng,
   });
 
+  // Crop dialog opens automatically with smart centered square (78% of 900 = 702 x 702)
+  const cropDialog = page.getByRole('dialog', { name: '裁剪收款二维码图片' });
+  await cropDialog.waitFor({ state: 'visible' });
+  await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
+
+  // Verify zero inline styles exist anywhere in the DOM while crop modal is open
+  const inlineStyleCount = await page.evaluate(() => document.querySelectorAll('[style]').length);
+  assert.equal(inlineStyleCount, 0);
+
+  // Test interactive pointer drag on crop stage canvas (drag inside crop box + resize)
+  const stageCanvas = cropDialog.getByTestId('qr-crop-stage');
+  const stageBox = await stageCanvas.boundingBox();
+  assert.ok(stageBox);
+  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2 + 25, { steps: 4 });
+  await page.mouse.up();
+
+  // Test 1:1 square toggle and 90-degree rotation round-trip
+  await cropDialog.getByRole('button', { name: '1:1 正方形' }).click();
+  await cropDialog.getByRole('button', { name: '向右旋转 90 度' }).click();
+  await cropDialog.getByRole('button', { name: '向左旋转 90 度' }).click();
+  await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
+
+  // Confirm crop -> closes modal, shows square cropped preview & 重新裁剪 button
+  await cropDialog.getByRole('button', { name: '确认裁剪并使用' }).click();
+  await cropDialog.waitFor({ state: 'hidden' });
+
   await page.getByText('已选择：large-phone-qr.png').waitFor({ state: 'visible' });
   const previewImg = page.locator('img[alt="已配置的收款二维码预览"]');
   await previewImg.waitFor({ state: 'visible' });
-  const previewLoaded = await previewImg.evaluate((el) => el.complete && el.naturalWidth > 0 && el.src.startsWith('data:image/'));
-  assert.equal(previewLoaded, true);
+  const previewMetrics = await previewImg.evaluate((el) => ({
+    complete: el.complete,
+    w: el.naturalWidth,
+    h: el.naturalHeight,
+    isDataUrl: el.src.startsWith('data:image/'),
+  }));
+  assert.equal(previewMetrics.complete, true);
+  assert.equal(previewMetrics.isDataUrl, true);
+  assert.equal(previewMetrics.w, 702);
+  assert.equal(previewMetrics.h, 702);
+
+  // Re-open cropper via 重新裁剪 -> full original 900x1950 image is preserved!
+  await page.getByRole('button', { name: '重新裁剪' }).click();
+  await cropDialog.waitFor({ state: 'visible' });
+  await cropDialog.getByRole('button', { name: '全选原图' }).click();
+  await cropDialog.getByText('选区像素：900 × 1950 px').waitFor({ state: 'visible' });
+  await cropDialog.getByRole('button', { name: '居中框选' }).click();
+  await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
+  await cropDialog.getByRole('button', { name: '确认裁剪并使用' }).click();
+  await cropDialog.waitFor({ state: 'hidden' });
 
   // 5. Submit onboarding -> transitions immediately to active Partner Console dashboard!
   await page.getByRole('button', { name: '保存并立即开通分销合伙人' }).click();
@@ -1803,8 +1849,13 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   assert.ok(createdPartner?.referral_code);
   assert.ok(await page.getByText(createdPartner.referral_code, { exact: true }).isVisible());
 
-  // 6. Open 收款方式设置, add Alipay payout method without QR, verify both show 已配置
+  // 6. Open 收款方式设置, verify 裁剪收款码 works on already-saved server QR image, then add Alipay
   await page.getByRole('button', { name: '收款方式设置' }).click();
+  await page.getByRole('button', { name: '裁剪收款码' }).click();
+  await cropDialog.waitFor({ state: 'visible' });
+  await cropDialog.getByRole('button', { name: '取消' }).click();
+  await cropDialog.waitFor({ state: 'hidden' });
+
   await page.getByRole('button', { name: '支付宝收款' }).click();
   await page.locator('#partner-account-id').pressSequentially('13800138000');
   assert.equal(await page.locator('#partner-account-id').inputValue(), '13800138000');

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Crop,
   Gift,
   QrCode,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { NavLink } from '../components/Layout.jsx';
+import { QrImageCropModal, loadImageFromDataUrl } from '../components/QrImageCropModal.jsx';
 import { apiRequest, formatDateTime, formatMoney } from '../lib/api.js';
 
 const CHANNEL_LABELS = {
@@ -38,9 +40,6 @@ const WITHDRAWAL_STATUS_META = {
 const EMPTY_LIST = [];
 const ACCEPTED_QR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_RAW_QR_FILE_BYTES = 10 * 1024 * 1024; // 10 MB raw phone screenshot limit
-const DIRECT_UPLOAD_QR_BYTES = 750 * 1024;
-const TARGET_COMPRESSED_QR_BYTES = 850 * 1024;
-const MAX_QR_DIMENSION = 1200;
 
 const ERROR_MESSAGES = {
   wechat_qr_required: '微信收款方式必须上传清晰的原图收款二维码（支持 PNG / JPG / WebP）。',
@@ -68,7 +67,7 @@ function makeQrError(code = 'invalid_qr_image') {
   return err;
 }
 
-function readFileAsDataUrl(file) {
+function readBlobAsDataUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -80,31 +79,11 @@ function readFileAsDataUrl(file) {
       resolve(result);
     };
     reader.onerror = () => reject(makeQrError('invalid_qr_image'));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(blob);
   });
 }
 
-function loadQrImageElement(dataUrl) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(makeQrError('invalid_qr_image'));
-    img.src = dataUrl;
-  });
-}
-
-function parseDataUrlPayload(dataUrl) {
-  const comma = dataUrl.indexOf(',');
-  if (comma < 0) return { base64: '', byteLength: 0 };
-  const base64 = dataUrl.slice(comma + 1);
-  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
-  return {
-    base64,
-    byteLength: Math.floor((base64.length * 3) / 4) - padding,
-  };
-}
-
-async function prepareQrImagePayload(file) {
+async function readRawQrSourceForCrop(file) {
   if (!file) throw makeQrError('invalid_qr_image');
   if (!ACCEPTED_QR_TYPES.has(file.type)) {
     throw makeQrError('invalid_qr_image');
@@ -113,72 +92,17 @@ async function prepareQrImagePayload(file) {
     throw makeQrError('qr_image_too_large');
   }
 
-  const dataUrl = await readFileAsDataUrl(file);
-  const img = await loadQrImageElement(dataUrl);
+  const dataUrl = await readBlobAsDataUrl(file);
+  const img = await loadImageFromDataUrl(dataUrl);
   const srcWidth = img.naturalWidth || img.width;
   const srcHeight = img.naturalHeight || img.height;
   if (!srcWidth || !srcHeight) {
     throw makeQrError('invalid_qr_image');
   }
-
-  const canSendDirect =
-    (file.type === 'image/png' || file.type === 'image/jpeg')
-    && file.size <= DIRECT_UPLOAD_QR_BYTES
-    && srcWidth <= 1600
-    && srcHeight <= 1600;
-
-  if (canSendDirect) {
-    const direct = parseDataUrlPayload(dataUrl);
-    if (!direct.base64 || direct.byteLength <= 0) {
-      throw makeQrError('invalid_qr_image');
-    }
-    return {
-      contentType: file.type,
-      dataBase64: direct.base64,
-      previewUrl: dataUrl,
-      fileName: file.name || 'qrcode.png',
-    };
-  }
-
-  const scale = Math.min(1, MAX_QR_DIMENSION / Math.max(srcWidth, srcHeight));
-  const targetWidth = Math.max(1, Math.round(srcWidth * scale));
-  const targetHeight = Math.max(1, Math.round(srcHeight * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = targetWidth;
-  canvas.height = targetHeight;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw makeQrError('invalid_qr_image');
-  }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, targetWidth, targetHeight);
-  ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-
-  const pngUrl = canvas.toDataURL('image/png');
-  const pngPayload = parseDataUrlPayload(pngUrl);
-  if (pngPayload.byteLength > 0 && pngPayload.byteLength <= TARGET_COMPRESSED_QR_BYTES) {
-    return {
-      contentType: 'image/png',
-      dataBase64: pngPayload.base64,
-      previewUrl: pngUrl,
-      fileName: file.name || 'qrcode.png',
-    };
-  }
-
-  for (const quality of [0.9, 0.8, 0.7]) {
-    const jpegUrl = canvas.toDataURL('image/jpeg', quality);
-    const jpegPayload = parseDataUrlPayload(jpegUrl);
-    if (jpegPayload.byteLength > 0 && jpegPayload.byteLength <= TARGET_COMPRESSED_QR_BYTES) {
-      return {
-        contentType: 'image/jpeg',
-        dataBase64: jpegPayload.base64,
-        previewUrl: jpegUrl,
-        fileName: file.name || 'qrcode.jpg',
-      };
-    }
-  }
-
-  throw makeQrError('qr_image_too_large');
+  return {
+    sourceDataUrl: dataUrl,
+    fileName: file.name || 'qrcode.png',
+  };
 }
 
 function parseYuanToMinorString(input) {
@@ -311,6 +235,7 @@ function PayoutMethodEditor({
   });
   const [setAsDefault, setSetAsDefault] = useState(true);
   const [qrUpload, setQrUpload] = useState(null);
+  const [cropSession, setCropSession] = useState(null);
   const [processingQr, setProcessingQr] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -323,6 +248,7 @@ function PayoutMethodEditor({
     setRecipientName((prev) => matched?.recipientName || prev || existingMethods[0]?.recipientName || '');
     setAccountIdentifier(matched?.accountIdentifier ?? '');
     setQrUpload(null);
+    setCropSession(null);
     setError('');
     setSuccess('');
   }
@@ -336,12 +262,46 @@ function PayoutMethodEditor({
     setSuccess('');
     setProcessingQr(true);
     try {
-      const parsed = await prepareQrImagePayload(file);
-      setQrUpload(parsed);
+      const rawSource = await readRawQrSourceForCrop(file);
+      setCropSession({
+        sourceDataUrl: rawSource.sourceDataUrl,
+        fileName: rawSource.fileName,
+        initialCrop: null,
+      });
     } catch (err) {
       setError(mapPartnerError(err));
     } finally {
       setProcessingQr(false);
+    }
+  }
+
+  async function handleReopenCrop() {
+    setError('');
+    if (qrUpload?.rawSourceDataUrl) {
+      setCropSession({
+        sourceDataUrl: qrUpload.rawSourceDataUrl,
+        fileName: qrUpload.fileName || 'qrcode.png',
+        initialCrop: qrUpload.lastCrop || null,
+      });
+      return;
+    }
+    if (currentExisting?.qrUrl) {
+      setProcessingQr(true);
+      try {
+        const resp = await fetch(currentExisting.qrUrl, { credentials: 'same-origin' });
+        if (!resp.ok) throw makeQrError('invalid_qr_image');
+        const blob = await resp.blob();
+        const dataUrl = await readBlobAsDataUrl(blob);
+        setCropSession({
+          sourceDataUrl: dataUrl,
+          fileName: `${channel}-qrcode.png`,
+          initialCrop: null,
+        });
+      } catch (err) {
+        setError(mapPartnerError(err));
+      } finally {
+        setProcessingQr(false);
+      }
     }
   }
 
@@ -476,13 +436,13 @@ function PayoutMethodEditor({
             </p>
             <p className="text-xs text-[#536D77]">
               {channel === 'wechat'
-                ? '请上传微信「收付款 → 二维码收款 → 保存收款码」生成的图片（支持 PNG / JPG / WebP，手机原图自动压缩适配）。'
-                : '请上传支付宝「收付 → 二维码收钱 → 保存图片」生成的图片（支持 PNG / JPG / WebP，手机原图自动压缩适配）。'}
+                ? '请上传微信「收付款 → 二维码收款 → 保存收款码」生成的图片或截图（支持在线裁剪，自动适配 PNG / JPG / WebP）。'
+                : '请上传支付宝「收付 → 二维码收钱 → 保存图片」生成的图片或截图（支持在线裁剪，自动适配 PNG / JPG / WebP）。'}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2.5">
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]">
                 <Upload className="h-3.5 w-3.5" />
-                <span>{processingQr ? '正在处理图片...' : previewSrc ? '更换收款码图片' : '选择收款码图片'}</span>
+                <span>{processingQr ? '正在读取图片...' : previewSrc ? '更换收款码图片' : '选择收款码图片'}</span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
@@ -491,6 +451,17 @@ function PayoutMethodEditor({
                   className="sr-only"
                 />
               </label>
+              {previewSrc && (
+                <button
+                  type="button"
+                  disabled={processingQr || saving}
+                  onClick={handleReopenCrop}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#087F8C] transition hover:border-[#087F8C] hover:bg-[#087F8C]/5 disabled:opacity-50"
+                >
+                  <Crop className="h-3.5 w-3.5" />
+                  <span>{qrUpload ? '重新裁剪' : '裁剪收款码'}</span>
+                </button>
+              )}
               {qrUpload && (
                 <>
                   <span className="max-w-[200px] truncate text-xs text-[#536D77]" title={qrUpload.fileName}>
@@ -509,11 +480,18 @@ function PayoutMethodEditor({
           </div>
           {previewSrc && (
             <div className="shrink-0 rounded-xl border border-[#DEE8EC] bg-white p-2 text-center">
-              <img
-                src={previewSrc}
-                alt="已配置的收款二维码预览"
-                className="h-28 w-28 rounded object-contain"
-              />
+              <button
+                type="button"
+                onClick={handleReopenCrop}
+                title="点击裁剪收款码"
+                className="group relative block rounded focus:outline-none"
+              >
+                <img
+                  src={previewSrc}
+                  alt="已配置的收款二维码预览"
+                  className="h-32 w-32 rounded object-contain"
+                />
+              </button>
               <span className="mt-1 block text-[11px] text-[#536D77]">
                 {qrUpload ? '待保存新收款码' : '当前已存收款码'}
               </span>
@@ -521,6 +499,19 @@ function PayoutMethodEditor({
           )}
         </div>
       </div>
+
+      {cropSession && (
+        <QrImageCropModal
+          sourceDataUrl={cropSession.sourceDataUrl}
+          fileName={cropSession.fileName}
+          initialCrop={cropSession.initialCrop}
+          onCancel={() => setCropSession(null)}
+          onConfirm={(croppedPayload) => {
+            setQrUpload(croppedPayload);
+            setCropSession(null);
+          }}
+        />
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <label className="inline-flex items-center gap-2 text-xs font-medium text-[#142B35]/85">
