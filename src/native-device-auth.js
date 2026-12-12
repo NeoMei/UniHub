@@ -3,8 +3,10 @@ import {
 } from 'node:crypto';
 import { CookieJar } from 'tough-cookie';
 import { accountContext } from './accounts.js';
+import { assertValidReferralCodeIfPresent } from './affiliates/ledger.js';
+import { BillingError } from './billing/errors.js';
 import { isUuid, transaction } from './database.js';
-import { maskPhoneDisplay, readSession, sealSessionOidcTokens } from './identity.js';
+import { maskPhoneDisplay, readSession, revokeSession, sealSessionOidcTokens } from './identity.js';
 import {
   authenticateWithLogto, completeVerificationCodeFlow, ExperienceError, fetchSignInExperience,
   normalizeIdentifier, resendVerificationCode, startVerificationCodeFlow, verifyMfaWithLogto,
@@ -194,10 +196,15 @@ function sendFailure(reply, failure) {
 
 function sendError(reply, error, options) {
   if (error instanceof NativeError) return sendFailure(reply, { status: error.status, body: error.body });
+  if (error instanceof BillingError && error.code === 'invalid_referral_code') {
+    return sendFailure(reply, { status: 422, body: { error: 'invalid_referral_code' } });
+  }
   return sendFailure(reply, experienceFailure(error, options));
 }
 
-async function exchangeForSession({ target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession }) {
+async function exchangeForSession({
+  target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession, referralCode = '', referralSource = 'device_register',
+}) {
   const exchanged = await exchangeAuthorization({ target, attempt });
   const claims = exchanged?.claims ?? exchanged;
   const oidcTokens = exchanged?.claims ? exchanged.tokens : null;
@@ -214,6 +221,7 @@ async function exchangeForSession({ target, attempt, issuer, sessionKey, exchang
     issuer: claims.iss, subject: claims.sub, name, email: claims.email ?? '', phone,
     fallbackName: claims.email || maskPhoneDisplay(phone) || '',
     csrf: secret(), lifetime: sessionLifetime, encryptedOidcTokens,
+    ...(referralCode ? { referralCode, referralSource } : {}),
   });
 }
 
@@ -353,13 +361,17 @@ export function registerNativeDeviceAuth(app, pool, {
   app.post('/api/device/native/code/send', async (request, reply) => {
     const body = request.body;
     const appId = resolveAllowedApp(body?.appId, allowedAppIds);
-    if (!onlyFields(body, ['appId', 'intent', 'identifierType', 'identifier']) || !appId
+    if (!onlyFields(body, ['appId', 'intent', 'identifierType', 'identifier', 'referralCode']) || !appId
       || !['register', 'login', 'forgot_password'].includes(body.intent) || !['email', 'phone'].includes(body.identifierType)
-      || typeof body.identifier !== 'string') return sendError(reply, invalid());
+      || typeof body.identifier !== 'string'
+      || (body.referralCode !== undefined && typeof body.referralCode !== 'string')) return sendError(reply, invalid());
     if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     const normalized = normalizeIdentifier(body.identifierType, body.identifier, region);
     if (!normalized.ok) return sendError(reply, invalid());
     try {
+      const referralCode = body.intent === 'register' && body.referralCode?.trim()
+        ? await assertValidReferralCodeIfPresent(pool, body.referralCode)
+        : '';
       if (!await admit(request, reply, appId)) return;
       const attempt = await createAttempt();
       const allowed = body.intent === 'register'
@@ -382,7 +394,7 @@ export function registerNativeDeviceAuth(app, pool, {
         authorization: attempt.authorization.href, verifier: attempt.verifier, state: attempt.state, nonce: attempt.nonce,
         jar: await flow.jar.serialize(), logtoVerificationId: flow.verificationId,
         intent: body.intent, identifierType: body.identifierType, identifierValue: normalized.value,
-        requirePassword, progress: {}, sentAt: Date.now(),
+        requirePassword, referralCode, progress: {}, sentAt: Date.now(),
       });
       const verificationId = await transaction(pool, db => createPending(db, { appId, flow: sealed, factors: [] }));
       return {
@@ -448,10 +460,11 @@ export function registerNativeDeviceAuth(app, pool, {
   app.post('/api/device/native/code/verify', async (request, reply) => {
     const body = request.body;
     const appId = resolveAllowedApp(body?.appId, allowedAppIds);
-    if (!onlyFields(body, ['appId', 'verificationId', 'code', 'password']) || !appId
+    if (!onlyFields(body, ['appId', 'verificationId', 'code', 'password', 'referralCode']) || !appId
       || !validSecret(body.verificationId)
       || (body.code !== undefined && typeof body.code !== 'string')
-      || (body.password !== undefined && typeof body.password !== 'string')) return sendError(reply, invalid());
+      || (body.password !== undefined && typeof body.password !== 'string')
+      || (body.referralCode !== undefined && typeof body.referralCode !== 'string')) return sendError(reply, invalid());
     if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     let pending = null;
     let flow = null;
@@ -462,6 +475,11 @@ export function registerNativeDeviceAuth(app, pool, {
       if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
       flow = unseal(sessionKey, pending.encrypted_flow);
       if (flow.kind !== 'verification_code') throw new NativeError(409, { error: 'interaction_required' });
+      const effectiveReferralCode = flow.intent === 'register'
+        ? (body.referralCode !== undefined
+            ? (body.referralCode.trim() ? await assertValidReferralCodeIfPresent(pool, body.referralCode) : '')
+            : (flow.referralCode ?? ''))
+        : '';
       progress = { ...(flow.progress ?? {}) };
       if (!progress.verifiedId && (!body.code || !body.code.trim())) throw invalid();
       if (flow.requirePassword && (!body.password || !body.password.length)) throw invalid();
@@ -489,6 +507,7 @@ export function registerNativeDeviceAuth(app, pool, {
           kind: 'mfa',
           authorization: flow.authorization, verifier: flow.verifier, state: flow.state,
           nonce: flow.nonce, jar: await result.mfaRequired.jar.serialize(),
+          referralCode: effectiveReferralCode,
         });
         const authorizationId = await transaction(pool, db => createPending(db, { appId, flow: mfaFlow, factors }));
         return { status: 'mfa_required', authorizationId, factors };
@@ -496,7 +515,10 @@ export function registerNativeDeviceAuth(app, pool, {
       const attempt = {
         authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
       };
-      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession });
+      const sessionId = await exchangeForSession({
+        target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession,
+        referralCode: effectiveReferralCode, referralSource: 'device_register',
+      });
       return await sessionResponse(pool, { appId, sessionId });
     } catch (error) {
       if (pending && flow && jar && progress.verifiedId) {
@@ -569,7 +591,10 @@ export function registerNativeDeviceAuth(app, pool, {
       const attempt = {
         authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
       };
-      const sessionId = await exchangeForSession({ target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession });
+      const sessionId = await exchangeForSession({
+        target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession,
+        referralCode: flow.referralCode ?? '', referralSource: 'device_register',
+      });
       return await sessionResponse(pool, { appId, sessionId });
     } catch (error) {
       return sendError(reply, error, { mfa: true });
@@ -579,8 +604,9 @@ export function registerNativeDeviceAuth(app, pool, {
   app.post('/api/device/native/register', async (request, reply) => {
     const body = request.body;
     const appId = resolveAllowedApp(body?.appId, allowedAppIds);
-    if (!onlyFields(body, ['appId', 'username', 'password', 'email', 'displayName', 'idempotencyKey'])
+    if (!onlyFields(body, ['appId', 'username', 'password', 'email', 'displayName', 'idempotencyKey', 'referralCode'])
       || !appId || typeof body.username !== 'string'
+      || (body.referralCode !== undefined && typeof body.referralCode !== 'string')
       || (body.password !== undefined && (typeof body.password !== 'string' || !body.password)) || !isUuid(body.idempotencyKey)) return sendError(reply, invalid());
     if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     const identifier = normalizeIdentifier('username', body.username, region);
@@ -591,9 +617,11 @@ export function registerNativeDeviceAuth(app, pool, {
       || (body.displayName !== undefined && (typeof displayName !== 'string' || !displayName || [...displayName].length > 80 || displayName.includes('\0')))) {
       return sendError(reply, invalid());
     }
+    const rawReferralCode = typeof body.referralCode === 'string' ? body.referralCode.trim() : '';
     const normalized = {
       appId, username: identifier.value, password: body.password ?? null,
       email: email?.value ?? null, displayName: displayName ?? null,
+      ...(rawReferralCode ? { referralCode: rawReferralCode.toUpperCase() } : {}),
     };
     const metadataHmac = createHmac('sha256', sessionKey).update('native-register-metadata:' + JSON.stringify({ ...normalized, password: undefined })).digest();
     const requestHmac = createHmac('sha256', sessionKey).update('native-register:' + JSON.stringify(normalized)).digest();
@@ -612,6 +640,17 @@ export function registerNativeDeviceAuth(app, pool, {
         return { status: 202, body: unknown };
       }
       if (body.password === undefined) return { status: 400, body: { error: 'platform_registration_password_required' } };
+      let validatedReferralCode = '';
+      if (rawReferralCode) {
+        try {
+          validatedReferralCode = await assertValidReferralCodeIfPresent(db, rawReferralCode);
+        } catch (error) {
+          if (error instanceof BillingError && error.code === 'invalid_referral_code') {
+            return { status: 422, body: { error: 'invalid_referral_code' } };
+          }
+          throw error;
+        }
+      }
       const registrationId = randomUUID();
       await db.query(`INSERT INTO native_device_registrations (registration_id, app_id, idempotency_key, metadata_hmac, request_hmac)
         VALUES ($1, $2, $3, $4, $5)`, [registrationId, appId, idempotencyKey, metadataHmac, requestHmac]);
@@ -626,6 +665,13 @@ export function registerNativeDeviceAuth(app, pool, {
           email: normalized.email ?? undefined, displayName: normalized.displayName ?? undefined,
         });
         if (registration.mfaRequired) throw new NativeError(409, { error: 'interaction_required' });
+        if (validatedReferralCode && registration.target && exchangeAuthorization && createPortalSession) {
+          const tempSessionId = await exchangeForSession({
+            target: registration.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession,
+            referralCode: validatedReferralCode, referralSource: 'device_register',
+          });
+          await revokeSession(pool, tempSessionId);
+        }
         result = { status: 201, body: { registrationId, status: 'CREATED', loginRequired: true } };
       } catch (error) {
         result = error instanceof NativeError ? { status: error.status, body: error.body }

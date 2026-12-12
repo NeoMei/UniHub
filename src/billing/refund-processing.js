@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { reverseAffiliateCommissionOnRefund } from '../affiliates/ledger.js';
 import { transaction } from '../database.js';
 import { queryProviderRefund, refundProviderPayment, refundRequestNo } from '../payments/providers.js';
 
@@ -84,6 +85,11 @@ export async function applyRefundProviderResult(pool, requestId, providerResult,
       randomUUID(), wallet.account_id, payment.region, payment.currency, (-amount).toString(),
       wallet.available_minor, wallet.arrears_minor, payment.id, `refund:${payment.id}:${request.idempotency_key}`,
     ]);
+    await reverseAffiliateCommissionOnRefund(connection, {
+      paymentOrderId: payment.id,
+      refundAmountMinor: amount,
+      idempotencyKey: `refund:${payment.id}:${request.idempotency_key}`,
+    });
     const { rows: [updatedWallet] } = await connection.query('SELECT * FROM wallet_accounts WHERE account_id = $1', [wallet.account_id]);
     return { outcome: 'succeeded', request: updated, payment: updatedPayment, wallet: updatedWallet };
   });

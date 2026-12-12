@@ -2,8 +2,8 @@ import { isUuid } from '../uuid.js';
 
 // Only named, same-origin management pages may be used as a post-login destination.
 export const operatorPaths = new Set([
-  '/admin', '/admin/users', '/admin/enterprises', '/admin/apps', '/admin/pricing', '/admin/reconciliation', '/admin/integrations/subsystems',
-  '/admin/integrations/subsystems/users', '/admin/integrations/subsystems/billing',
+  '/admin', '/admin/users', '/admin/enterprises', '/admin/apps', '/admin/pricing', '/admin/reconciliation', '/admin/affiliates',
+  '/admin/integrations/subsystems', '/admin/integrations/subsystems/users', '/admin/integrations/subsystems/billing',
 ]);
 
 export function enterpriseIdFromPath(path) {

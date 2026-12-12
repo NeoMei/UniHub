@@ -1,3 +1,4 @@
+import { reconcileAffiliateLedgers } from '../affiliates/ledger.js';
 import { BillingError } from '../billing/errors.js';
 import { transaction } from '../database.js';
 
@@ -71,8 +72,10 @@ export async function runReconciliation(pool, { region, currency }) {
       FROM wallet_accounts
       WHERE region = $1 AND currency = $2`, [region, currency]);
 
+    const { affiliateMismatches } = await reconcileAffiliateLedgers(connection, { region, currency });
+
     return {
-      ok: cashMismatches.length === 0 && batchMismatches.length === 0,
+      ok: cashMismatches.length === 0 && batchMismatches.length === 0 && affiliateMismatches.length === 0,
       region,
       currency,
       checkedAt: new Date().toISOString(),
@@ -83,6 +86,7 @@ export async function runReconciliation(pool, { region, currency }) {
       expiredUnresolvedHolds: expiredHoldsRow.count,
       cashMismatches,
       batchMismatches,
+      affiliateMismatches,
     };
   });
 }

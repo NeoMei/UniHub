@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Building2,
   Cpu,
+  Gift,
   KeyRound,
   Laptop,
   ShieldAlert,
@@ -19,7 +20,8 @@ const SECTIONS = [
   { id: 'device-app', label: '5. 原生桌面 / 设备接入' },
   { id: 'model-gateway', label: '6. 统一 AI 模型网关 /v1/*' },
   { id: 'enterprise', label: '7. 企业席位与权限模型' },
-  { id: 'errors', label: '8. 常见错误码速查' },
+  { id: 'affiliate', label: '8. 全生态分销归因接入' },
+  { id: 'errors', label: '9. 常见错误码速查' },
 ];
 
 const MODEL_CAPABILITIES = [
@@ -85,6 +87,7 @@ const ERROR_CODES = [
   { group: '原生设备认证', status: '401', code: 'invalid_credentials', desc: '账号、密码或 MFA 验证码错误。' },
   { group: '原生设备认证', status: '422', code: 'invalid_password', desc: '密码不满足策略（查看 password_issues[]；若含 codeVerified: true 可直接重填密码）。' },
   { group: '原生设备认证', status: '422', code: 'invalid_verification_code / verification_code_expired', desc: '邮箱或短信验证码错误或已过期。' },
+  { group: '分销归因（注册）', status: '422', code: 'invalid_referral_code', desc: '新用户注册填写的 8 位分销码格式无效、不存在或合伙人已停用（提示核对或清空后再注册）。' },
   { group: '原生设备认证', status: '409', code: 'registration_conflict / idempotency_conflict', desc: '账号已被注册，或同一 idempotencyKey 提交了不一致的注册资料/密码。' },
   { group: '原生设备认证', status: '409', code: 'interaction_required', desc: 'authorizationId / verificationId 已过期、已消费或交互状态失效，请重新发起。' },
   { group: '原生 / 设备码流', status: '429', code: 'rate_limited / slow_down', desc: '触发频率限制或验证码 60 秒重发冷却，请遵守 Retry-After / retry_after。' },
@@ -442,10 +445,31 @@ Content-Type: application/json
             </ul>
           </section>
 
+          <section id="affiliate" className="scroll-mt-24 rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <Gift className="h-5 w-5 text-[#087F8C]" />
+              <h2 className="text-lg font-bold text-[#142B35]">8. 全生态分销合伙人归因接入</h2>
+            </div>
+            <p className="text-sm leading-relaxed text-[#142B35]/75">
+              归一（UniHub）对全系接入应用实施统一的<strong>10% 长期个人现金充值返佣策略</strong>（7 天冻结期、退费自动按净额重算扣回、满 ¥50 提现）。接入产品仅需在<strong>新用户注册入口</strong>支持分销码透传，充值与商城无需额外改造：
+            </p>
+            <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-[#142B35]/80">
+              <li>
+                <strong>仅限新用户首次注册绑定</strong>：分销关系仅在全新用户建号瞬间一次性锁定，老用户登录或充值永不补绑/改绑，企业代充不计佣。若注册填写了无效分销码，服务端前置返回 <InlineCode>422 invalid_referral_code</InlineCode>。
+              </li>
+              <li>
+                <strong>Web 应用（SSO 交接）</strong>：合伙人可使用产品专属短链 <InlineCode>/r/&lt;CODE&gt;?app=&lt;APP_UUID&gt;</InlineCode>；若推广链接落地在应用自有域名（如 <InlineCode>?ref=UH7K9M2P</InlineCode>），重定向至 UniHub <InlineCode>/login</InlineCode> 或 <InlineCode>/register</InlineCode> 时附加 <InlineCode>&amp;ref=&lt;CODE&gt;</InlineCode> 即可自动种下 30 天签名归因 Cookie 并在切换注册时自动预填。
+              </li>
+              <li>
+                <strong>原生桌面 / 客户端（Device API）</strong>：仅在<strong>注册界面</strong>展示选填分销码输入框（支持启动时捕获 URL <InlineCode>?ref=</InlineCode> 自动预填），调用 <InlineCode>POST /api/device/native/code/send</InlineCode>（<InlineCode>intent: "register"</InlineCode>）、<InlineCode>/code/verify</InlineCode>、<InlineCode>/register</InlineCode> 或 <InlineCode>/api/device/start</InlineCode> 时传入可选字段 <InlineCode>referralCode</InlineCode>。
+              </li>
+            </ul>
+          </section>
+
           <section id="errors" className="scroll-mt-24 rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-4">
             <div className="flex items-center gap-2">
               <ShieldAlert className="h-5 w-5 text-[#087F8C]" />
-              <h2 className="text-lg font-bold text-[#142B35]">8. 常见 HTTP 状态码与业务错误码速查</h2>
+              <h2 className="text-lg font-bold text-[#142B35]">9. 常见 HTTP 状态码与业务错误码速查</h2>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">

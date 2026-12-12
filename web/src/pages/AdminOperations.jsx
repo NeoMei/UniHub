@@ -7,6 +7,7 @@ import './AdminOperations.css';
 
 const overviewUrl = '/api/admin/overview';
 const balanceUrl = '/api/admin/billing/reconciliation';
+const affiliateSummaryUrl = '/api/admin/affiliates/summary';
 const healthUrl = '/api/admin/integrations/health';
 const integrationsUrl = '/api/admin/integrations/status';
 const reconciliationPath = '/admin/reconciliation';
@@ -21,6 +22,7 @@ const readContracts = {
     && Number.isInteger(data.pendingLagoCount) && Number.isInteger(data.failedLagoSyncsCount),
   [healthUrl]: data => data.logto?.state && data.router?.state && data.lago?.state,
   [balanceUrl]: data => typeof data.ok === 'boolean' && Array.isArray(data.cashMismatches) && Array.isArray(data.batchMismatches),
+  [affiliateSummaryUrl]: data => Number.isInteger(data.pendingWithdrawalCount) && typeof data.pendingWithdrawalMinor === 'string',
   [integrationsUrl]: data => data.logto && data.router && data.lago && Array.isArray(data.payments)
     && data.payments.length > 0 && data.payments.every(channel => Object.hasOwn(channelNames, channel.provider)),
   '/api/admin/reconciling-holds': data => Array.isArray(data.holds),
@@ -170,6 +172,7 @@ function probeLabel(probe) {
 function Overview({ session, onNavigate }) {
   const overview = useRead(overviewUrl);
   const balance = useRead(balanceUrl);
+  const affiliate = useRead(affiliateSummaryUrl);
   const status = useRead(integrationsUrl);
   const stats = overview.data;
   const health = useRead(healthUrl);
@@ -179,13 +182,15 @@ function Overview({ session, onNavigate }) {
   const shortcuts = [
     ['/admin/apps', '接入应用管理', '回调与运营授权'],
     ['/admin/pricing', '模型路由与售价', 'LLMRouter 模型与 APIRouter API 定价'],
+    ['/admin/affiliates', '分销与提现', '合伙人管理与人工打款审核'],
     [subsystemsPath, '子系统对接', 'Logto、LLMRouter、APIRouter 与 Lago'],
     [paymentsPath, '支付渠道配置', session.region === 'us' ? 'Stripe 收款配置' : '微信支付与支付宝'],
   ];
   const tasks = [
-    [stats?.reconcilingHoldsCount, '预扣等待网关证据'],
-    [stats?.failedLagoSyncsCount, 'Lago 出账失败'],
-    [balance.data && balance.data.cashMismatches.length + balance.data.batchMismatches.length, '账本差异待核对'],
+    [affiliate.data?.pendingWithdrawalCount, '分销合伙人提现待打款', '/admin/affiliates'],
+    [stats?.reconcilingHoldsCount, '预扣等待网关证据', reconciliationPath],
+    [stats?.failedLagoSyncsCount, 'Lago 出账失败', reconciliationPath],
+    [balance.data && balance.data.cashMismatches.length + balance.data.batchMismatches.length + (balance.data.affiliateMismatches?.length ?? 0), '账本差异待核对', reconciliationPath],
   ];
   return <div className="admin-page ops-page">
     <Header title="运营总览" description={`当前部署区 ${session.region} / ${session.currency} · 应用接入、账务巡检与服务状态`}>
@@ -204,8 +209,10 @@ function Overview({ session, onNavigate }) {
     </div>
     <div className="ops-grid overview">
       <Panel title="待处理运维事项" action={<Link href={reconciliationPath} onNavigate={onNavigate} className="ops-link">进入账务核对与巡检 →</Link>}>
-        {tasks.filter(([count]) => count > 0).map(([count, label]) => <div className="ops-row" key={label}>
-          <strong>{label}</strong><span className="ops-badge warn">{count} 条</span></div>)}
+        {tasks.filter(([count]) => count > 0).map(([count, label, targetHref]) => <div className="ops-row" key={label}>
+          <strong>{label}</strong>
+          <Link href={targetHref || reconciliationPath} onNavigate={onNavigate} className="ops-badge warn">{count} 条 →</Link>
+        </div>)}
         {!stats && <ReadState resource={overview} title="预扣与出账" />}
         {!balance.data && <ReadState resource={balance} title="守恒复核" />}
         {tasks.every(([count]) => count === 0) && <p className="ops-state">暂无挂起预扣、失败出账或账本差异。</p>}

@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { bindReferralForNewUser } from './affiliates/ledger.js';
 import { isUuid, transaction } from './database.js';
 
 export function sealSessionOidcTokens(sessionKey, value) {
@@ -59,6 +60,7 @@ export function maskPhoneDisplay(value) {
 
 export async function createSession(pool, {
   issuer, subject, name, email, phone = '', csrf, lifetime, fallbackName, wikiProof, encryptedOidcTokens = null,
+  referralCode = '', referralSource = 'web_register',
 }) {
   return transaction(pool, async (connection) => {
     await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([issuer, subject])]);
@@ -91,6 +93,13 @@ export async function createSession(pool, {
       await connection.query('INSERT INTO oidc_identities (issuer, subject, user_id) VALUES ($1, $2, $3)', [issuer, subject, userId]);
       await connection.query(`
         INSERT INTO accounts (id, kind, name, owner_id) VALUES ($1, 'personal', '个人账户', $2)`, [randomUUID(), userId]);
+      if (referralCode && !wikiProof) {
+        await bindReferralForNewUser(connection, {
+          userId,
+          referralCode,
+          source: referralSource,
+        });
+      }
     }
     const id = randomUUID();
     await connection.query(`

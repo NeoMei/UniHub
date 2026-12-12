@@ -14,7 +14,8 @@ function contextParams({ handoff, returnTo = '/' }) {
       state: handoff.state,
     });
   }
-  if (returnTo.startsWith('/handoff?') || returnTo.startsWith('/device/verify/') || returnTo.startsWith('/invite/')) {
+  if (returnTo.startsWith('/handoff?') || returnTo.startsWith('/device/verify/') || returnTo.startsWith('/invite/')
+    || returnTo === '/console/partner' || returnTo === '/partner') {
     return new URLSearchParams({ return_to: returnTo });
   }
   return new URLSearchParams(returnTo === '/' ? {} : { portal: returnTo.slice(1) });
@@ -294,7 +295,9 @@ ${feedback}
 <p id="confirm-password-feedback" class="field-hint password-match" aria-live="polite"></p>`;
 }
 
-export function renderLoginForm(form, message = '', { notice = '', identifierValue = '', field = '', invalidCredentials = false } = {}) {
+export function renderLoginForm(form, message = '', {
+  notice = '', identifierValue = '', referralCodeValue = form.referralCode ?? '', field = '', invalidCredentials = false,
+} = {}) {
   const {
     registering,
     csrf,
@@ -307,7 +310,10 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
   const title = registering ? brandPhrase('创建', brand, '账号') : brandPhrase('登录', brand);
   const currentPath = registering ? '/register' : '/login';
   const otherPath = registering ? '/login' : '/register';
-  const switchUrl = buildPageUrl(otherPath, form);
+  const switchUrl = buildPageUrl(otherPath, form, {
+    ...(!registering && referralCodeValue ? { ref: referralCodeValue } : {}),
+    ...(form.productAppId ? { product: form.productAppId } : {}),
+  });
   const meta = identifierMeta[identifierType] ?? identifierMeta.username;
   const phonePlaceholder = region === 'us' ? '+1 415 555 0100' : meta.placeholder;
 
@@ -327,7 +333,11 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
   const tabsHtml = uniqueIdentifiers.length > 1
     ? `<nav class="identity-tabs" aria-label="账号方式">${uniqueIdentifiers.map((id) => {
       const tab = identifierMeta[id] ?? identifierMeta.username;
-      const href = buildPageUrl(currentPath, form, { method: id });
+      const href = buildPageUrl(currentPath, form, {
+        method: id,
+        ...(referralCodeValue ? { ref: referralCodeValue } : {}),
+        ...(form.productAppId ? { product: form.productAppId } : {}),
+      });
       const active = id === identifierType ? ' aria-current="page"' : '';
       return `<a href="${escape(href)}"${active}>${escape(tab.tabLabel)}</a>`;
     }).join('')}</nav>`
@@ -342,10 +352,20 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 
   const canSwitchAuthMode = !registering && currentSignInMethod?.password && currentSignInMethod?.verificationCode;
   const passwordModeUrl = canSwitchAuthMode
-    ? buildPageUrl('/login', form, { method: identifierType, mode: 'password' })
+    ? buildPageUrl('/login', form, {
+      method: identifierType,
+      mode: 'password',
+      ...(referralCodeValue ? { ref: referralCodeValue } : {}),
+      ...(form.productAppId ? { product: form.productAppId } : {}),
+    })
     : '';
   const codeModeUrl = canSwitchAuthMode
-    ? buildPageUrl('/login', form, { method: identifierType, mode: 'code' })
+    ? buildPageUrl('/login', form, {
+      method: identifierType,
+      mode: 'code',
+      ...(referralCodeValue ? { ref: referralCodeValue } : {}),
+      ...(form.productAppId ? { product: form.productAppId } : {}),
+    })
     : '';
   const authModeTabsHtml = canSwitchAuthMode
     ? `<nav class="auth-mode-tabs" aria-label="登录方式"><a href="${escape(passwordModeUrl)}"${!useCodeFlow ? ' aria-current="page"' : ''}>密码登录</a><a href="${escape(codeModeUrl)}"${useCodeFlow ? ' aria-current="page"' : ''}>验证码登录</a></nav>`
@@ -361,6 +381,10 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
   const consentAccountLabel = identifierType === 'phone' ? '手机号' : identifierType === 'email' ? '邮箱' : '账号信息';
 
   const consentBrand = brand === defaultBrand ? defaultBrand : ` ${escape(brand)} `;
+  const referralFieldHtml = registering
+    ? `<label for="referral-code">邀请码 / 分销码（选填）</label>
+<input id="referral-code" name="referralCode" type="text" maxlength="16" value="${escape(referralCodeValue)}" placeholder="如有分销码请填写（仅注册时可绑定）" autocapitalize="characters" autocomplete="off" spellcheck="false">`
+    : '';
   let formHtml;
   if (useCodeFlow) {
     formHtml = `<form method="post" action="${escape(authFormAction('/auth/code/send', form))}">
@@ -370,6 +394,7 @@ export function renderLoginForm(form, message = '', { notice = '', identifierVal
 <label for="identifier">${escape(meta.label)}</label>
 <input id="identifier" name="identifier" type="${meta.inputType}" value="${escape(identifierValue)}" placeholder="${escape(inputPlaceholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
 <p class="field-hint">${escape(meta.hint)}</p>
+${referralFieldHtml}
 <small>继续即表示同意${consentBrand}使用你的基本资料和${consentAccountLabel}识别账号。</small>
 <button type="submit">获取验证码</button></form>`;
   } else {
@@ -384,6 +409,7 @@ ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.p
 <input id="password" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" required>
 <button type="button" class="password-toggle" data-password-toggle="password" aria-pressed="false">显示</button>
 </div>`}
+${referralFieldHtml}
 <small>继续即表示同意${consentBrand}使用你的基本资料和${consentAccountLabel}识别账号。</small>
 <button type="submit">${registering ? '注册' : '登录'}</button></form>`;
   }
@@ -404,10 +430,16 @@ ${registering ? newPasswordFields('设置密码', '确认密码', capabilities.p
     ? `<p class="identity-switch">${registering ? '已有账号？' : '还没有账号？'} <a href="${escape(switchUrl)}">${registering ? '登录' : '注册'}</a></p>`
     : '';
 
+  const registerSubtitle = registering && brand !== deviceBrand
+    ? (form.productAppName
+        ? `完成注册即可通行「${form.productAppName}」及归一（UniHub）全系生态应用。`
+        : '一个归一（UniHub）账号通行全系应用、钱包与模型 API Key。')
+    : '';
+
   return renderIdentityShell({
     brand, title,
     heading: title,
-    subtitle: registering && brand !== deviceBrand ? '一个归一（UniHub）账号通行全系应用、钱包与模型 API Key。' : '',
+    subtitle: registerSubtitle,
     bodyHtml: `${registerStepsHtml}${tabsHtml}${authModeTabsHtml}${alertsHtml}${formHtml}${recoveryForm}${auxHtml}${footerHtml}`,
   });
 }

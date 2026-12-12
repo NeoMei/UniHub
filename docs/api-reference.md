@@ -37,8 +37,9 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` / `POST` | `/login` | 门户登录与 Web 应用登录交接入口（支持 `app_id`、`redirect_uri`、`state`、`return_to`、`portal`、`method`） |
-| `GET` / `POST` | `/register` | 门户注册与 Web 应用注册交接入口（参数同 `/login`） |
+| `GET` | `/r/:code` | 分销推广短链入口（可选 `?app=<appId>` 指定推广目标应用），种下 30 天签名 `unihub_ref` Cookie 并 303 跳转至 `/register?ref=<CODE>[&product=<appId>]` |
+| `GET` / `POST` | `/login` | 门户登录与 Web 应用登录交接入口（支持 `app_id`、`redirect_uri`、`state`、`return_to`、`portal`、`method`、`ref`） |
+| `GET` / `POST` | `/register` | 门户注册与 Web 应用注册交接入口（参数同 `/login`，额外支持 `ref` 预填分销码与 `product` 展示目标产品） |
 | `GET` | `/forgot-password` | 同域找回密码入口（动态感知 Logto 邮箱/短信配置） |
 | `POST` | `/auth/code/send` | 门户表单发送邮箱/短信验证码 |
 | `POST` | `/auth/code/resend` | 门户表单重发验证码（60 秒冷却） |
@@ -48,7 +49,7 @@
 | `POST` | `/logout` | 退出门户会话（同时失效关联设备授权） |
 | `GET` | `/handoff` | Web 应用业务交接入口（`action`: `checkout` / `recharge` / `issue_key`，未登录自动衔接 `/login`） |
 | `GET` / `POST` | `/device/verify/:id` | 传统设备码浏览器核对与确认授权页 |
-| `GET` | `/`, `/docs`, `/about`, `/brand`, `/invite/:token`, `/console/*`, `/admin/*` | UniHub SPA（带首屏 SSR 注水与严格 CSP） |
+| `GET` | `/`, `/docs`, `/about`, `/brand`, `/partner`, `/invite/:token`, `/console/*`（含 `/console/partner`）, `/admin/*`（含 `/admin/affiliates`） | UniHub SPA（带首屏 SSR 注水与严格 CSP） |
 
 ---
 
@@ -68,18 +69,18 @@
 | --- | --- | --- | --- |
 | `GET` | `/api/device/native/methods` | `Public`（校验 pinned `appId`） | 探测当前启用的登录/注册标识、验证码、找回密码 URL 与密码策略 |
 | `POST` | `/api/device/native/login` | `Public`（限流 30/分） | 邮箱/手机/用户名密码登录，返回 `issued`、`account_required` 或 `mfa_required` |
-| `POST` | `/api/device/native/code/send` | `Public`（限流 30/分） | 发送邮箱或短信验证码（`intent`: `login` \| `register`），返回 `verificationId` |
+| `POST` | `/api/device/native/code/send` | `Public`（限流 30/分） | 发送邮箱或短信验证码（`intent`: `login` \| `register`；`register` 时支持可选 `referralCode`，无效返回 `422 invalid_referral_code`），返回 `verificationId` |
 | `POST` | `/api/device/native/code/resend` | `Public`（限流 30/分 + 60s 冷却） | 重发验证码 |
-| `POST` | `/api/device/native/code/verify` | `Public` | 核验验证码（注册需密码时一并提交 `password`），返回 `issued` / `account_required` / `mfa_required` |
+| `POST` | `/api/device/native/code/verify` | `Public` | 核验验证码（注册需密码时一并提交 `password`，支持可选 `referralCode`），返回 `issued` / `account_required` / `mfa_required` |
 | `POST` | `/api/device/native/mfa` | `Public` | 提交 `Totp` 或 `BackupCode`，成功后返回 `issued` 或 `account_required` |
 | `POST` | `/api/device/native/authorize` | `Public` | 多账户场景确认付款 `accountId` 与 `shareProfile`，原子签发 `accessToken` |
-| `POST` | `/api/device/native/register` | `Public`（限流 30/分） | 用户名+密码幂等注册（`idempotencyKey`），返回 `201 CREATED` 或 `202 UNKNOWN` |
+| `POST` | `/api/device/native/register` | `Public`（限流 30/分） | 用户名+密码幂等注册（`idempotencyKey`，支持可选 `referralCode`），返回 `201 CREATED` 或 `202 UNKNOWN` |
 
 ### 5.2 传统设备码浏览器认证流
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| `POST` | `/api/device/start` | `Public`（限流 30/分，池上限 10,000） | 发起设备授权，返回 `verificationUrl`、`userCode`、`deviceCode`、`interval`、`expiresIn` |
+| `POST` | `/api/device/start` | `Public`（限流 30/分，池上限 10,000） | 发起设备授权（`register` 时可选 `referralCode`），返回 `verificationUrl`、`userCode`、`deviceCode`、`interval`、`expiresIn` |
 | `POST` | `/api/device/token` | `Public` | 轮询兑换 `accessToken` 与 `expiresAt`（一次性兑换） |
 
 ### 5.3 设备会话、商店、资料、Key 与活动
@@ -174,6 +175,18 @@
 | `POST` | `/api/keys/:keyId/rotate` | `Session + CSRF` | 轮换模型 API Key |
 | `DELETE` | `/api/keys/:keyId` | `Session + CSRF` | 吊销模型 API Key |
 
+### 7.2 分销合伙人门户接口（`/api/partner/*`）
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/partner/overview` | `Session` | 查询当前登录用户的合伙人入驻状态、8 位分销码、推广链接、收益/冻结/可提现/欠款余额、收款方式及邀请统计 |
+| `POST` | `/api/partner/payout-methods` | `Session + CSRF` | 首次入驻或更新收款方式（仅支持 `wechat` / `alipay`；微信必传收款二维码图片，服务端用 `sharp` 归一化校验为 PNG） |
+| `PUT` | `/api/partner/default-channel` | `Session + CSRF` | 切换默认提现收款渠道（`wechat` \| `alipay`） |
+| `GET` | `/api/partner/payout-methods/:channel/qr` | `Session` | 读取本人已登记的微信/支付宝收款二维码图片（`image/png`） |
+| `GET` | `/api/partner/commissions` | `Session` | 查询分销返佣账单明细（含来源产品 `sourceAppName`、脱敏用户、实付/退费基数、7 天解冻时间与状态） |
+| `GET` | `/api/partner/withdrawals` | `Session` | 查询本人提现申请与打款记录 |
+| `POST` | `/api/partner/withdrawals` | `Session + CSRF` | 发起提现申请（门槛 `>= ¥50.00`、无退费欠款且最多 1 笔 `pending`，自动锁定收款信息与收款码快照） |
+
 ---
 
 ## 8. 统一 AI 模型网关公开接口（`/v1/*`）
@@ -238,6 +251,19 @@
 | `GET` / `PUT` | `/api/admin/runtime-controls`（`lago` / `proxy` / `lago/sample`） | `Platform Op` | 动态切换 Lago 同步开关与对外网关展示域名 |
 | `GET` / `PUT` | `/api/admin/settings`、`/api/admin/integrations/health`、`status` | `Platform Op` | 平台集成设置与子系统健康探测 |
 | `POST` | `/api/internal/billing/outbox/process`、`renewals/process`、`holds/reconcile` | `Platform Op` | 手动触发 Outbox 发放、续费周期或过期预扣巡检 |
+
+### 9.3 分销与提现运营管理接口（`/api/admin/affiliates/*`）
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/admin/affiliates/summary` | `Platform Op` | 查询分销全局汇总指标（合伙人数、累计绑定新客、待处理提现笔数/金额、冻结/可提现/累计已打款/退费欠款总额） |
+| `GET` | `/api/admin/affiliates/withdrawals` | `Platform Op` | 查询提现申请列表（支持 `status=pending\|paid\|rejected\|all`，含退费欠款预警 `hasArrearsAlert`） |
+| `GET` | `/api/admin/affiliates/withdrawals/:id/qr` | `Platform Op` | 读取提现单锁定的微信/支付宝收款二维码快照图片（`image/png`） |
+| `POST` | `/api/admin/affiliates/withdrawals/:id/mark-paid` | `Platform Op + CSRF` | 管理员线下扫码/转账后登记打款完成（记录转账单号 `payoutReference` 与备注；若合伙人存在未清退费欠款则自动 409 拦截） |
+| `POST` | `/api/admin/affiliates/withdrawals/:id/reject` | `Platform Op + CSRF` | 驳回提现申请（必填原因 `adminNote`，锁定金额自动优先冲抵合伙人退费欠款后退回净可提现余额） |
+| `GET` | `/api/admin/affiliates/partners` | `Platform Op` | 查询全部合伙人列表、绑定人数、净充值业绩与账本余额 |
+| `PATCH` | `/api/admin/affiliates/partners/:id` | `Platform Op + CSRF` | 冻结（`suspended`）或恢复（`active`）合伙人资格 |
+| `GET` | `/api/admin/affiliates/commissions` | `Platform Op` | 查询全平台分销佣金流水（含来源产品 `sourceAppName`、渠道单号、退费冲正金额与解冻状态） |
 
 ---
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { recordAffiliateCommissionOnPayment, reverseAffiliateCommissionOnRefund } from '../affiliates/ledger.js';
 import { isUuid, transaction } from '../database.js';
 import { refundProviderConfigured, refundProviderPayment, refundRequestNo } from '../payments/providers.js';
 import { BillingError } from './errors.js';
@@ -186,6 +187,7 @@ export async function settlePayment(pool, {
           paid_at = statement_timestamp()
       WHERE id = $2
       RETURNING *`, [tradeNo, payment.id]);
+    await recordAffiliateCommissionOnPayment(connection, updatedPayment);
     return { payment: mapPayment(updatedPayment), wallet: mapWallet(updatedWallet), duplicate: false };
   });
 }
@@ -371,6 +373,11 @@ export async function recordChargeback(pool, {
       randomUUID(), wallet.account_id, payment.region, payment.currency, (-amount).toString(),
       nextAvailable.toString(), nextArrears.toString(), payment.id, ledgerKey,
     ]);
+    await reverseAffiliateCommissionOnRefund(connection, {
+      paymentOrderId: payment.id,
+      refundAmountMinor: amount,
+      idempotencyKey: ledgerKey,
+    });
     return { payment: mapPayment(updatedPayment), wallet: mapWallet(updatedWallet), duplicate: false };
   });
 }

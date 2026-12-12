@@ -15,7 +15,8 @@
 5. [原生桌面 / 客户端设备接入](#5-原生桌面--客户端设备接入)
 6. [统一 AI 模型网关接入（`/v1/*`）](#6-统一-ai-模型网关接入v1)
 7. [企业账户、席位与免费/付费成员模型](#7-企业账户席位与免费付费成员模型)
-8. [常见错误码与联调自检清单](#8-常见错误码与联调自检清单)
+8. [全生态分销合伙人归因接入规范](#8-全生态分销合伙人归因接入规范)
+9. [常见错误码与联调自检清单](#9-常见错误码与联调自检清单)
 
 ---
 
@@ -870,9 +871,62 @@ curl -L -o output.mp4 https://<GATEWAY_ORIGIN>/v1/videos/<VIDEO_ID>/content \
 
 ---
 
-## 8. 常见错误码与联调自检清单
+## 8. 全生态分销合伙人归因接入规范
 
-### 8.1 常见 HTTP 状态码与 `error` 码对照
+UniHub 对接入生态的**所有产品**（Web SaaS 应用、桌面/本地原生客户端、设备码客户端及门户钱包）实施统一的**分销合伙人返佣策略**。接入产品只需在**新用户注册环节**支持透传或填写 8 位分销码，后续计佣、冻结解冻、退费冲正与提现结算均由 UniHub 账本自动完成。
+
+### 8.1 核心业务边界（全生态统一执行）
+
+1. **仅限新用户首次注册唯一绑定**：
+   - 分销推荐关系（`affiliate_referrals`）**仅在全新用户完成注册建号时一次性写入**，绑定后终身不可更改。
+   - **老用户永不补绑**：已注册的存量用户后续登录、充值或结账时即使携带分销链接/分销码，系统也不会建立或覆盖绑定；存量系统老账号迁移建号（如 `wikiProof`）同样不触发新客绑定；禁止自推自买（`partner.user_id === referred_user_id`）。
+   - **前置校验防误填**：注册时若用户手工填写了不存在或已停用的分销码，UniHub 会在发码/建号前直接返回 **HTTP 422** `{"error": "invalid_referral_code"}`，提示用户修正或留空，避免白白浪费唯一一次新客绑定机会。
+2. **长期 10% 个人现金自充返佣（不接受代充）**：
+   - 绑定成功后，该用户未来在 **UniHub 门户及所有接入产品** 中对其 **个人账户（`accounts.kind = 'personal'` 且 `owner_id = initiator_user_id`）** 发起的所有现金充值，统一按实付金额 **10%（向下取整到分）** 为合伙人计佣，并在合伙人后台标记具体来源产品（`sourceAppName`）。
+   - 企业账户充值、他人代充等非本人个人账户充值不计佣。
+3. **7 天冻结期与全链路退费扣回**：
+   - 充值到账立即生成 `pending` 佣金（冻结 7 天），满 7 天且无处理中退款后由后台 Worker 自动解冻转入可提现余额（满 `¥50.00` 可申请微信/支付宝提现）。
+   - 发生全额/部分退款或拒付时，冻结期内直接扣减待解冻佣金；已解冻则扣减可提现余额，不足部分记入 `arrears_minor`（退费待抵扣欠款）由后续新解冻佣金自动冲抵，同时自动拦截待打款提现单。
+
+### 8.2 Web 应用接入方式（SSO 登录/注册交接）
+
+1. **合伙人产品专属短链**：合伙人可在 UniHub 后台（`/console/partner`）直接生成任意已启用应用的专属推广短链：
+   ```text
+   https://<UNIHUB_ORIGIN>/r/<8位分销码>?app=<APP_UUID>
+   ```
+   用户访问后，UniHub 自动种下 30 天 HMAC 签名的 `HttpOnly` 归因 Cookie（`unihub_ref`），并在注册页展示「完成注册即可通行『应用名』及归一（UniHub）全系生态应用」。
+2. **应用自有落地页 `?ref=` 透传**：若推广链接直接指向接入应用自身域名（如 `https://app.example.com/?ref=UH7K9M2P`），应用前端/后端在构造第 3.1 节的 UniHub `/login` 或 `/register` 跳转 URL 时，只需原样附加 `ref` 参数：
+   ```text
+   GET https://<UNIHUB_ORIGIN>/login?app_id=<APP_UUID>&redirect_uri=<ENCODED_URI>&state=<STATE>&ref=UH7K9M2P
+   ```
+   - UniHub 打开 `/login` 时会自动写入 `unihub_ref` 签名 Cookie，并在「还没有账号？注册」切换链接中保留 `ref=UH7K9M2P`；若老用户直接登录则自动忽略，若新用户切换注册则自动预填并完成永久归因。
+
+### 8.3 原生桌面 / 客户端接入方式（`/api/device/native/*` 与 `/api/device/start`）
+
+使用原生 JSON 认证流的客户端（如 SuperWagie、AgentWiki、招投标信息查询等），在**注册界面**提供选填的「邀请码 / 分销码（选填，仅新用户注册可绑定）」输入框（**登录界面不展示**）：
+
+1. **URL `?ref=` 自动捕获（Web/混合客户端推荐）**：应用启动时读取 `new URLSearchParams(window.location.search).get('ref')`，规范化为大写字母数字（最长 16 位）后暂存至 `sessionStorage`，打开注册弹窗时自动预填。
+2. **邮箱/手机验证码注册透传 `referralCode`**：
+   - 在 `POST /api/device/native/code/send`（当 `intent: "register"` 时）与 `POST /api/device/native/code/verify` 请求体中传入可选字段 `referralCode`：
+     ```json
+     {
+       "appId": "<APP_UUID>",
+       "intent": "register",
+       "identifierType": "phone",
+       "identifier": "13800138000",
+       "referralCode": "UH7K9M2P"
+     }
+     ```
+   - 若分销码无效，`/code/send` 立即返回 **HTTP 422** `{"error": "invalid_referral_code"}`，客户端应提示「分销码无效或不存在，请核对后重试（如无分销码可清空）」。
+3. **用户名+密码注册透传 `referralCode`**：`POST /api/device/native/register` 请求体同样支持可选字段 `referralCode`（无效返回 422 `invalid_referral_code`）。
+4. **传统设备码浏览器流**：`POST /api/device/start` 在 `intent: "register"` 时支持传入可选 `referralCode`，返回的 `verificationUrl` 会携带 `?ref=<CODE>` 引导浏览器注册归因。
+5. **充值零改造**：客户端现有的 `POST /api/device/topups` 扫码充值与 Web `/handoff?action=recharge` 无需任何接口改动，支付回调入账时自动按绑定关系计佣并记录来源应用。
+
+---
+
+## 9. 常见错误码与联调自检清单
+
+### 9.1 常见 HTTP 状态码与 `error` 码对照
 
 | 分类 | HTTP 状态 | `error` 码 | 含义与建议处理 |
 | --- | --- | --- | --- |
@@ -882,6 +936,7 @@ curl -L -o output.mp4 https://<GATEWAY_ORIGIN>/v1/videos/<VIDEO_ID>/content \
 | **原生设备认证** | `401` | `invalid_credentials` | 账号或密码错误 |
 | | `422` | `invalid_password` | 密码不满足策略（查看 `password_issues[]`；若 `codeVerified: true` 可直接重填密码） |
 | | `422` | `invalid_verification_code` / `verification_code_expired` | 邮箱或短信验证码错误 / 已过期 |
+| | `422` | `invalid_referral_code` | 新用户注册填写的 8 位分销码格式无效、不存在或合伙人已停用（提示核对或留空） |
 | | `409` | `registration_conflict` | 用户名、邮箱或手机号已被注册 |
 | | `409` | `idempotency_conflict` | 同一 `idempotencyKey` 提交了不一致的注册资料或密码 |
 | | `409` | `interaction_required` | `authorizationId` / `verificationId` 已过期、已消费或交互状态失效，须重新发起流程 |
@@ -903,7 +958,7 @@ curl -L -o output.mp4 https://<GATEWAY_ORIGIN>/v1/videos/<VIDEO_ID>/content \
 | | `409` | `member_cycle_limit` | 企业成员达到当期订阅周期个人消费上限 |
 | | `429` | `gateway_receipt_rate_limited` | 网关回执查询受限，按 `Retry-After` 退避重试 |
 
-### 8.2 上线前接入自检清单
+### 9.2 上线前接入自检清单
 
 - [ ] **应用登记与白名单**：生产环境 `redirectUris` 全部使用 HTTPS，未遗留测试回环地址（如无必要），`clientSecret` 仅保存在后端密钥管理中。
 - [ ] **防 CSRF 与防重放**：Web 登录回调严格校验并作废 `state`；设备端下单、充值、注册均生成并持久化独立 UUID `idempotencyKey`。
