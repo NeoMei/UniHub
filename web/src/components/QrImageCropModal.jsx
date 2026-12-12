@@ -15,6 +15,7 @@ import {
 const STAGE_W = 780;
 const STAGE_H = 560;
 const STAGE_PAD = 28;
+const DEFAULT_CENTER_BOX_SIDE = 410; // 410x410 = 168,100 sq px (> 38.4% of 780x560 stage area, strictly > 1/3)
 const STAGE_BOX_MARGIN = 14;
 const MIN_STAGE_BOX_SIZE = 44;
 const MIN_VISIBLE_CANVAS_PX = 80;
@@ -22,7 +23,7 @@ const PREVIEW_SIZE = 220;
 const CORNER_HIT_RADIUS = 22;
 const EDGE_HIT_BAND = 14;
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 5;
+const MAX_ZOOM = 6;
 const MAX_EXPORT_DIMENSION = 1200;
 const TARGET_COMPRESSED_QR_BYTES = 850 * 1024;
 
@@ -108,15 +109,47 @@ function computeStageMetrics(imgW, imgH, view) {
   return { baseScale, zoom, scale, drawW, drawH, offsetX, offsetY };
 }
 
-function computeInitialStageBox(imgW, imgH) {
-  const metrics = computeStageMetrics(imgW, imgH, { zoom: 1, panX: 0, panY: 0 });
-  const smart = computeSmartDefaultCrop(imgW, imgH);
-  return {
-    rx: metrics.offsetX + smart.x * metrics.scale,
-    ry: metrics.offsetY + smart.y * metrics.scale,
-    rw: smart.w * metrics.scale,
-    rh: smart.h * metrics.scale,
+function computeInitialCropState(imgW, imgH) {
+  const baseMetrics = computeStageMetrics(imgW, imgH, { zoom: 1, panX: 0, panY: 0 });
+  const aspect = imgW / imgH;
+
+  // Already near-square saved QR image: fitted image occupies ~45%~58% (>> 1/3) of stage area
+  if (aspect >= 0.78 && aspect <= 1.28) {
+    return {
+      stageBox: {
+        rx: baseMetrics.offsetX,
+        ry: baseMetrics.offsetY,
+        rw: baseMetrics.drawW,
+        rh: baseMetrics.drawH,
+      },
+      view: { zoom: 1, panX: 0, panY: 0 },
+    };
+  }
+
+  // Tall phone screenshot or wide desktop screenshot:
+  // Frame a large 410x410 centered box (> 1/3 of reserved stage area) and pre-zoom the
+  // base image so the QR card region fills that stationary selection box cleanly on open.
+  const stageBox = {
+    rx: (STAGE_W - DEFAULT_CENTER_BOX_SIDE) / 2,
+    ry: (STAGE_H - DEFAULT_CENTER_BOX_SIDE) / 2,
+    rw: DEFAULT_CENTER_BOX_SIDE,
+    rh: DEFAULT_CENTER_BOX_SIDE,
   };
+  const smart = computeSmartDefaultCrop(imgW, imgH);
+  const smartBaseSide = Math.max(1, Math.min(smart.w, smart.h) * baseMetrics.baseScale);
+  const initialZoom = clamp(DEFAULT_CENTER_BOX_SIDE / smartBaseSide, MIN_ZOOM, MAX_ZOOM);
+  const anchorImgX = smart.x + smart.w / 2;
+  const anchorImgY = smart.y + smart.h / 2;
+  const view = zoomViewAroundImagePoint(
+    imgW,
+    imgH,
+    initialZoom,
+    anchorImgX,
+    anchorImgY,
+    stageBox.rx + stageBox.rw / 2,
+    stageBox.ry + stageBox.rh / 2,
+  );
+  return { stageBox, view };
 }
 
 function clampView(nextZoom, rawPanX, rawPanY, imgW, imgH) {
@@ -451,8 +484,9 @@ export function QrImageCropModal({
           setStageBox(initialCrop.stageBox);
           setView(initialCrop.view ?? { zoom: 1, panX: 0, panY: 0 });
         } else {
-          setView({ zoom: 1, panX: 0, panY: 0 });
-          setStageBox(computeInitialStageBox(w, h));
+          const initial = computeInitialCropState(w, h);
+          setView(initial.view);
+          setStageBox(initial.stageBox);
         }
       })
       .catch(() => {
@@ -732,8 +766,9 @@ export function QrImageCropModal({
 
   function handleSelectSmartCenter() {
     if (!imgEl) return;
-    const initialBox = computeInitialStageBox(imgW, imgH);
-    setStageBox(aspectMode === '1:1' ? snapStageBoxToSquare(initialBox) : initialBox);
+    const initial = computeInitialCropState(imgW, imgH);
+    setView(initial.view);
+    setStageBox(aspectMode === '1:1' ? snapStageBoxToSquare(initial.stageBox) : initial.stageBox);
   }
 
   function handleSelectFullImage() {
@@ -945,7 +980,7 @@ export function QrImageCropModal({
                   type="range"
                   aria-label="底图缩放比例"
                   min={100}
-                  max={500}
+                  max={600}
                   step={5}
                   value={zoomPercent}
                   onChange={(e) => applyControlZoom(Number(e.target.value) / 100)}
