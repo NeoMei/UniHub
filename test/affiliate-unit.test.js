@@ -1884,21 +1884,56 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   assert.ok(createdPartner?.referral_code);
   assert.ok(await page.getByText(createdPartner.referral_code, { exact: true }).isVisible());
 
-  // 6. Open 收款方式设置, verify 裁剪收款码 works on already-saved server QR image, then add Alipay
-  await page.getByRole('button', { name: '收款方式设置' }).click();
-  await page.getByRole('button', { name: '裁剪收款码' }).click();
+  // 5b. Test "下载二维码" button downloads a valid 640x740 high-DPI PNG under strict CSP!
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: '下载二维码' }).click();
+  const qrDownload = await downloadPromise;
+  assert.equal(qrDownload.suggestedFilename(), `unihub-partner-${createdPartner.referral_code}.png`);
+  const downloadedPath = await qrDownload.path();
+  assert.ok(downloadedPath);
+  const dlMeta = await sharp(downloadedPath).metadata();
+  assert.equal(dlMeta.format, 'png');
+  assert.equal(dlMeta.width, 640);
+  assert.equal(dlMeta.height, 740);
+
+  // 6. Click "编辑" right on the 已配置收款方式 card -> opens 收款账户管理 modal dialog!
+  const payoutDialog = page.getByRole('dialog', { name: '收款账户管理（微信 / 支付宝）' });
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  await payoutDialog.waitFor({ state: 'visible' });
+
+  // Verify 裁剪收款码 inside the payout modal stacks QrImageCropModal cleanly on top
+  await payoutDialog.getByRole('button', { name: '裁剪收款码' }).click();
   await cropDialog.waitFor({ state: 'visible' });
   await cropDialog.getByRole('button', { name: '取消' }).click();
   await cropDialog.waitFor({ state: 'hidden' });
 
-  await page.getByRole('button', { name: '支付宝收款' }).click();
-  await page.locator('#partner-account-id').pressSequentially('13800138000');
-  assert.equal(await page.locator('#partner-account-id').inputValue(), '13800138000');
-  await page.getByRole('button', { name: '保存收款设置' }).click();
-  await page.getByText('收款方式已保存更新。').waitFor({ state: 'visible' });
+  // Switch to 支付宝收款 inside the modal -> setAsDefault starts unchecked since WeChat is default!
+  await payoutDialog.getByRole('button', { name: '支付宝收款' }).click();
+  const defaultCheckbox = payoutDialog.locator('input[type="checkbox"]');
+  assert.equal(await defaultCheckbox.isChecked(), false);
+  await defaultCheckbox.check();
+  await payoutDialog.locator('#partner-account-id').pressSequentially('13800138000');
+  assert.equal(await payoutDialog.locator('#partner-account-id').inputValue(), '13800138000');
+  await payoutDialog.getByRole('button', { name: '保存收款设置' }).click();
+  await payoutDialog.waitFor({ state: 'hidden' });
+  await page.getByText('收款方式设置已保存更新。').waitFor({ state: 'visible' });
+  assert.equal(createdPartner.default_payout_channel, 'alipay');
+  assert.ok(await page.getByText('13800138000').isVisible());
 
-  const configuredBadges = await page.getByText('已配置', { exact: true }).count();
-  assert.equal(configuredBadges, 2);
+  // 7. Click "编辑" AGAIN -> modal opens on Alipay (current default), uncheck "设为默认提现收款方式" & edit account -> switches default back to WeChat!
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  await payoutDialog.waitFor({ state: 'visible' });
+  assert.equal(await defaultCheckbox.isChecked(), true);
+  await defaultCheckbox.uncheck();
+  await payoutDialog.getByText('保存后将切换另一已配置方式为默认').waitFor({ state: 'visible' });
+  await payoutDialog.locator('#partner-account-id').fill('alipay_updated@qq.com');
+  await payoutDialog.getByRole('button', { name: '保存收款设置' }).click();
+  await payoutDialog.waitFor({ state: 'hidden' });
+
+  assert.equal(createdPartner.default_payout_channel, 'wechat');
+  assert.ok(await page.getByText('alipay_updated@qq.com').isVisible());
+  assert.ok(await page.getByText('wx_live_partner').isVisible());
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
   const recordedCsp = await page.evaluate(() => window.__cspViolations || []);
   cspViolations.push(...recordedCsp);

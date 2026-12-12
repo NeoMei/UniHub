@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   Crop,
+  Download,
   Gift,
   QrCode,
   RefreshCw,
@@ -13,6 +14,7 @@ import {
   Upload,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { NavLink } from '../components/Layout.jsx';
@@ -219,21 +221,26 @@ function PayoutMethodEditor({
   csrf,
   existingMethods = EMPTY_LIST,
   defaultChannel = 'wechat',
+  initialSelectedChannel = null,
   isOnboarding = false,
   onSaved,
+  onCancel,
 }) {
-  const initialChannel = defaultChannel || existingMethods[0]?.channel || 'wechat';
+  const initialChannel = initialSelectedChannel || defaultChannel || existingMethods[0]?.channel || 'wechat';
   const [channel, setChannel] = useState(initialChannel);
   const currentExisting = existingMethods.find((m) => m.channel === channel) || null;
+  const hasOtherConfigured = existingMethods.some((m) => m.channel !== channel);
   const [recipientName, setRecipientName] = useState(() => {
     const matched = existingMethods.find((m) => m.channel === initialChannel) || null;
-    return matched?.recipientName ?? '';
+    return matched?.recipientName || existingMethods[0]?.recipientName || '';
   });
   const [accountIdentifier, setAccountIdentifier] = useState(() => {
     const matched = existingMethods.find((m) => m.channel === initialChannel) || null;
     return matched?.accountIdentifier ?? '';
   });
-  const [setAsDefault, setSetAsDefault] = useState(true);
+  const [setAsDefault, setSetAsDefault] = useState(() => (
+    isOnboarding || existingMethods.length === 0 ? true : initialChannel === defaultChannel
+  ));
   const [qrUpload, setQrUpload] = useState(null);
   const [cropSession, setCropSession] = useState(null);
   const [processingQr, setProcessingQr] = useState(false);
@@ -247,6 +254,7 @@ function PayoutMethodEditor({
     setChannel(nextChannel);
     setRecipientName((prev) => matched?.recipientName || prev || existingMethods[0]?.recipientName || '');
     setAccountIdentifier(matched?.accountIdentifier ?? '');
+    setSetAsDefault(isOnboarding || existingMethods.length === 0 ? true : nextChannel === defaultChannel);
     setQrUpload(null);
     setCropSession(null);
     setError('');
@@ -353,6 +361,7 @@ function PayoutMethodEditor({
       <div className="flex flex-wrap gap-2.5">
         {['wechat', 'alipay'].map((ch) => {
           const configured = existingMethods.some((m) => m.channel === ch);
+          const isCurrentDefault = !isOnboarding && existingMethods.length > 0 && defaultChannel === ch;
           const active = channel === ch;
           return (
             <button
@@ -369,6 +378,11 @@ function PayoutMethodEditor({
               {configured && (
                 <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
                   已配置
+                </span>
+              )}
+              {isCurrentDefault && (
+                <span className="rounded-full bg-[#087F8C]/15 px-2 py-0.5 text-[11px] font-bold text-[#087F8C]">
+                  默认
                 </span>
               )}
             </button>
@@ -517,20 +531,38 @@ function PayoutMethodEditor({
         <label className="inline-flex items-center gap-2 text-xs font-medium text-[#142B35]/85">
           <input
             type="checkbox"
-            checked={setAsDefault}
+            checked={!isOnboarding && !hasOtherConfigured && currentExisting ? true : setAsDefault}
+            disabled={!isOnboarding && !hasOtherConfigured && Boolean(currentExisting)}
             onChange={(e) => setSetAsDefault(e.target.checked)}
             className="rounded border-[#B6CBD2] text-[#087F8C]"
           />
-          <span>设为默认提现收款方式</span>
+          <span>
+            设为默认提现收款方式
+            {!isOnboarding && hasOtherConfigured && channel === defaultChannel && !setAsDefault
+              ? '（保存后将切换另一已配置方式为默认）'
+              : ''}
+          </span>
         </label>
 
-        <button
-          type="submit"
-          disabled={saving || processingQr}
-          className="inline-flex items-center justify-center rounded-xl bg-[#087F8C] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#066973] disabled:opacity-50"
-        >
-          {saving ? '正在保存...' : isOnboarding ? '保存并立即开通分销合伙人' : '保存收款设置'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={saving}
+              className="rounded-xl border border-[#DEE8EC] bg-white px-4 py-2.5 text-sm font-semibold text-[#536D77] transition hover:text-[#142B35]"
+            >
+              取消
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={saving || processingQr}
+            className="inline-flex items-center justify-center rounded-xl bg-[#087F8C] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#066973] disabled:opacity-50"
+          >
+            {saving ? '正在保存...' : isOnboarding ? '保存并立即开通分销合伙人' : '保存收款设置'}
+          </button>
+        </div>
       </div>
     </form>
   );
@@ -544,7 +576,8 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
   const [loadError, setLoadError] = useState('');
   const [activeTab, setActiveTab] = useState('commissions');
   const [selectedTargetAppId, setSelectedTargetAppId] = useState('all');
-  const [showPayoutSettings, setShowPayoutSettings] = useState(false);
+  const [payoutModalChannel, setPayoutModalChannel] = useState(null);
+  const [payoutNotice, setPayoutNotice] = useState('');
   const [showWithdrawForm, setShowWithdrawForm] = useState(false);
   const [withdrawChannel, setWithdrawChannel] = useState('');
   const [withdrawAmountYuan, setWithdrawAmountYuan] = useState('');
@@ -552,6 +585,7 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
   const [withdrawError, setWithdrawError] = useState('');
   const [withdrawNotice, setWithdrawNotice] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
+  const referralQrSvgRef = useRef(null);
 
   async function loadAll() {
     setLoading(true);
@@ -584,6 +618,77 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 2000);
     }).catch(() => {});
+  }
+
+  function openPayoutEditor(preferredChannel = null) {
+    setPayoutNotice('');
+    const target = preferredChannel
+      || overview?.partner?.defaultPayoutChannel
+      || overview?.payoutMethods?.[0]?.channel
+      || 'wechat';
+    setPayoutModalChannel(target);
+  }
+
+  async function downloadReferralQrCode() {
+    const svgEl = referralQrSvgRef.current;
+    const code = overview?.partner?.referralCode;
+    if (!svgEl || !code) return;
+
+    const targetApp = selectedTargetAppId !== 'all'
+      ? publicApps.find((app) => app.id === selectedTargetAppId) ?? null
+      : null;
+
+    const clone = svgEl.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', '520');
+    clone.setAttribute('height', '520');
+    const svgMarkup = new XMLSerializer().serializeToString(clone);
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+
+    let qrImg;
+    try {
+      qrImg = await loadImageFromDataUrl(svgDataUrl);
+    } catch {
+      return;
+    }
+
+    const cardW = 640;
+    const cardH = 740;
+    const qrSize = 520;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = cardW;
+    outCanvas.height = cardH;
+    const ctx = outCanvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, cardW, cardH);
+
+    const qrX = Math.round((cardW - qrSize) / 2);
+    const qrY = 48;
+    ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+
+    ctx.fillStyle = '#142B35';
+    ctx.font = 'bold 24px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`专属分销码：${code}`, cardW / 2, qrY + qrSize + 56);
+
+    ctx.fillStyle = '#536D77';
+    ctx.font = '18px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(
+      targetApp ? `扫码注册「${targetApp.name}」自动绑定` : '归一（UniHub）全生态扫码注册自动绑定',
+      cardW / 2,
+      qrY + qrSize + 94,
+    );
+
+    const pngDataUrl = outCanvas.toDataURL('image/png');
+    const suffix = targetApp ? `-${targetApp.name.replace(/[^\w\u4e00-\u9fa5-]+/g, '')}` : '';
+    const link = document.createElement('a');
+    link.href = pngDataUrl;
+    link.download = `unihub-partner-${code}${suffix}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   function openWithdrawModal() {
@@ -705,10 +810,10 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowPayoutSettings((v) => !v)}
+            onClick={() => openPayoutEditor()}
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
           >
-            {showPayoutSettings ? '收起收款设置' : '收款方式设置'}
+            收款方式设置
           </button>
           <button
             type="button"
@@ -738,6 +843,23 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
       {withdrawNotice && (
         <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           {withdrawNotice}
+        </div>
+      )}
+
+      {payoutNotice && (
+        <div role="status" className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{payoutNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setPayoutNotice('')}
+            aria-label="关闭提示"
+            className="text-xs font-medium text-emerald-700 hover:text-emerald-950"
+          >
+            关闭
+          </button>
         </div>
       )}
 
@@ -883,24 +1005,48 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
         </section>
       )}
 
-      {/* Payout Method Editor Drawer */}
-      {showPayoutSettings && (
-        <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-bold text-[#142B35]">收款账户管理（微信 / 支付宝）</h2>
-              <p className="text-xs text-[#536D77]">
-                修改收款信息将用于今后的新提现申请；已提交的提现单保留申请当时的收款快照。
-              </p>
+      {/* Payout Method Editor Modal */}
+      {payoutModalChannel && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="payout-settings-modal-title"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-[#142B35]/60 p-4"
+        >
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#DEE8EC] bg-white p-6 shadow-xl">
+            <div className="mb-4 flex items-start justify-between gap-3 border-b border-[#DEE8EC] pb-3.5">
+              <div>
+                <h2 id="payout-settings-modal-title" className="text-base font-bold text-[#142B35]">
+                  收款账户管理（微信 / 支付宝）
+                </h2>
+                <p className="mt-0.5 text-xs text-[#536D77]">
+                  修改收款信息或默认收款方式将用于今后的新提现申请；已提交的提现单保留申请当时的收款快照。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPayoutModalChannel(null)}
+                aria-label="关闭收款账户管理"
+                className="rounded-lg p-1.5 text-[#536D77] transition hover:bg-[#F3F8FA] hover:text-[#142B35]"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
+            <PayoutMethodEditor
+              key={`${payoutModalChannel}-${partner.defaultPayoutChannel}-${payoutMethods.length}`}
+              csrf={session.csrf}
+              existingMethods={payoutMethods}
+              defaultChannel={partner.defaultPayoutChannel}
+              initialSelectedChannel={payoutModalChannel}
+              onCancel={() => setPayoutModalChannel(null)}
+              onSaved={(nextOverview) => {
+                setOverview(nextOverview);
+                setPayoutModalChannel(null);
+                setPayoutNotice('收款方式设置已保存更新。');
+              }}
+            />
           </div>
-          <PayoutMethodEditor
-            csrf={session.csrf}
-            existingMethods={payoutMethods}
-            defaultChannel={partner.defaultPayoutChannel}
-            onSaved={(nextOverview) => setOverview(nextOverview)}
-          />
-        </section>
+        </div>
       )}
 
       {/* Exclusive Referral Code & Link Card */}
@@ -952,26 +1098,36 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
               </div>
 
               <div className="rounded-xl border border-[#DEE8EC] bg-[#F6FAFB] p-3.5">
-                <span className="text-[11px] font-semibold text-[#536D77]">已配置收款方式</span>
-                <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                  {payoutMethods.map((m) => (
-                    <span
-                      key={m.channel}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1 text-xs font-medium text-[#142B35]"
-                    >
-                      {CHANNEL_LABELS[m.channel]}
-                      {partner.defaultPayoutChannel === m.channel && (
-                        <span className="text-[10px] font-bold text-[#087F8C]">默认</span>
-                      )}
-                    </span>
-                  ))}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#536D77]">已配置收款方式</span>
                   <button
                     type="button"
-                    onClick={() => setShowPayoutSettings(true)}
-                    className="text-xs font-semibold text-[#087F8C] hover:underline"
+                    onClick={() => openPayoutEditor()}
+                    className="inline-flex items-center rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1 text-xs font-semibold text-[#087F8C] transition hover:border-[#087F8C] hover:bg-[#087F8C]/5"
                   >
                     编辑
                   </button>
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  {payoutMethods.map((m) => (
+                    <button
+                      key={m.channel}
+                      type="button"
+                      onClick={() => openPayoutEditor(m.channel)}
+                      title={`点击编辑${CHANNEL_LABELS[m.channel]}（${m.recipientName} · ${m.accountIdentifier}）`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1 text-xs font-medium text-[#142B35] transition hover:border-[#087F8C]"
+                    >
+                      <span className="shrink-0">{CHANNEL_LABELS[m.channel]}</span>
+                      <span className="max-w-[130px] truncate text-[#536D77]">
+                        {m.accountIdentifier}
+                      </span>
+                      {partner.defaultPayoutChannel === m.channel && (
+                        <span className="shrink-0 rounded bg-[#087F8C]/10 px-1.5 py-0.5 text-[10px] font-bold text-[#087F8C]">
+                          默认
+                        </span>
+                      )}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
@@ -996,6 +1152,7 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
 
           <div className="flex flex-col items-center justify-center rounded-2xl border border-[#DEE8EC] bg-[#F6FAFB] p-4">
             <QRCodeSVG
+              ref={referralQrSvgRef}
               value={effectiveShareUrl}
               size={128}
               level="M"
@@ -1008,6 +1165,14 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
               <QrCode className="h-3 w-3" />
               扫码注册自动绑定
             </span>
+            <button
+              type="button"
+              onClick={downloadReferralQrCode}
+              className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>下载二维码</span>
+            </button>
           </div>
         </div>
       </section>
