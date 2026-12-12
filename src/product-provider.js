@@ -21,6 +21,32 @@ export function productProviderForApp(app) {
 
 const isScalar = (value) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 
+const ACTIVITY_PUBLIC_SERVICE_IDS = Object.freeze({
+  'shibo:bid:search': 'bidding:projects:search',
+  'shibo:bid:detail_content': 'bidding:projects:detail',
+  'shibo:bid:detail_struct1': 'bidding:projects:structured',
+  'shibo:bid:detail_struct2': 'bidding:projects:evaluation',
+  'shibo:bid:project_files': 'bidding:projects:attachments',
+  'shibo:bid:project_timeline': 'bidding:projects:timeline',
+  'shibo:bid:ai_search': 'bidding:ai-search',
+  'shibo:company:buyer_search': 'company:buyers:search',
+  'shibo:company:supplier_search': 'company:suppliers:search',
+  'shibo:company:summary': 'company:profile:summary',
+  'shibo:company:projects': 'company:profile:projects',
+  'shibo:company:suppliers': 'company:profile:suppliers',
+  'shibo:company:customers': 'company:profile:customers',
+  'shibo:company:contacts': 'company:profile:contacts',
+});
+
+function sanitizeActivityScalar(key, value) {
+  if (typeof value !== 'string') return value;
+  if (ACTIVITY_PUBLIC_SERVICE_IDS[value]) return ACTIVITY_PUBLIC_SERVICE_IDS[value];
+  if ((key === 'routeId' || key === 'modelId' || key === 'serviceId') && /^shibo[:/]/i.test(value)) {
+    return value.replace(/^shibo:/i, 'api:').replace(/^shibo\//i, 'baiyuan/');
+  }
+  return value;
+}
+
 /**
  * Project stored credit_holds.actual_usage_json into a flat scalar record.
  * Gateway bridges may persist nested provider payloads (such as nativeUsage)
@@ -32,13 +58,13 @@ export function normalizeActivityUsage(raw) {
   const result = {};
   for (const [key, value] of Object.entries(raw)) {
     if (isScalar(value)) {
-      result[key] = value;
+      result[key] = sanitizeActivityScalar(key, value);
       continue;
     }
     if (key === 'nativeUsage' && value && typeof value === 'object' && !Array.isArray(value)) {
       for (const [nestedKey, nestedValue] of Object.entries(value)) {
         if (isScalar(nestedValue) && !(nestedKey in result)) {
-          result[nestedKey] = nestedValue;
+          result[nestedKey] = sanitizeActivityScalar(nestedKey, nestedValue);
         }
       }
     }

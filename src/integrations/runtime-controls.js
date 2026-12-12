@@ -7,6 +7,7 @@ const legacyDomainKey = 'proxy_display_domain';
 const publicOriginKey = 'gateway.public_origin';
 const runtimePath = '/api/admin/integrations/runtime';
 const originalDisplayDomain = 'llmrouter.quukk.com';
+const originalApiRouterDisplayDomain = 'apirouter.quukk.com';
 
 export function isRuntimeControlKey(key) {
   return [lagoKey, publicOriginKey, legacyDomainKey].includes(key);
@@ -107,6 +108,11 @@ async function readDisplay(db, config) {
   return { origin: override ?? deployment, overridden: Boolean(override) };
 }
 
+function readApiRouterDisplay(config) {
+  return operationalOrigin(config?.apiRouterAdminConfig?.publicOrigin ?? originalApiRouterDisplayDomain)
+    ?? `https://${originalApiRouterDisplayDomain}`;
+}
+
 async function checkLatestSample(db, region, currency) {
   // Compare database values directly: invoice minor units can exceed JS integer precision.
   // Only check results and the local order reference are returned to the operator.
@@ -152,8 +158,11 @@ export function registerRuntimeControlRoutes(app, pool, auth, write, isPlatformO
     };
   }
 
-  app.get('/api/public/gateway-endpoint', async (_req, reply) => {
+  app.get('/api/public/gateway-endpoint', async (req, reply) => {
     reply.header('cache-control', 'no-store');
+    if (req.query?.gateway === 'apirouter') {
+      return { origin: readApiRouterDisplay(config) };
+    }
     return { origin: (await readDisplay(pool, config)).origin };
   });
   app.get(runtimePath, auth, operator(state));

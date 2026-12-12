@@ -14,6 +14,161 @@ function formatCreditsFromUnits(unitsBigInt) {
   return num.toFixed(2);
 }
 
+const PUBLIC_APIROUTER_SERVICES = Object.freeze({
+  'shibo:bid:search': {
+    serviceId: 'bidding:projects:search',
+    displayName: '全国招投标项目多维检索',
+    publicPath: '/v1/bidding/projects/search',
+    mcpToolName: 'bidding_search_projects',
+  },
+  'shibo:bid:detail_content': {
+    serviceId: 'bidding:projects:detail',
+    displayName: '招投标公告正文原文详情',
+    publicPath: '/v1/bidding/projects/detail',
+    mcpToolName: 'bidding_get_notice_detail',
+  },
+  'shibo:bid:detail_struct1': {
+    serviceId: 'bidding:projects:structured',
+    displayName: '结构化标讯核心要素提取',
+    publicPath: '/v1/bidding/projects/structured',
+    mcpToolName: 'bidding_get_structured_fields',
+  },
+  'shibo:bid:detail_struct2': {
+    serviceId: 'bidding:projects:evaluation',
+    displayName: '深度评标结果与候选人报价详情',
+    publicPath: '/v1/bidding/projects/evaluation',
+    mcpToolName: 'bidding_get_evaluation_quotes',
+  },
+  'shibo:bid:project_files': {
+    serviceId: 'bidding:projects:attachments',
+    displayName: '项目招标文件与附件清单',
+    publicPath: '/v1/bidding/projects/attachments',
+    mcpToolName: 'bidding_list_attachments',
+  },
+  'shibo:bid:project_timeline': {
+    serviceId: 'bidding:projects:timeline',
+    displayName: '项目全生命周期时间轴追踪',
+    publicPath: '/v1/bidding/projects/timeline',
+    mcpToolName: 'bidding_get_project_timeline',
+  },
+  'shibo:bid:ai_search': {
+    serviceId: 'bidding:ai-search',
+    displayName: 'AI 自然语言标讯语义解析检索',
+    publicPath: '/v1/bidding/ai-search',
+    mcpToolName: 'bidding_ai_semantic_search',
+  },
+  'shibo:company:buyer_search': {
+    serviceId: 'company:buyers:search',
+    displayName: '采购单位（甲方主体）搜索',
+    publicPath: '/v1/company/buyers/search',
+    mcpToolName: 'company_search_buyers',
+  },
+  'shibo:company:supplier_search': {
+    serviceId: 'company:suppliers:search',
+    displayName: '中标供应商（竞争同行）搜索',
+    publicPath: '/v1/company/suppliers/search',
+    mcpToolName: 'company_search_suppliers',
+  },
+  'shibo:company:summary': {
+    serviceId: 'company:profile:summary',
+    displayName: '企业招投标全景画像汇总',
+    publicPath: '/v1/company/profile/summary',
+    mcpToolName: 'company_get_bidding_summary',
+  },
+  'shibo:company:projects': {
+    serviceId: 'company:profile:projects',
+    displayName: '企业历史招中标项目明细',
+    publicPath: '/v1/company/profile/projects',
+    mcpToolName: 'company_list_bidding_projects',
+  },
+  'shibo:company:suppliers': {
+    serviceId: 'company:profile:suppliers',
+    displayName: '企业合作供应商关系图谱',
+    publicPath: '/v1/company/profile/suppliers',
+    mcpToolName: 'company_get_supplier_graph',
+  },
+  'shibo:company:customers': {
+    serviceId: 'company:profile:customers',
+    displayName: '企业合作甲方客户图谱',
+    publicPath: '/v1/company/profile/customers',
+    mcpToolName: 'company_get_customer_graph',
+  },
+  'shibo:company:contacts': {
+    serviceId: 'company:profile:contacts',
+    displayName: '企业招投标关键联系人查询',
+    publicPath: '/v1/company/profile/contacts',
+    mcpToolName: 'company_get_key_contacts',
+  },
+});
+
+function scrubVendorSlug(value) {
+  return String(value ?? '')
+    .replace(/^shibo:/i, 'api:')
+    .replace(/^shibo\//i, 'baiyuan/')
+    .replace(/世舶·?/g, '');
+}
+
+function isCustomerSanitizedApiRoute(route) {
+  return Boolean(
+    PUBLIC_APIROUTER_SERVICES[route?.routeId]
+    || /^shibo:/i.test(String(route?.routeId ?? ''))
+    || route?.meterVersion === 'm_apir_dynamic_v1'
+    || route?.operation === 'api_call',
+  );
+}
+
+/**
+ * Scrub confidential upstream data-supplier identifiers from customer-facing
+ * `/api/catalog/models` responses while expanding APIRouter capabilities into
+ * vendor-neutral REST & MCP service descriptors.
+ */
+export function sanitizePublicCatalogResult(result) {
+  if (!result || !Array.isArray(result.models) || result.models.length === 0) {
+    return result;
+  }
+  const hasApiRoutes = result.models.some(
+    (m) => /^shibo\//i.test(String(m?.modelId ?? '')) || (m?.routes ?? []).some(isCustomerSanitizedApiRoute),
+  );
+  if (!hasApiRoutes) return result;
+
+  const sanitizedModels = [];
+  for (const model of result.models) {
+    const routes = Array.isArray(model.routes) ? model.routes : [];
+    if (routes.length > 0 && routes.every(isCustomerSanitizedApiRoute)) {
+      for (const r of routes) {
+        const mapped = PUBLIC_APIROUTER_SERVICES[r.routeId];
+        const publicId = mapped?.serviceId || scrubVendorSlug(r.routeId || model.modelId);
+        const unitBig = BigInt(r.unitLedgerUnits);
+        sanitizedModels.push({
+          modelId: publicId,
+          ...(mapped?.displayName ? { displayName: mapped.displayName } : {}),
+          ...(mapped?.publicPath ? { publicPath: mapped.publicPath } : {}),
+          ...(mapped?.mcpToolName ? { mcpToolName: mapped.mcpToolName } : {}),
+          operations: [r.operation],
+          pricing: [{
+            unit: r.unit,
+            minLedgerUnits: r.unitLedgerUnits,
+            maxLedgerUnits: r.unitLedgerUnits,
+            display: `${formatCreditsFromUnits(unitBig)} 积分 / ${r.unit}`,
+          }],
+          routes: [{
+            ...r,
+            routeId: publicId,
+            ...(r.modelId !== undefined ? { modelId: publicId } : {}),
+          }],
+        });
+      }
+    } else {
+      sanitizedModels.push(model);
+    }
+  }
+
+  return {
+    ...result,
+    models: sanitizedModels,
+  };
+}
+
 /**
  * Shared single-source catalog resolver used by both the Portal UI and
  * LLMRouter's /v1/models proxy (Stage 3).
@@ -241,6 +396,6 @@ export function registerCatalogRoutes(app, pool, auth, {
       routerCatalogConfig: { routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken },
     });
     if (result.error) return reply.code(result.status ?? 404).send({ error: result.error });
-    return result;
+    return sanitizePublicCatalogResult(result);
   });
 }

@@ -4,6 +4,7 @@ import { readConfig } from '../config.js';
 import { migrateDatabase } from '../database.js';
 import { seedAgentsBB } from './agentsbb.js';
 import { seedAgentWiki } from './agentwiki.js';
+import { seedAPIRouter } from './apirouter.js';
 import { seedDocFlow } from './docflow.js';
 import { seedLLMRouter } from './llmrouter.js';
 import { seedSuperWagie } from './superwagie.js';
@@ -62,6 +63,12 @@ try {
     currency: config.currency,
     appId: process.env.LLMROUTER_APP_ID || undefined,
   });
+  const apir = await seedAPIRouter(pool, {
+    operatorUserId,
+    region: config.region,
+    currency: config.currency,
+    appId: process.env.APIROUTER_APP_ID || undefined,
+  });
   const tenders = await seedTenderApps(pool, {
     operatorUserId, region: config.region, currency: config.currency,
   });
@@ -76,6 +83,7 @@ try {
       { id: aw.app.id, name: aw.app.name },
       { id: abb.app.id, name: abb.app.name },
       { id: lr.app.id, name: lr.app.name },
+      { id: apir.app.id, name: apir.app.name },
       ...tenders.map((t) => ({ id: t.app.id, name: t.app.name })),
     ],
   }, null, 2));

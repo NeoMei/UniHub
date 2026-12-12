@@ -808,10 +808,19 @@ export function ModelsPage({ session, publicApps, handoff, onNavigate }) {
       <div className="grid gap-4 sm:grid-cols-2">
         {(catalog?.models ?? []).map((model) => (
           <div key={model.modelId} className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-mono text-sm font-bold text-[#142B35]">{model.modelId}</span>
               <span className="rounded bg-[#F3F8FA] px-2 py-0.5 text-xs text-[#087F8C]">{(model.operations ?? []).join(', ')}</span>
             </div>
+            {model.displayName && (
+              <div className="text-sm font-semibold text-[#142B35]">{model.displayName}</div>
+            )}
+            {(model.publicPath || model.mcpToolName) && (
+              <div className="flex flex-wrap gap-1.5 text-xs text-[#536D77]">
+                {model.publicPath && <span className="rounded bg-[#F3F8FA] px-2 py-0.5 font-mono">REST {model.publicPath}</span>}
+                {model.mcpToolName && <span className="rounded bg-[#F3F8FA] px-2 py-0.5 font-mono">MCP {model.mcpToolName}</span>}
+              </div>
+            )}
             {(model.pricing ?? []).map((p, idx) => (
               <div key={idx} className="text-sm font-medium text-[#142B35]/80 tabular-nums">{p.display}</div>
             ))}
@@ -825,6 +834,8 @@ export function ModelsPage({ session, publicApps, handoff, onNavigate }) {
 export function KeysPage({ session, publicApps, handoff, onNavigate }) {
   const freeEnterprise = session.activeAccount?.kind === 'enterprise' && session.activeAccount?.accessTier === 'free';
   const [appId, setAppId] = usePreferredAppId(publicApps, handoff?.appId);
+  const selectedApp = publicApps.find((a) => a.id === appId);
+  const isApiRouterApp = (selectedApp?.name ?? (handoff?.appId === appId ? handoff?.appName : '')) === 'APIRouter';
   const [keys, setKeys] = useState([]);
   const [keyName, setKeyName] = useState('工作流统一密钥');
   const [createdPlain, setCreatedPlain] = useState('');
@@ -906,8 +917,8 @@ export function KeysPage({ session, publicApps, handoff, onNavigate }) {
       />
 
       <section className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-2">
-        <h2 className="font-semibold">模型网关接入地址</h2>
-        <GatewayEndpoint />
+        <h2 className="font-semibold">{isApiRouterApp ? '商业数据 API 与 MCP 网关接入地址' : '模型网关接入地址'}</h2>
+        <GatewayEndpoint gateway={isApiRouterApp ? 'apirouter' : 'llmrouter'} />
       </section>
 
       {freeEnterprise && <div role="status" className="rounded-xl border border-[#DEE8EC] bg-[#F3F8FA] p-4 text-sm">当前是免费企业成员，不签发 Token Key。犇马模型调用使用内置免费额度，不从企业钱包扣费。</div>}
