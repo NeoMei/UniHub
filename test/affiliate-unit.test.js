@@ -1676,7 +1676,7 @@ test('Fastify 分销路由、客户端原生注册分销码归因与 SSR 页面�
   );
   assert.match(publicPartnerHtml, /一旦锁定用户，终身分成/);
   assert.match(publicPartnerHtml, /10% 现金充值返佣/);
-  assert.match(publicPartnerHtml, /六大代理政策条款，规则清晰透明/);
+  assert.match(publicPartnerHtml, /代理政策核心规则/);
   assert.match(publicPartnerHtml, /计佣范围与合规边界说明/);
   assert.match(publicPartnerHtml, /企业账户充值、团队席位采购与他人代充不计佣/);
   assert.match(publicPartnerHtml, /历史已注册老用户不支持事后补绑或改绑/);
@@ -2019,8 +2019,8 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   const adHero = page.getByTestId('partner-ad-hero');
   await adHero.waitFor({ state: 'visible' });
   assert.match(await adHero.locator('h1').textContent(), /一旦锁定用户，终身分成/);
-  assert.ok(await page.getByRole('heading', { name: '六大代理政策条款，规则清晰透明' }).isVisible());
-  assert.ok(await page.getByRole('heading', { name: /计佣范围与合规边界说明/ }).isVisible());
+  assert.ok(await page.getByRole('heading', { name: '代理政策核心规则' }).isVisible());
+  assert.ok(await page.getByRole('heading', { name: '计佣范围与合规边界说明' }).isVisible());
   await adHero.getByRole('link', { name: '进入分销合伙人后台' }).click();
   await page.locator('h1', { hasText: '开通 UniHub 分销合伙人' }).waitFor({ state: 'visible' });
 
