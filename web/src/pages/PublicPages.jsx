@@ -205,6 +205,24 @@ export function BrandPage() {
           <div>✗ 禁止拉伸变形、更换字体或添加投影渐变；保持中英文大小写规范。</div>
         </div>
       </div>
+      <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-3 text-xs text-[#142B35]/75">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-sm font-semibold text-[#142B35]">quukk 旗下平台与产品品牌规范</div>
+          <a href="/en/brand/" className="font-medium text-[#087F8C] hover:underline">English Brand Guide →</a>
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-2 leading-relaxed">
+          <a href="https://www.quukk.com/brand.html" className="text-[#087F8C] hover:underline">quukk 品牌与标志</a>
+          <a href="https://www.superwagie.com/brand/" className="text-[#087F8C] hover:underline">犇马 SuperWagie 品牌与标志</a>
+          <a href="https://agentwiki.quukk.com/brand/" className="text-[#087F8C] hover:underline">天枢 AgentWiki 品牌与标志</a>
+          <a href="https://www.xuangene.com/brand/" className="text-[#087F8C] hover:underline">璇玑 XuanGene 品牌与标志</a>
+          <a href="https://www.quukk.com/brands/knowisp/" className="text-[#087F8C] hover:underline">灵犀 Knowisp 品牌与标志</a>
+          <a href="https://agentsbb.quukk.com/brand/" className="text-[#087F8C] hover:underline">虾说 AgentsBB 品牌与标志</a>
+          <a href="https://tender.quukk.com/brand/" className="text-[#087F8C] hover:underline">估界 Tender Radar 品牌与标志</a>
+          <a href="https://biddinginfo.quukk.com/brand/" className="text-[#087F8C] hover:underline">标讯雷达 BiddingInfo 品牌与标志</a>
+          <a href="https://llmrouter.quukk.com/brand/" className="text-[#087F8C] hover:underline">万流 LLMRouter 品牌与标志</a>
+          <a href="https://apirouter.quukk.com/brand/" className="text-[#087F8C] hover:underline">百源 APIRouter 品牌与标志</a>
+        </div>
+      </div>
     </div>
   );
 }
