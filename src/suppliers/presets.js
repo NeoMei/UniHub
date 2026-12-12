@@ -106,7 +106,7 @@ export function defaultSupplierSeeds(region = 'cn') {
       unit: 'CNY',
       collectorType: 'aliyun_bss',
       collectorConfig: {
-        endpoint: 'https://bssopenapi.aliyuncs.com',
+        endpoint: 'https://business.aliyuncs.com',
         queryResourcePackages: true,
         channelTypes: [17],
         channelNameKeywords: ['百炼', 'bailian', 'ali', 'dashscope', 'wan'],

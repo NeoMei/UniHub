@@ -88,6 +88,8 @@ const ERROR_MESSAGES = {
   invalid_supplier_category_subtype_pair: '供应商一级分类与子类型不匹配（LLM 对应模型，API/MCP 对应数据或工具）。',
   invalid_topup_quota: '请输入官网实际到账的新增额度或盘点余量数值。',
   invalid_topup_paid_amount: '请填写在官网实际支付的金额、外部订单号或新到期日后再登记财务台账。',
+  invalid_cloud_access_key_id: 'AccessKeyId 不能填写登录邮箱或包含空格（可能被浏览器自动填充了账号密码），请填写云控制台 RAM / IAM 创建的 AccessKey ID（如阿里云 LTAI5t...）。',
+  incomplete_cloud_access_key_pair: '配置或更新云财务密钥时，请同时完整填写 AccessKeyId 与 AccessKeySecret（若无需修改请将两项均留空）。',
   invalid_alert_recipients: '请填写至少一个格式合法的告警收件邮箱。',
   probe_url_https_required: '探针地址须使用 HTTPS 协议。',
   probe_url_private_ip_blocked: '禁止探测内网保留或元数据地址。',
@@ -155,6 +157,27 @@ function formatCalibrationModeLabel(s, { compact = false } = {}) {
   if (s.supportsApiCalibration) return compact ? '待配密钥' : '待配接口密钥';
   if (s.quotaKind === 'subscription_plan') return '套餐周期监控';
   return compact ? '锚点核减' : '锚点自动核减';
+}
+
+function humanizeSyncError(rawErr) {
+  const s = String(rawErr || '').trim();
+  if (!s) return '未知接口错误';
+  if (/InvalidAccessKeyId/i.test(s)) {
+    return `AccessKeyId 无效或不存在（请确认填写的是阿里云 RAM 生成的 LTAI... 密钥而非登录邮箱）：${s}`;
+  }
+  if (/SignatureDoesNotMatch|IncompleteSignature/i.test(s)) {
+    return `AccessKeySecret 签名不匹配（请检查 Secret 是否复制完整、首尾无空格）：${s}`;
+  }
+  if (/NoPermission|Forbidden|NotAuthorized|UnauthorizedOperation/i.test(s)) {
+    return `该子账号缺少财务只读权限（请为其授予 AliyunBSSReadOnlyAccess 或 BillingReadOnlyAccess 权限）：${s}`;
+  }
+  if (/InvalidCredential/i.test(s)) {
+    return `访问密钥无效（请核对火山引擎 IAM AccessKeyId 与 SecretAccessKey）：${s}`;
+  }
+  if (/HTTP_401|401/i.test(s)) {
+    return `API Key 鉴权未通过（401 Unauthorized，请检查密钥是否有效）：${s}`;
+  }
+  return s;
 }
 
 function buildPageNumbers(current, totalPages) {
@@ -385,6 +408,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
 
   // Config form state
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
+  const [configModalError, setConfigModalError] = useState('');
   const [configForm, setConfigForm] = useState({
     name: '',
     enabled: true,
@@ -772,7 +796,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       if (calItem) {
         setNotice(`已通过接口一键校准「${supplier.name}」真实余量：${formatQuotaValue(calItem.latestBalance, calItem.unit)}。`);
       } else if (failItem) {
-        setError(`「${supplier.name}」接口校准失败：${failItem.error}`);
+        setError(`「${supplier.name}」接口校准失败：${humanizeSyncError(failItem.error)}`);
       } else {
         setNotice(`已刷新「${supplier.name}」状态；若需接口自动查余量请先配置只读凭证。`);
       }
@@ -874,6 +898,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
   async function openConfig(supplier) {
     setConfigModal(supplier);
     setConfirmDeleteId('');
+    setConfigModalError('');
     setConfigSnapshots([]);
     setConfigForm({
       name: supplier.name,
@@ -908,13 +933,29 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
   async function submitConfig(e) {
     e.preventDefault();
     if (!configModal || modalBusy) return;
-    setModalBusy(true);
     setError('');
+    setConfigModalError('');
+
+    const akTrim = configForm.accessKeyId.trim();
+    const skTrim = configForm.accessKeySecret.trim();
+    const isCloudAkMode = ['aliyun_bss', 'volcengine_billing', 'tencent_billing', 'baidu_bce_billing'].includes(configForm.collectorType);
+    if (isCloudAkMode && (akTrim || skTrim)) {
+      if (!akTrim || !skTrim) {
+        setConfigModalError(ERROR_MESSAGES.incomplete_cloud_access_key_pair);
+        return;
+      }
+      if (akTrim.includes('@') || /\s/.test(akTrim)) {
+        setConfigModalError(ERROR_MESSAGES.invalid_cloud_access_key_id);
+        return;
+      }
+    }
+
+    setModalBusy(true);
     try {
       const credentials = {};
-      if (configForm.accessKeyId.trim() && configForm.accessKeySecret.trim()) {
-        credentials.accessKeyId = configForm.accessKeyId.trim();
-        credentials.accessKeySecret = configForm.accessKeySecret.trim();
+      if (akTrim && skTrim) {
+        credentials.accessKeyId = akTrim;
+        credentials.accessKeySecret = skTrim;
       }
       if (configForm.apiKey.trim()) credentials.apiKey = configForm.apiKey.trim();
       if (configForm.pat.trim()) credentials.pat = configForm.pat.trim();
@@ -954,17 +995,53 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
         },
       });
       const calItem = patchRes.data?.calibrationReport?.calibrated?.[0];
+      const failItem = patchRes.data?.calibrationReport?.failed?.[0];
       const targetName = configForm.name;
+      await loadAll(true);
+
+      if (failItem) {
+        const readable = humanizeSyncError(failItem.error);
+        if (patchRes.data?.supplier) setConfigModal(patchRes.data.supplier);
+        setConfigForm((prev) => ({ ...prev, accessKeyId: '', accessKeySecret: '', apiKey: '', pat: '' }));
+        setConfigModalError(`配置已保存，但自动连接上游财务接口失败：${readable}`);
+        setError(`「${targetName}」自动连接失败：${readable}`);
+        return;
+      }
+
       setConfigModal(null);
       setConfirmDeleteId('');
-      await loadAll(true);
+      setConfigModalError('');
       if (calItem) {
-        setNotice(`已保存配置并通过接口自动校准「${targetName}」真实余量：${formatQuotaValue(calItem.latestBalance, calItem.unit)}。`);
+        setNotice(`已保存配置并成功连接「${targetName}」官方接口，当前真实余量：${formatQuotaValue(calItem.latestBalance, calItem.unit)}。`);
       } else {
         setNotice(`已保存「${targetName}」的采集配置与预警水位线。`);
       }
     } catch (err) {
-      setError(ERROR_MESSAGES[err?.code] || '保存供货商配置失败。');
+      const msg = ERROR_MESSAGES[err?.code] || '保存供货商配置失败。';
+      setConfigModalError(msg);
+      setError(msg);
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleClearCredentials() {
+    if (!configModal || modalBusy) return;
+    setModalBusy(true);
+    setError('');
+    setConfigModalError('');
+    try {
+      const patchRes = await apiRequest(`/api/admin/suppliers/${configModal.id}`, {
+        method: 'PATCH',
+        csrf: session.csrf,
+        body: { clearCredentials: true, autoCalibrate: false },
+      });
+      await loadAll(true);
+      if (patchRes.data?.supplier) setConfigModal(patchRes.data.supplier);
+      setConfigForm((prev) => ({ ...prev, accessKeyId: '', accessKeySecret: '', apiKey: '', pat: '' }));
+      setNotice(`已清空「${configModal.name}」的已存密钥，您可以重新粘贴只读财务密钥。`);
+    } catch (err) {
+      setConfigModalError(ERROR_MESSAGES[err?.code] || '清空密钥失败。');
     } finally {
       setModalBusy(false);
     }
@@ -1871,7 +1948,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       {/* Modal 2: Config Credentials, Thresholds & Trend */}
       {configModal && (
         <div className="sup-modal-backdrop" role="dialog" aria-modal="true" aria-label="供货商采集配置与趋势">
-          <form className="sup-modal" onSubmit={submitConfig}>
+          <form className="sup-modal" autoComplete="off" onSubmit={submitConfig}>
             <div className="sup-modal-head">
               <div>
                 <h3>{configModal.name} · 高稳采集配置与水位趋势</h3>
@@ -1880,7 +1957,57 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               <button type="button" className="admin-action quiet sup-btn-sm" onClick={() => setConfigModal(null)} aria-label="关闭弹窗"><X size={16} /></button>
             </div>
 
+            {(configModalError || configModal.lastSyncError) && (
+              <div className="sup-error-line" role="alert">
+                {configModalError || `最近连接报错：${humanizeSyncError(configModal.lastSyncError)}`}
+              </div>
+            )}
+
             <SnapshotTrendChart snapshots={configSnapshots} unit={configModal.unit} />
+
+            {['aliyun_bss', 'volcengine_billing'].includes(configForm.collectorType) && (
+              <div className="sup-step-card" data-step="1">
+                <div className="sup-step-head">
+                  <div className="sup-step-title">
+                    <span className="sup-step-pill">只读财务密钥说明</span>
+                    <span>
+                      {configForm.collectorType === 'aliyun_bss'
+                        ? '请填写阿里云 RAM AccessKey（LTAI 开头），切勿填写控制台登录邮箱或登录密码'
+                        : '请填写火山引擎 IAM 只读财务密钥，切勿填写登录邮箱或登录密码'}
+                    </span>
+                  </div>
+                  <div className="sup-modal-foot-group">
+                    {configModal.credentialsHint && (
+                      <button
+                        type="button"
+                        className="admin-action sup-btn-sm sup-btn-danger"
+                        disabled={modalBusy}
+                        onClick={handleClearCredentials}
+                      >
+                        清空当前已存密钥
+                      </button>
+                    )}
+                    <a
+                      href={
+                        configForm.collectorType === 'aliyun_bss'
+                          ? 'https://ram.console.aliyun.com/users'
+                          : 'https://console.volcengine.com/iam/keymanage/'
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="admin-action sup-btn-sm"
+                    >
+                      {configForm.collectorType === 'aliyun_bss' ? '打开阿里云 RAM 控制台 ↗' : '打开火山 IAM 密钥页 ↗'}
+                    </a>
+                  </div>
+                </div>
+                <p className="sup-step-desc">
+                  {configForm.collectorType === 'aliyun_bss'
+                    ? '获取步骤：① 在阿里云「RAM 访问控制 -> 用户」新建子账号并勾选 OpenAPI 调用访问；② 复制生成的 AccessKey ID（形如 LTAI5t...）与 Secret；③ 为该用户添加权限「AliyunBSSReadOnlyAccess」（只读管理费用权限，不可操作任何云资源）。'
+                    : '获取步骤：在火山引擎「访问控制 IAM -> 密钥管理」为只读子用户创建 AccessKeyId 与 SecretAccessKey，并授予「BillingReadOnlyAccess」财务只读策略。'}
+                </p>
+              </div>
+            )}
 
             <div className="sup-form-grid">
               <label className="admin-field">
@@ -1911,12 +2038,31 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               {['aliyun_bss', 'volcengine_billing', 'tencent_billing', 'baidu_bce_billing'].includes(configForm.collectorType) && (
                 <>
                   <label className="admin-field">
-                    <span>只读财务 AccessKeyId / SecretId（留空保持原值）</span>
-                    <input type="text" placeholder={configModal.credentialsHint || '如 LTAI5t...'} value={configForm.accessKeyId} onChange={(e) => setConfigForm({ ...configForm, accessKeyId: e.target.value })} />
+                    <span>只读财务 AccessKeyId / SecretId（如 LTAI5t...，留空保持原值）</span>
+                    <input
+                      type="text"
+                      name="sup_readonly_ak_id"
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      placeholder={configModal.credentialsHint || '如 LTAI5t...（切勿填登录邮箱）'}
+                      value={configForm.accessKeyId}
+                      onChange={(e) => setConfigForm({ ...configForm, accessKeyId: e.target.value })}
+                    />
                   </label>
                   <label className="admin-field">
-                    <span>只读财务 AccessKeySecret / SecretKey</span>
-                    <input type="password" placeholder="AES-256-GCM 加密存储" value={configForm.accessKeySecret} onChange={(e) => setConfigForm({ ...configForm, accessKeySecret: e.target.value })} />
+                    <span>只读财务 AccessKeySecret / SecretKey（留空保持原值）</span>
+                    <input
+                      type="password"
+                      name="sup_readonly_ak_secret"
+                      autoComplete="new-password"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      placeholder="填写 RAM AccessKeySecret（AES-256-GCM 加密存储）"
+                      value={configForm.accessKeySecret}
+                      onChange={(e) => setConfigForm({ ...configForm, accessKeySecret: e.target.value })}
+                    />
                   </label>
                 </>
               )}
@@ -1924,14 +2070,32 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               {['deepseek_official', 'moonshot_official', 'openrouter_official', 'custom_http_probe'].includes(configForm.collectorType) && (
                 <label className="admin-field">
                   <span>官方余额查询 API Key / Token（留空保持原值）</span>
-                  <input type="password" placeholder={configModal.credentialsHint || 'Bearer API Key'} value={configForm.apiKey} onChange={(e) => setConfigForm({ ...configForm, apiKey: e.target.value })} />
+                  <input
+                    type="password"
+                    name="sup_readonly_api_key"
+                    autoComplete="new-password"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    placeholder={configModal.credentialsHint || 'Bearer API Key'}
+                    value={configForm.apiKey}
+                    onChange={(e) => setConfigForm({ ...configForm, apiKey: e.target.value })}
+                  />
                 </label>
               )}
 
               {configForm.collectorType === 'llmrouter_pat' && (
                 <label className="admin-field">
                   <span>LLMRouter 只读运维 PAT（留空复用全局配置）</span>
-                  <input type="password" placeholder="channel:read 权限令牌" value={configForm.pat} onChange={(e) => setConfigForm({ ...configForm, pat: e.target.value })} />
+                  <input
+                    type="password"
+                    name="sup_readonly_pat"
+                    autoComplete="new-password"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    placeholder="channel:read 权限令牌"
+                    value={configForm.pat}
+                    onChange={(e) => setConfigForm({ ...configForm, pat: e.target.value })}
+                  />
                 </label>
               )}
 

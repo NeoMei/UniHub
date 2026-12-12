@@ -1008,7 +1008,7 @@ export async function runSupplierMonitoringCycle(pool, {
             const res = await queryAliyunBssBalance({
               accessKeyId: creds.accessKeyId,
               accessKeySecret: creds.accessKeySecret,
-              endpoint: cfg.endpoint || 'https://bssopenapi.aliyuncs.com',
+              endpoint: cfg.endpoint || 'https://business.aliyuncs.com',
               queryResourcePackages: cfg.queryResourcePackages !== false,
               fetchImpl,
               now,
@@ -1601,6 +1601,29 @@ export async function readOverviewSupplierAlertsSummary(pool, { region = 'cn' } 
   };
 }
 
+const CLOUD_AK_COLLECTOR_TYPES = new Set([
+  'aliyun_bss',
+  'volcengine_billing',
+  'tencent_billing',
+  'baidu_bce_billing',
+]);
+
+function validateSupplierCredentialsInput(collectorType, credentials) {
+  if (!credentials || typeof credentials !== 'object' || Object.keys(credentials).length === 0) {
+    return;
+  }
+  if (CLOUD_AK_COLLECTOR_TYPES.has(collectorType)) {
+    const ak = String(credentials.accessKeyId ?? credentials.secretId ?? '').trim();
+    const sk = String(credentials.accessKeySecret ?? credentials.secretKey ?? '').trim();
+    if (!ak || !sk) {
+      throw new BillingError('incomplete_cloud_access_key_pair', 400);
+    }
+    if (ak.includes('@') || /\s/.test(ak)) {
+      throw new BillingError('invalid_cloud_access_key_id', 400);
+    }
+  }
+}
+
 export async function createSupplierAccount(pool, {
   sessionKey,
   input = {},
@@ -1648,6 +1671,7 @@ export async function createSupplierAccount(pool, {
   let encryptedCredentials = null;
   let credentialsHint = null;
   if (input.credentials && typeof input.credentials === 'object' && Object.keys(input.credentials).length > 0) {
+    validateSupplierCredentialsInput(collectorType, input.credentials);
     encryptedCredentials = sealSupplierSecret(sessionKey, input.credentials);
     credentialsHint = buildCredentialsHint(collectorType, input.credentials);
   }
@@ -1759,12 +1783,16 @@ export async function updateSupplierAccount(pool, {
 
   let encryptedCredentials = current.encrypted_credentials;
   let credentialsHint = current.credentials_hint;
+  let didChangeCredentials = false;
   if (input.credentials && typeof input.credentials === 'object' && Object.keys(input.credentials).length > 0) {
+    validateSupplierCredentialsInput(collectorType, input.credentials);
     encryptedCredentials = sealSupplierSecret(sessionKey, input.credentials);
     credentialsHint = buildCredentialsHint(collectorType, input.credentials);
+    didChangeCredentials = true;
   } else if (input.clearCredentials === true) {
     encryptedCredentials = null;
     credentialsHint = null;
+    didChangeCredentials = true;
   }
 
   const warnThreshold = input.warnThreshold !== undefined ? Math.max(0, toNum(input.warnThreshold, 0)) : toNum(current.warn_threshold, 0);
@@ -1801,10 +1829,13 @@ export async function updateSupplierAccount(pool, {
     warnExpiryDays,
     expiresAt,
     channels: Array.isArray(current.channels_snapshot_json) ? current.channels_snapshot_json : [],
-    consecutiveSyncFailures: Number(current.consecutive_sync_failures ?? 0),
-    lastSyncError: current.last_sync_error,
+    consecutiveSyncFailures: didChangeCredentials ? 0 : Number(current.consecutive_sync_failures ?? 0),
+    lastSyncError: didChangeCredentials ? null : current.last_sync_error,
     now,
   });
+
+  const nextConsecutiveFailures = didChangeCredentials ? 0 : Number(current.consecutive_sync_failures ?? 0);
+  const nextSyncError = didChangeCredentials ? null : current.last_sync_error;
 
   const { rows: [updated] } = await pool.query(
     `UPDATE supplier_accounts SET
@@ -1830,7 +1861,9 @@ export async function updateSupplierAccount(pool, {
        estimated_runway_days = $21,
        health_status = $22,
        enabled = $23,
-       updated_at = $24
+       updated_at = $24,
+       consecutive_sync_failures = $25,
+       last_sync_error = $26
      WHERE id = $1
      RETURNING *`,
     [
@@ -1858,6 +1891,8 @@ export async function updateSupplierAccount(pool, {
       evaluation.healthStatus,
       enabled,
       now,
+      nextConsecutiveFailures,
+      nextSyncError,
     ],
   );
   return mapSupplierRow(updated, now);

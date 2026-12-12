@@ -340,6 +340,8 @@ function createSupplierMemoryPool() {
           health_status: params[21],
           enabled: params[22],
           updated_at: params[23],
+          consecutive_sync_failures: params[24] ?? row.consecutive_sync_failures,
+          last_sync_error: params[25] !== undefined ? params[25] : row.last_sync_error,
         };
         suppliers.set(row.id, updated);
         return { rows: [{ ...updated }], rowCount: 1 };
@@ -745,6 +747,7 @@ test('全套官方高稳额度采集器签名与响应解析（阿里云 BSS、�
   const aliyunRes = await queryAliyunBssBalance({
     accessKeyId: 'LTAI5tTestKey',
     accessKeySecret: 'AliyunSecret123',
+    endpoint: 'https://bssopenapi.aliyuncs.com',
     fetchImpl: async (url, init) => {
       aliyunCalls.push({ url, body: init.body });
       if (init.body.includes('Action=QueryAccountBalance')) {
@@ -771,6 +774,7 @@ test('全套官方高稳额度采集器签名与响应解析（阿里云 BSS、�
   assert.equal(aliyunRes.balance, 8420.5);
   assert.equal(aliyunRes.extra.activeResourcePackagesCount, 1);
   assert.equal(aliyunCalls.length, 2);
+  assert.equal(aliyunCalls[0].url, 'https://business.aliyuncs.com/');
 
   // 2. Volcengine Billing V4 HMAC-SHA256 (QueryBalanceAcct)
   const volcRes = await queryVolcengineBillingBalance({
@@ -1463,6 +1467,29 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(shiboLedgerOnlyRes.json().topup.balanceAfter, 46820);
   assert.equal(shiboLedgerOnlyRes.json().topup.invoiceStatus, 'pending');
 
+  // 6h. Reject autofilled email address as cloud AccessKeyId and support 1-click clearCredentials
+  const badEmailAkRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/admin/suppliers/${aliSupplier.id}`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {
+      credentials: { accessKeyId: 'ffdeml@gmail.com', accessKeySecret: 'browser-autofill-pwd' },
+      autoCalibrate: true,
+    },
+  });
+  assert.equal(badEmailAkRes.statusCode, 400);
+  assert.equal(badEmailAkRes.json().error, 'invalid_cloud_access_key_id');
+
+  const clearDsCredRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/admin/suppliers/${dsSupplier.id}`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { clearCredentials: true, autoCalibrate: false },
+  });
+  assert.equal(clearDsCredRes.statusCode, 200);
+  assert.equal(clearDsCredRes.json().supplier.credentialsHint, null);
+  assert.equal(clearDsCredRes.json().supplier.credentialsMounted, false);
+
   // 7. SSR rendering of /admin/suppliers and all ?tab= subpages must contain zero inline style="..." attributes (strict CSP style-src 'self')
   const ssrPageData = {
     session: {
@@ -1787,8 +1814,19 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   await page.getByRole('button', { name: '编辑发信与收件配置' }).click();
   await page.getByRole('button', { name: '收起通道配置' }).click();
 
-  // Return to Subpage 1: Supplier Accounts, verify trend & config modal, and delete unused zero-paid supplier on Page 2
+  // Return to Subpage 1: Supplier Accounts, verify Aliyun RAM guide & autofill email rejection, trend modal, and delete unused zero-paid supplier on Page 2
   await subnav.getByRole('tab', { name: /供货商账户与水位/ }).click();
+  const aliCard = page.locator('article.sup-card', { hasText: '阿里云 · 百炼' });
+  await aliCard.getByRole('button', { name: '配置与趋势' }).click();
+  const aliCfgDialog = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
+  await aliCfgDialog.waitFor({ state: 'visible' });
+  assert.match(await aliCfgDialog.textContent(), /只读财务密钥说明/);
+  await aliCfgDialog.locator('input[name="sup_readonly_ak_id"]').fill('ffdeml@gmail.com');
+  await aliCfgDialog.locator('input[name="sup_readonly_ak_secret"]').fill('autofilled-pwd');
+  await aliCfgDialog.getByRole('button', { name: '保存并自动校准' }).click();
+  assert.match(await aliCfgDialog.textContent(), /AccessKeyId 不能填写登录邮箱/);
+  await aliCfgDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
   await ocrCard.getByRole('button', { name: '配置与趋势' }).click();
   const cfgDialog = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
   await cfgDialog.waitFor({ state: 'visible' });
