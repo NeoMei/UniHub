@@ -217,7 +217,7 @@ function describeClientConnectionTarget(collectorType, modalSup, form) {
       return {
         external: true,
         endpoint: `GET ${cfg.endpoint || 'https://aistudio.baidu.com/llm/lmapi/v3/models'} (关联 OCR 服务 ${cfg.ocrUpstreamUrl || 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs'})`,
-        protocol: `Bearer <AI Studio Access Token> 在线存活直检 + 每日 00:00 自动满额（${Number(form?.dailyLimit || cfg.dailyLimit || 3000).toLocaleString('zh-CN')} 页/天 − 今日已结算页数）`,
+        protocol: `Bearer <AI Studio Access Token> 在线存活直检 + 每日 00:00 自动满额（${Number(form?.dailyLimit || cfg.dailyLimit || 20000).toLocaleString('zh-CN')} 页/天 − 今日已结算页数）`,
       };
     case 'deepseek_official':
       return {
@@ -544,7 +544,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
     limitPath: '',
     usedPath: '',
     providerId: '',
-    dailyLimit: '3000',
+    dailyLimit: '20000',
   });
 
   // Add supplier form state
@@ -1037,7 +1037,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       limitPath: supplier.collectorConfig?.limitPath || '',
       usedPath: supplier.collectorConfig?.usedPath || '',
       providerId: supplier.collectorConfig?.providerId || '',
-      dailyLimit: String(supplier.collectorConfig?.dailyLimit ?? 3000),
+      dailyLimit: String(supplier.collectorConfig?.dailyLimit ?? 20000),
     });
     try {
       const res = await apiRequest(`/api/admin/suppliers/${supplier.id}/snapshots?days=14`);
@@ -1088,7 +1088,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
         collectorConfig.providerId = configForm.providerId.trim();
       }
       if (configForm.collectorType === 'aistudio_daily_quota') {
-        collectorConfig.dailyLimit = Math.max(1, Number(configForm.dailyLimit) || 3000);
+        collectorConfig.dailyLimit = Math.max(1, Number(configForm.dailyLimit) || 20000);
       }
 
       const shouldAutoCalibrate = !['ledger_deduction', 'subscription_watch'].includes(configForm.collectorType)
@@ -1194,7 +1194,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
         collectorConfig.providerId = configForm.providerId.trim();
       }
       if (configForm.collectorType === 'aistudio_daily_quota') {
-        collectorConfig.dailyLimit = Math.max(1, Number(configForm.dailyLimit) || 3000);
+        collectorConfig.dailyLimit = Math.max(1, Number(configForm.dailyLimit) || 20000);
       }
 
       const res = await apiRequest(`/api/admin/suppliers/${configModal.id}/test-connection`, {
@@ -2994,7 +2994,7 @@ function SupplierCard({
   const hasTechDetails = exclusiveRoutes.length > 0 || sharedRoutes.length > 0 || channels.length > 0;
 
   const isDailyReset = supplier.collectorType === 'aistudio_daily_quota';
-  const dailyCap = Math.max(1, Number(supplier.collectorConfig?.dailyLimit || supplier.extraQuota?.dailyLimit || 3000));
+  const dailyCap = Math.max(1, Number(supplier.collectorConfig?.dailyLimit || supplier.extraQuota?.dailyLimit || 20000));
   const safeCap = Math.max((supplier.warnThreshold || 1) * 3, supplier.latestBalance || 0, 1);
   const progressVal = supplier.latestBalance == null
     ? 0

@@ -1106,7 +1106,7 @@ export async function runSupplierMonitoringCycle(pool, {
           break;
         }
         case 'aistudio_daily_quota': {
-          const dailyLimit = Math.max(1, toNum(cfg.dailyLimit, 3000));
+          const dailyLimit = Math.max(1, toNum(cfg.dailyLimit, 20000));
           let tokenVerified = false;
           let tokenCheck = null;
           if (creds?.apiKey) {
@@ -1634,7 +1634,7 @@ export function describeCollectorConnectionTarget(collectorType, cfg = {}, { api
         connectedToExternalPlatform: true,
         method: 'GET',
         endpointUrl: cfg.endpoint || 'https://aistudio.baidu.com/llm/lmapi/v3/models',
-        authProtocol: `Bearer <AI Studio Access Token> 在线存活直检 + 每日 00:00 自动满额 (${Math.max(1, toNum(cfg.dailyLimit, 3000))} 页/天 − 今日已结算页数)`,
+        authProtocol: `Bearer <AI Studio Access Token> 在线存活直检 + 每日 00:00 自动满额 (${Math.max(1, toNum(cfg.dailyLimit, 20000))} 页/天 − 今日已结算页数)`,
       };
     case 'deepseek_official':
       return {
@@ -1865,7 +1865,7 @@ export async function testSupplierConnection(pool, {
         };
       }
       case 'aistudio_daily_quota': {
-        const dailyLimit = Math.max(1, toNum(cfg.dailyLimit, 3000));
+        const dailyLimit = Math.max(1, toNum(cfg.dailyLimit, 20000));
         const todayStart = new Date(startOfRegionDayMs(now, 'cn'));
         const { rows: holdRows } = await pool.query(
           `SELECT pricing_snapshot, official_amount_json, base_amount_json, actual_usage_json, settled_at
