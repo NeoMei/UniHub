@@ -92,7 +92,7 @@ export function defaultSupplierSeeds(region = 'cn') {
     ];
   }
 
-  // CN deployment: exact 8 real-world production suppliers + categorized templates
+  // CN deployment: exact 7 real-world production suppliers (6 LLM + 1 API)
   return [
     // ==================== 1. LLM 模型供应商 (category: 'llm', subtype: 'llm_model') ====================
     {
@@ -235,32 +235,8 @@ export function defaultSupplierSeeds(region = 'cn') {
       warnExpiryDays: 7,
     },
     {
-      slug: 'kwai-vanchin',
-      name: '快手万擎 · StreamLake (Vanchin)',
-      category: 'llm',
-      subtype: 'llm_model',
-      gatewayScope: 'llmrouter',
-      riskLevel: 'p1',
-      quotaKind: 'cash_balance',
-      unit: 'CNY',
-      collectorType: 'ledger_deduction',
-      collectorConfig: {
-        deductionMetric: 'official_amount',
-        channelNameKeywords: ['vanchin', '万擎', 'streamlake'],
-        modelIds: ['vanchin/deepseek-v4-pro', 'vanchin/deepseek-v4.1-flash-1017'],
-        exclusiveRoutes: [],
-        sharedRoutes: ['vanchin/deepseek-v4-pro', 'vanchin/deepseek-v4.1-flash-1017'],
-      },
-      subjectNote: '快手万擎企业算力账户（充值锚点 − 关联渠道实扣核减）',
-      rechargeUrl: 'https://vanchin.streamlake.ai',
-      warnThreshold: '600',
-      criticalThreshold: '200',
-      warnRunwayDays: 5,
-      criticalRunwayDays: 2,
-    },
-    {
       slug: 'zhipu-bigmodel',
-      name: '智谱 AI · BigModel 开放平台',
+      name: '智谱 AI · BigModel & Coding Plan',
       category: 'llm',
       subtype: 'llm_model',
       gatewayScope: 'llmrouter',
@@ -270,13 +246,13 @@ export function defaultSupplierSeeds(region = 'cn') {
       collectorType: 'ledger_deduction',
       collectorConfig: {
         deductionMetric: 'official_amount',
-        channelTypes: [16, 26],
+        channelTypes: [16, 26, 58],
         channelNameKeywords: ['智谱', 'zhipu', 'glm', 'bigmodel'],
         routePrefixes: ['zhipu:', 'glm:'],
         exclusiveRoutes: ['glm-5.3 (官方直连型号)'],
         sharedRoutes: ['glm-5.3-flash'],
       },
-      subjectNote: '智谱开放平台企业账户（充值锚点 − 关联渠道实扣核减）',
+      subjectNote: '智谱 Coding Plan 订阅通道与开放平台企业账户',
       rechargeUrl: 'https://open.bigmodel.cn/finance/overview',
       warnThreshold: '400',
       criticalThreshold: '120',

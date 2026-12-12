@@ -1824,6 +1824,33 @@ export async function updateSupplierAccount(pool, {
   return mapSupplierRow(updated, now);
 }
 
+export async function deleteSupplierAccount(pool, { supplierId }) {
+  if (!isUuid(supplierId)) throw new BillingError('invalid_supplier_id', 400);
+  return transaction(pool, async (db) => {
+    const { rows: [existing] } = await db.query(
+      'SELECT id, slug, name FROM supplier_accounts WHERE id = $1 FOR UPDATE',
+      [supplierId],
+    );
+    if (!existing) throw new BillingError('supplier_not_found', 404);
+
+    const { rows: [paidRow] } = await db.query(
+      'SELECT COUNT(*)::int AS paid_count FROM supplier_topup_records WHERE supplier_id = $1 AND paid_amount_minor > 0',
+      [supplierId],
+    );
+    if (Number(paidRow?.paid_count ?? 0) > 0) {
+      throw new BillingError('supplier_has_paid_records', 409);
+    }
+
+    await db.query('DELETE FROM supplier_accounts WHERE id = $1', [supplierId]);
+    return {
+      id: existing.id,
+      slug: existing.slug,
+      name: existing.name,
+      deleted: true,
+    };
+  });
+}
+
 export async function recordSupplierTopup(pool, {
   supplierId,
   operatorUserId,

@@ -57,6 +57,7 @@ const ERROR_MESSAGES = {
   invalid_alert_recipients: '请填写至少一个格式合法的告警收件邮箱。',
   probe_url_https_required: '探针地址须使用 HTTPS 协议。',
   probe_url_private_ip_blocked: '禁止探测内网保留或元数据地址。',
+  supplier_has_paid_records: '该供货商已有实付充值财务记录，为保护采购与发票台账不可直接删除，可取消勾选「启用该供货商监控」将其停用。',
   operator_required: '需要平台管理员权限。',
 };
 
@@ -116,8 +117,10 @@ function SuppliersAdminView({ session }) {
   });
 
   // Config form state
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [configForm, setConfigForm] = useState({
     name: '',
+    enabled: true,
     riskLevel: 'p1',
     collectorType: 'ledger_deduction',
     warnThreshold: '0',
@@ -415,9 +418,11 @@ function SuppliersAdminView({ session }) {
 
   async function openConfig(supplier) {
     setConfigModal(supplier);
+    setConfirmDeleteId('');
     setConfigSnapshots([]);
     setConfigForm({
       name: supplier.name,
+      enabled: supplier.enabled !== false,
       riskLevel: supplier.riskLevel,
       collectorType: supplier.collectorType,
       warnThreshold: String(supplier.warnThreshold ?? 0),
@@ -478,6 +483,7 @@ function SuppliersAdminView({ session }) {
         csrf: session.csrf,
         body: {
           name: configForm.name,
+          enabled: Boolean(configForm.enabled),
           riskLevel: configForm.riskLevel,
           collectorType: configForm.collectorType,
           collectorConfig,
@@ -488,13 +494,14 @@ function SuppliersAdminView({ session }) {
           expiresAt: configForm.expiresAt || null,
           rechargeUrl: configForm.rechargeUrl,
           subjectNote: configForm.subjectNote,
-          autoCalibrate: shouldAutoCalibrate,
+          autoCalibrate: Boolean(configForm.enabled) && shouldAutoCalibrate,
           ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
         },
       });
       const calItem = patchRes.data?.calibrationReport?.calibrated?.[0];
       const targetName = configForm.name;
       setConfigModal(null);
+      setConfirmDeleteId('');
       await loadAll(true);
       if (calItem) {
         setNotice(`已保存配置并通过接口自动校准「${targetName}」真实余量：${formatQuotaValue(calItem.latestBalance, calItem.unit)}。`);
@@ -503,6 +510,28 @@ function SuppliersAdminView({ session }) {
       }
     } catch (err) {
       setError(ERROR_MESSAGES[err?.code] || '保存供货商配置失败。');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleDeleteSupplier() {
+    if (!configModal || modalBusy) return;
+    setModalBusy(true);
+    setError('');
+    try {
+      const targetName = configModal.name;
+      await apiRequest(`/api/admin/suppliers/${configModal.id}`, {
+        method: 'DELETE',
+        csrf: session.csrf,
+      });
+      setConfigModal(null);
+      setConfirmDeleteId('');
+      await loadAll(true);
+      setNotice(`已删除未产生实付财务记录的供货商「${targetName}」。`);
+    } catch (err) {
+      setConfirmDeleteId('');
+      setError(ERROR_MESSAGES[err?.code] || '删除供货商失败。');
     } finally {
       setModalBusy(false);
     }
@@ -1260,15 +1289,58 @@ function SuppliersAdminView({ session }) {
               <input type="text" value={configForm.subjectNote} onChange={(e) => setConfigForm({ ...configForm, subjectNote: e.target.value })} />
             </label>
 
-            <div className="sup-modal-foot">
-              <button type="button" className="admin-action" onClick={() => setConfigModal(null)}>关闭</button>
-              <button type="submit" className="admin-action primary" disabled={modalBusy}>
-                {modalBusy
-                  ? '正在保存并校准…'
-                  : !['ledger_deduction', 'subscription_watch'].includes(configForm.collectorType)
-                    ? '保存并自动校准'
-                    : '保存配置'}
-              </button>
+            <label className="sup-toggle-check">
+              <input
+                type="checkbox"
+                checked={Boolean(configForm.enabled)}
+                onChange={(e) => setConfigForm({ ...configForm, enabled: e.target.checked })}
+              />
+              <span>启用该供货商额度监控与补货时机推演（停用后不再参与巡检与预警）</span>
+            </label>
+
+            <div className="sup-modal-foot-split">
+              <div className="sup-modal-foot-group">
+                {confirmDeleteId === configModal.id ? (
+                  <>
+                    <button
+                      type="button"
+                      className="admin-action sup-btn-sm sup-btn-danger-solid"
+                      disabled={modalBusy}
+                      onClick={handleDeleteSupplier}
+                    >
+                      确认删除该账户
+                    </button>
+                    <button
+                      type="button"
+                      className="admin-action sup-btn-sm"
+                      disabled={modalBusy}
+                      onClick={() => setConfirmDeleteId('')}
+                    >
+                      取消删除
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="admin-action sup-btn-sm sup-btn-danger"
+                    disabled={modalBusy}
+                    onClick={() => setConfirmDeleteId(configModal.id)}
+                  >
+                    删除供货商
+                  </button>
+                )}
+              </div>
+
+              <div className="sup-modal-foot-group">
+                <button type="button" className="admin-action" onClick={() => setConfigModal(null)}>关闭</button>
+                <button type="submit" className="admin-action primary" disabled={modalBusy}>
+                  {modalBusy
+                    ? '正在保存并校准…'
+                    : Boolean(configForm.enabled) && !['ledger_deduction', 'subscription_watch'].includes(configForm.collectorType)
+                      ? '保存并自动校准'
+                      : '保存配置'}
+                </button>
+              </div>
             </div>
           </form>
         </div>
