@@ -1,6 +1,7 @@
 import { BillingError, sendBillingError } from '../billing/errors.js';
 import { isUuid } from '../database.js';
 import {
+  batchUpdateAdminAffiliatePartnerRate,
   createPartnerWithdrawal,
   deletePartnerQrAvatar,
   findActivePartnerByCode,
@@ -20,7 +21,7 @@ import {
   savePartnerQrAvatar,
   sealReferralCookie,
   unsealReferralCookie,
-  updateAdminAffiliatePartnerStatus,
+  updateAdminAffiliatePartner,
 } from './ledger.js';
 
 export function buildReferralSetCookie(sessionKey, referralCode, secure = false) {
@@ -339,11 +340,25 @@ export function registerAffiliateRoutes(app, pool, auth, write, isPlatformOperat
   app.patch('/api/admin/affiliates/partners/:partnerId', write, async (request, reply) => {
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     try {
-      const partner = await updateAdminAffiliatePartnerStatus(pool, {
+      const partner = await updateAdminAffiliatePartner(pool, {
         partnerId: request.params.partnerId,
         status: request.body?.status,
+        commissionRateBps: request.body?.commissionRateBps,
       });
       return { partner };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/affiliates/partners/batch-rate', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      return await batchUpdateAdminAffiliatePartnerRate(pool, {
+        region,
+        currency,
+        commissionRateBps: request.body?.commissionRateBps,
+      });
     } catch (error) {
       return sendBillingError(reply, error);
     }

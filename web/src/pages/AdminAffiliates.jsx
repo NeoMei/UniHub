@@ -24,8 +24,43 @@ const ADMIN_ERRORS = {
   partner_has_clawback_arrears_reject_first: '该合伙人存在退费待抵扣欠款，请先驳回此提现单以自动冲抵欠款，再由合伙人按剩余净额重新发起提现。',
   rejection_reason_required: '请填写驳回原因，以便合伙人核对修改收款信息。',
   withdrawal_not_pending: '该提现单已被处理，请刷新列表。',
+  invalid_commission_rate: '请输入 0% ~ 100% 之间的有效提成比例（最多支持两位小数，如 10 或 12.5）。',
   operator_required: '需要平台管理员权限。',
 };
+
+const RATE_PRESET_BPS = [
+  { bps: 500, label: '5%' },
+  { bps: 800, label: '8%' },
+  { bps: 1000, label: '10%（默认统一）' },
+  { bps: 1200, label: '12%' },
+  { bps: 1500, label: '15%' },
+  { bps: 2000, label: '20%' },
+  { bps: 2500, label: '25%' },
+  { bps: 3000, label: '30%' },
+];
+
+export function formatRateBps(rateBps) {
+  const bps = Number(rateBps ?? 1000);
+  if (!Number.isFinite(bps)) return '10%';
+  const whole = Math.trunc(bps / 100);
+  const rem = Math.abs(bps % 100);
+  if (rem === 0) return `${whole}%`;
+  if (rem % 10 === 0) return `${whole}.${rem / 10}%`;
+  return `${whole}.${String(rem).padStart(2, '0')}%`;
+}
+
+function formatRateBpsInput(rateBps) {
+  return formatRateBps(rateBps).replace(/%$/, '');
+}
+
+function parsePercentToRateBps(input) {
+  const trimmed = String(input ?? '').trim().replace(/%$/, '').trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) return null;
+  const [whole, frac = ''] = trimmed.split('.');
+  const bps = Number(whole) * 100 + Number(frac.padEnd(2, '0'));
+  if (!Number.isInteger(bps) || bps < 0 || bps > 10000) return null;
+  return bps;
+}
 
 export function AdminAffiliatesPage({ session, onNavigate }) {
   return <PlatformPage session={session} onNavigate={onNavigate} view={AffiliatesAdminView} />;
@@ -45,6 +80,8 @@ function AffiliatesAdminView({ session }) {
   const [busyId, setBusyId] = useState('');
   const [previewQr, setPreviewQr] = useState(null);
   const [actionModal, setActionModal] = useState(null); // { kind: 'pay' | 'reject', withdrawal }
+  const [rateModal, setRateModal] = useState(null); // { mode: 'single' | 'batch', partner: object | null }
+  const [ratePercentInput, setRatePercentInput] = useState('10');
   const [payoutRefInput, setPayoutRefInput] = useState('');
   const [adminNoteInput, setAdminNoteInput] = useState('');
   const [copiedId, setCopiedId] = useState('');
@@ -155,13 +192,70 @@ function AffiliatesAdminView({ session }) {
     }
   }
 
+  function openPartnerRateEditor(partner) {
+    setRateModal({ mode: 'single', partner });
+    setRatePercentInput(formatRateBpsInput(partner.commissionRateBps));
+    setError('');
+    setNotice('');
+  }
+
+  function openBatchRateEditor() {
+    const defaultBps = summary?.defaultCommissionRateBps ?? 1000;
+    setRateModal({ mode: 'batch', partner: null });
+    setRatePercentInput(formatRateBpsInput(defaultBps));
+    setError('');
+    setNotice('');
+  }
+
+  async function submitRateChange(e) {
+    e.preventDefault();
+    if (!rateModal) return;
+    const parsedBps = parsePercentToRateBps(ratePercentInput);
+    if (parsedBps === null) {
+      setError(ADMIN_ERRORS.invalid_commission_rate);
+      return;
+    }
+    const targetBusyId = rateModal.mode === 'single' ? `rate:${rateModal.partner.id}` : 'rate:batch';
+    setBusyId(targetBusyId);
+    setError('');
+    setNotice('');
+    try {
+      if (rateModal.mode === 'single') {
+        await apiRequest(`/api/admin/affiliates/partners/${rateModal.partner.id}`, {
+          method: 'PATCH',
+          csrf: session.csrf,
+          body: { commissionRateBps: parsedBps },
+        });
+        setNotice(
+          `已将代理商 ${rateModal.partner.user.name || rateModal.partner.referralCode}（${rateModal.partner.referralCode}）的提成率调整为 ${formatRateBps(parsedBps)}。`,
+        );
+      } else {
+        const res = await apiRequest('/api/admin/affiliates/partners/batch-rate', {
+          method: 'POST',
+          csrf: session.csrf,
+          body: { commissionRateBps: parsedBps },
+        });
+        setNotice(
+          `已将全部 ${res.data?.updatedCount ?? partners.length} 位代理商提成率统一设置为 ${formatRateBps(parsedBps)}。`,
+        );
+      }
+      setRateModal(null);
+      await loadData();
+    } catch (err) {
+      setError(ADMIN_ERRORS[err?.code] || '保存提成率失败，请检查输入后重试。');
+    } finally {
+      setBusyId('');
+    }
+  }
+
   const currency = summary?.currency || session.currency || 'CNY';
+  const defaultRateBps = summary?.defaultCommissionRateBps ?? 1000;
 
   return (
     <div className="admin-page ops-page">
       <Header
         title="分销与提现管理"
-        description="核对分销合伙人提现申请、扫码/手动打款结单，以及审计全站 10% 现金充值分账与退费冲销流水"
+        description="核对分销合伙人提现申请、按代理商灵活调整提成率（默认统一 10%），以及审计全站现金充值分账与退费冲销流水"
       >
         <button type="button" className="admin-action" onClick={loadData}>
           刷新数据
@@ -182,9 +276,15 @@ function AffiliatesAdminView({ session }) {
           </div>
 
           <div className="ops-metric">
-            <span>分销合伙人与归因用户</span>
+            <span>分销合伙人与提成策略</span>
             <strong>{summary.partnerCount} 位合伙人</strong>
-            <small>累计注册绑定 {summary.referredUserCount} 位新用户</small>
+            <small>
+              默认统一 {formatRateBps(defaultRateBps)}
+              {summary.customRatePartnerCount > 0
+                ? `（${summary.customRatePartnerCount} 位定制比例）`
+                : '（当前全员统一）'}{' '}
+              · 绑定 {summary.referredUserCount} 人
+            </small>
           </div>
 
           <div className="ops-metric">
@@ -447,18 +547,109 @@ function AffiliatesAdminView({ session }) {
         </Panel>
       )}
 
+      {tab === 'partners' && rateModal && (
+        <Panel
+          title={
+            rateModal.mode === 'single'
+              ? `调整代理商提成率 · ${rateModal.partner.user.name || '未命名'}（${rateModal.partner.referralCode}）`
+              : '批量统一全部代理商提成率'
+          }
+          note={
+            rateModal.mode === 'single'
+              ? `当前提成率：${formatRateBps(rateModal.partner.commissionRateBps)}（平台默认统一 ${formatRateBps(defaultRateBps)}）。新提成率保存后对后续新产生的个人现金充值订单立即生效；历史已生成订单及退费冲销仍按原订单锁定的比例核算。`
+              : `将当前账区全部 ${partners.length} 位已开通代理商的提成率统一设置为指定比例（新开通代理商默认仍为 ${formatRateBps(defaultRateBps)}）。仅影响后续新充值订单，不改变历史已入账账单。`
+          }
+        >
+          <form onSubmit={submitRateChange} className="space-y-3 py-2">
+            <div>
+              <span className="block text-xs font-semibold text-[#142B35]">常用提成比例快捷选择</span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {RATE_PRESET_BPS.map((preset) => {
+                  const active = parsePercentToRateBps(ratePercentInput) === preset.bps;
+                  return (
+                    <button
+                      key={preset.bps}
+                      type="button"
+                      onClick={() => setRatePercentInput(formatRateBpsInput(preset.bps))}
+                      className={active ? 'admin-action primary' : 'admin-action'}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="max-w-xs">
+              <label htmlFor="admin-partner-rate-input" className="block text-xs font-semibold text-[#142B35]">
+                自定义提成百分比（0 ~ 100%，最多支持两位小数）
+              </label>
+              <div className="mt-1 flex items-center gap-2">
+                <input
+                  id="admin-partner-rate-input"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={ratePercentInput}
+                  onChange={(e) => setRatePercentInput(e.target.value)}
+                  placeholder="如 10 或 12.5"
+                  className="w-full rounded-lg border border-[#DEE8EC] bg-white px-3 py-2 text-sm text-[#142B35]"
+                />
+                <span className="text-sm font-bold text-[#142B35]">%</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={busyId.startsWith('rate:')}
+                className="admin-action primary"
+              >
+                {busyId.startsWith('rate:')
+                  ? '正在保存...'
+                  : rateModal.mode === 'single'
+                    ? '保存代理商提成率'
+                    : '确认统一更新全部代理商'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRateModal(null)}
+                className="admin-action"
+              >
+                取消
+              </button>
+            </div>
+          </form>
+        </Panel>
+      )}
+
       {tab === 'partners' && (
-        <Panel title="分销合伙人名录" note="管理所有已开通合伙人的推广规模、资金四桶余额与资格状态">
+        <Panel
+          title="分销合伙人名录"
+          note={`新开通代理商默认统一执行 ${formatRateBps(defaultRateBps)} 提成率，支持按单个代理商独立调整分成比例`}
+          action={
+            partners.length > 0 ? (
+              <button
+                type="button"
+                onClick={openBatchRateEditor}
+                className="admin-action"
+              >
+                统一设置全部提成率
+              </button>
+            ) : null
+          }
+        >
           {loading ? (
             <p className="ops-state">正在读取合伙人列表…</p>
           ) : partners.length === 0 ? (
             <p className="ops-state">暂无已注册开通的分销合伙人。</p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[860px] text-left text-sm">
+              <table className="w-full min-w-[940px] text-left text-sm">
                 <thead>
                   <tr className="border-b border-[#DEE8EC] text-xs font-semibold text-[#536D77]">
                     <th className="py-2.5 pr-3">合伙人 / 分销码</th>
+                    <th className="py-2.5 pr-3">提成比例</th>
                     <th className="py-2.5 pr-3">绑定用户 / 净充值额</th>
                     <th className="py-2.5 pr-3">待结算（7天）</th>
                     <th className="py-2.5 pr-3">可提现 / 提现中</th>
@@ -468,51 +659,80 @@ function AffiliatesAdminView({ session }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFF4F6]">
-                  {partners.map((p) => (
-                    <tr key={p.id}>
-                      <td className="py-3 pr-3 text-xs">
-                        <div className="font-semibold text-[#142B35]">
-                          {p.user.name || '未命名'}{' '}
-                          <code className="rounded bg-[#F3F8FA] px-1.5 py-0.5 text-[#087F8C]">{p.referralCode}</code>
-                        </div>
-                        <div className="text-[#536D77]">{p.user.email || p.user.phone || p.user.id}</div>
-                      </td>
-                      <td className="py-3 pr-3 text-xs">
-                        <div className="font-semibold text-[#142B35]">{p.referredUsers} 人</div>
-                        <div className="text-[#536D77]">净充值 {formatMoney(p.netRechargeVolumeMinor, p.currency)}</div>
-                      </td>
-                      <td className="py-3 pr-3 text-xs font-medium text-[#142B35]">
-                        {formatMoney(p.pendingMinor, p.currency)}
-                      </td>
-                      <td className="py-3 pr-3 text-xs">
-                        <div className="font-bold text-[#087F8C]">{formatMoney(p.availableMinor, p.currency)}</div>
-                        <div className="text-[#536D77]">锁定中 {formatMoney(p.withdrawingMinor, p.currency)}</div>
-                      </td>
-                      <td className="py-3 pr-3 text-xs">
-                        <div className="text-[#142B35]">已打款 {formatMoney(p.totalWithdrawnMinor, p.currency)}</div>
-                        {BigInt(p.arrearsMinor) > 0n && (
-                          <div className="font-semibold text-red-700">
-                            待抵扣 {formatMoney(p.arrearsMinor, p.currency)}
+                  {partners.map((p) => {
+                    const isCustomRate = Number(p.commissionRateBps) !== defaultRateBps;
+                    return (
+                      <tr key={p.id}>
+                        <td className="py-3 pr-3 text-xs">
+                          <div className="font-semibold text-[#142B35]">
+                            {p.user.name || '未命名'}{' '}
+                            <code className="rounded bg-[#F3F8FA] px-1.5 py-0.5 text-[#087F8C]">{p.referralCode}</code>
                           </div>
-                        )}
-                      </td>
-                      <td className="py-3 pr-3 text-xs">
-                        <span className={`ops-badge ${p.status === 'suspended' ? 'warn' : ''}`}>
-                          {p.status === 'active' ? '正常' : '已暂停'}
-                        </span>
-                      </td>
-                      <td className="py-3 text-xs">
-                        <button
-                          type="button"
-                          disabled={busyId === p.id}
-                          onClick={() => togglePartnerStatus(p)}
-                          className="admin-action"
-                        >
-                          {p.status === 'active' ? '暂停资格' : '恢复资格'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                          <div className="text-[#536D77]">{p.user.email || p.user.phone || p.user.id}</div>
+                        </td>
+                        <td className="py-3 pr-3 text-xs">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-sm font-bold text-[#087F8C]">
+                              {formatRateBps(p.commissionRateBps)}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                isCustomRate
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : 'bg-[#F3F8FA] text-[#536D77]'
+                              }`}
+                            >
+                              {isCustomRate ? '定制' : '默认'}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3 text-xs">
+                          <div className="font-semibold text-[#142B35]">{p.referredUsers} 人</div>
+                          <div className="text-[#536D77]">净充值 {formatMoney(p.netRechargeVolumeMinor, p.currency)}</div>
+                        </td>
+                        <td className="py-3 pr-3 text-xs font-medium text-[#142B35]">
+                          {formatMoney(p.pendingMinor, p.currency)}
+                        </td>
+                        <td className="py-3 pr-3 text-xs">
+                          <div className="font-bold text-[#087F8C]">{formatMoney(p.availableMinor, p.currency)}</div>
+                          <div className="text-[#536D77]">锁定中 {formatMoney(p.withdrawingMinor, p.currency)}</div>
+                        </td>
+                        <td className="py-3 pr-3 text-xs">
+                          <div className="text-[#142B35]">已打款 {formatMoney(p.totalWithdrawnMinor, p.currency)}</div>
+                          {BigInt(p.arrearsMinor) > 0n && (
+                            <div className="font-semibold text-red-700">
+                              待抵扣 {formatMoney(p.arrearsMinor, p.currency)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 pr-3 text-xs">
+                          <span className={`ops-badge ${p.status === 'suspended' ? 'warn' : ''}`}>
+                            {p.status === 'active' ? '正常' : '已暂停'}
+                          </span>
+                        </td>
+                        <td className="py-3 text-xs">
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyId === `rate:${p.id}`}
+                              onClick={() => openPartnerRateEditor(p)}
+                              className="admin-action"
+                            >
+                              调整提成率
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === p.id}
+                              onClick={() => togglePartnerStatus(p)}
+                              className="admin-action"
+                            >
+                              {p.status === 'active' ? '暂停资格' : '恢复资格'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -523,7 +743,7 @@ function AffiliatesAdminView({ session }) {
       {tab === 'commissions' && (
         <Panel
           title="全站分销账单与退费冲销流水"
-          note="逐笔核对个人现金充值 10% 分佣、7 天冻结解冻时间与退费自动冲销金额"
+          note="逐笔核对个人现金充值按订单锁定提成率分佣、7 天冻结解冻时间与退费自动冲销金额"
           action={
             <div className="flex flex-wrap gap-1.5">
               {[
@@ -590,6 +810,7 @@ function AffiliatesAdminView({ session }) {
                       </td>
                       <td className="py-3 pr-3 text-xs">
                         <div className="font-bold text-[#087F8C]">{formatMoney(c.effectiveCommissionMinor, c.currency)}</div>
+                        <div className="text-[11px] text-[#536D77]">比例 {formatRateBps(c.rateBps)}</div>
                         {BigInt(c.reversedCommissionMinor) > 0n && (
                           <div className="text-orange-700">
                             已冲销 -{formatMoney(c.reversedCommissionMinor, c.currency)}

@@ -262,8 +262,9 @@
 | `GET` | `/api/admin/affiliates/withdrawals/:id/qr` | `Platform Op` | 读取提现单锁定的微信/支付宝收款二维码快照图片（`image/png`） |
 | `POST` | `/api/admin/affiliates/withdrawals/:id/mark-paid` | `Platform Op + CSRF` | 管理员线下扫码/转账后登记打款完成（记录转账单号 `payoutReference` 与备注；若合伙人存在未清退费欠款则自动 409 拦截） |
 | `POST` | `/api/admin/affiliates/withdrawals/:id/reject` | `Platform Op + CSRF` | 驳回提现申请（必填原因 `adminNote`，锁定金额自动优先冲抵合伙人退费欠款后退回净可提现余额） |
-| `GET` | `/api/admin/affiliates/partners` | `Platform Op` | 查询全部合伙人列表、绑定人数、净充值业绩与账本余额 |
-| `PATCH` | `/api/admin/affiliates/partners/:id` | `Platform Op + CSRF` | 冻结（`suspended`）或恢复（`active`）合伙人资格 |
+| `GET` | `/api/admin/affiliates/partners` | `Platform Op` | 查询全部合伙人列表、提成比例（`commissionRateBps`）、绑定人数、净充值业绩与账本余额 |
+| `PATCH` | `/api/admin/affiliates/partners/:id` | `Platform Op + CSRF` | 按单个代理商调整提成比例（`commissionRateBps`，`0`~`10000` 基点，默认统一 `1000` 即 `10%`）或冻结（`suspended`）/恢复（`active`）资格 |
+| `POST` | `/api/admin/affiliates/partners/batch-rate` | `Platform Op + CSRF` | 批量统一设置当前账区全部已开通代理商的提成比例（`commissionRateBps`） |
 | `GET` | `/api/admin/affiliates/commissions` | `Platform Op` | 查询全平台分销佣金流水（含来源产品 `sourceAppName`、渠道单号、退费冲正金额与解冻状态） |
 
 ---

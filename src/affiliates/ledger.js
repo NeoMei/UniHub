@@ -1193,6 +1193,7 @@ export async function readAdminAffiliateSummary(pool, { region, currency }) {
   const { rows: [summary] } = await pool.query(
     `SELECT
        (SELECT count(*)::int FROM affiliate_partners WHERE region = $1 AND currency = $2) AS partner_count,
+       (SELECT count(*)::int FROM affiliate_partners WHERE region = $1 AND currency = $2 AND commission_rate_bps <> $3) AS custom_rate_partner_count,
        (SELECT count(*)::int FROM affiliate_referrals r
         JOIN affiliate_partners p ON p.id = r.partner_id
         WHERE p.region = $1 AND p.currency = $2) AS referred_user_count,
@@ -1208,13 +1209,15 @@ export async function readAdminAffiliateSummary(pool, { region, currency }) {
         WHERE region = $1 AND currency = $2), 0)::bigint AS total_withdrawn_minor,
        COALESCE((SELECT sum(arrears_minor) FROM affiliate_partners
         WHERE region = $1 AND currency = $2), 0)::bigint AS total_arrears_minor`,
-    [region, currency],
+    [region, currency, DEFAULT_COMMISSION_RATE_BPS],
   );
 
   return {
     region,
     currency,
+    defaultCommissionRateBps: DEFAULT_COMMISSION_RATE_BPS,
     partnerCount: summary?.partner_count ?? 0,
+    customRatePartnerCount: summary?.custom_rate_partner_count ?? 0,
     referredUserCount: summary?.referred_user_count ?? 0,
     pendingWithdrawalCount: summary?.pending_withdrawal_count ?? 0,
     pendingWithdrawalMinor: (summary?.pending_withdrawal_minor ?? 0n).toString(),
@@ -1470,24 +1473,78 @@ export async function listAdminAffiliatePartners(pool, { limit = 100 } = {}) {
   }));
 }
 
-export async function updateAdminAffiliatePartnerStatus(pool, { partnerId, status }) {
-  if (!isUuid(partnerId) || !['active', 'suspended'].includes(status)) {
+function assertValidCommissionRateBps(rateBps) {
+  if (
+    typeof rateBps !== 'number'
+    || !Number.isInteger(rateBps)
+    || rateBps < 0
+    || rateBps > 10000
+  ) {
+    throw new BillingError('invalid_commission_rate', 400);
+  }
+  return rateBps;
+}
+
+export async function updateAdminAffiliatePartner(pool, {
+  partnerId,
+  status,
+  commissionRateBps,
+}) {
+  if (!isUuid(partnerId)) {
+    throw new BillingError('invalid_partner', 400);
+  }
+  const hasStatus = status !== undefined;
+  const hasRate = commissionRateBps !== undefined;
+  if (!hasStatus && !hasRate) {
+    throw new BillingError('invalid_partner_update', 400);
+  }
+  if (hasStatus && !['active', 'suspended'].includes(status)) {
     throw new BillingError('invalid_partner_status', 400);
   }
+  const nextRateBps = hasRate ? assertValidCommissionRateBps(commissionRateBps) : null;
+
   const { rows: [updated] } = await pool.query(
     `UPDATE affiliate_partners
-     SET status = $2, updated_at = statement_timestamp()
+     SET status = COALESCE($2, status),
+         commission_rate_bps = COALESCE($3, commission_rate_bps),
+         updated_at = statement_timestamp()
      WHERE id = $1
-     RETURNING id, user_id, referral_code, status, updated_at`,
-    [partnerId, status],
+     RETURNING id, user_id, referral_code, commission_rate_bps, status, updated_at`,
+    [partnerId, hasStatus ? status : null, nextRateBps],
   );
   if (!updated) throw new BillingError('partner_not_found', 404);
   return {
     id: updated.id,
     userId: updated.user_id,
     referralCode: updated.referral_code,
+    commissionRateBps: Number(updated.commission_rate_bps),
     status: updated.status,
     updatedAt: updated.updated_at,
+  };
+}
+
+export async function updateAdminAffiliatePartnerStatus(pool, { partnerId, status }) {
+  if (!isUuid(partnerId) || !['active', 'suspended'].includes(status)) {
+    throw new BillingError('invalid_partner_status', 400);
+  }
+  return updateAdminAffiliatePartner(pool, { partnerId, status });
+}
+
+export async function batchUpdateAdminAffiliatePartnerRate(pool, {
+  region,
+  currency,
+  commissionRateBps,
+}) {
+  const nextRateBps = assertValidCommissionRateBps(commissionRateBps);
+  const { rowCount } = await pool.query(
+    `UPDATE affiliate_partners
+     SET commission_rate_bps = $3, updated_at = statement_timestamp()
+     WHERE region = $1 AND currency = $2`,
+    [region, currency, nextRateBps],
+  );
+  return {
+    updatedCount: rowCount ?? 0,
+    commissionRateBps: nextRateBps,
   };
 }
 

@@ -372,6 +372,26 @@ function createAffiliateMemoryPool({ region = 'cn', currency = 'CNY' } = {}) {
       p.updated_at = nowDate().toISOString();
       return { rows: [{ ...p }], rowCount: 1 };
     }
+    if (sql.startsWith('UPDATE affiliate_partners SET status = COALESCE($2, status)')) {
+      const p = partners.get(params[0]);
+      if (!p) return { rows: [], rowCount: 0 };
+      if (params[1] !== null && params[1] !== undefined) p.status = params[1];
+      if (params[2] !== null && params[2] !== undefined) p.commission_rate_bps = Number(params[2]);
+      p.updated_at = nowDate().toISOString();
+      return { rows: [{ ...p }], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE affiliate_partners SET commission_rate_bps = $3')) {
+      const [reg, curr, rateBps] = params;
+      let count = 0;
+      for (const p of partners.values()) {
+        if (p.region === reg && p.currency === curr) {
+          p.commission_rate_bps = Number(rateBps);
+          p.updated_at = nowDate().toISOString();
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
     if (sql.startsWith('UPDATE affiliate_partners SET status = $2')) {
       const p = partners.get(params[0]);
       if (!p) return { rows: [], rowCount: 0 };
@@ -761,10 +781,13 @@ function createAffiliateMemoryPool({ region = 'cn', currency = 'CNY' } = {}) {
     }
     if (sql.includes('AS partner_count') && sql.includes('AS pending_withdrawal_count')) {
       const pList = [...partners.values()].filter((p) => p.region === params[0] && p.currency === params[1]);
+      const defaultBps = Number(params[2] ?? 1000);
+      const customRateCount = pList.filter((p) => Number(p.commission_rate_bps) !== defaultBps).length;
       const pendingWds = [...withdrawals.values()].filter((w) => w.status === 'pending');
       return {
         rows: [{
           partner_count: pList.length,
+          custom_rate_partner_count: customRateCount,
           referred_user_count: referrals.size,
           pending_withdrawal_count: pendingWds.length,
           pending_withdrawal_minor: pendingWds.reduce((acc, w) => acc + BigInt(w.amount_minor), 0n),
@@ -1518,12 +1541,95 @@ test('Fastify 分销路由、客户端原生注册分销码归因与 SSR 页面�
   // 6. Admin endpoints enforce operator_required for normal users and succeed for platform operators
   const forbiddenAdmin = await app.inject({ method: 'GET', url: '/api/admin/affiliates/summary' });
   assert.equal(forbiddenAdmin.statusCode, 403);
+  const [onlyPartner] = [...pool.state.partners.values()];
+  const forbiddenPatch = await app.inject({
+    method: 'PATCH',
+    url: `/api/admin/affiliates/partners/${onlyPartner.id}`,
+    headers: { 'x-csrf-token': currentAuth.csrf },
+    payload: { commissionRateBps: 1500 },
+  });
+  assert.equal(forbiddenPatch.statusCode, 403);
+  const forbiddenBatch = await app.inject({
+    method: 'POST',
+    url: '/api/admin/affiliates/partners/batch-rate',
+    headers: { 'x-csrf-token': currentAuth.csrf },
+    payload: { commissionRateBps: 1000 },
+  });
+  assert.equal(forbiddenBatch.statusCode, 403);
 
   currentAuth = { userId: opUser.id, subject: 'op-sub', issuer: issuer.href, csrf: 'op-csrf' };
   const adminSummary = await app.inject({ method: 'GET', url: '/api/admin/affiliates/summary' });
   assert.equal(adminSummary.statusCode, 200);
   assert.equal(adminSummary.json().partnerCount, 1);
+  assert.equal(adminSummary.json().defaultCommissionRateBps, 1000);
+  assert.equal(adminSummary.json().customRatePartnerCount, 0);
   assert.equal(adminSummary.json().referredUserCount, 2);
+
+  // 6b. Per-partner commission rate validation & adjustment (e.g. 12.5% = 1250 bps), snapshot isolation on historical refunds, and batch unification to 10%
+  for (const badPayload of [
+    {},
+    { commissionRateBps: -1 },
+    { commissionRateBps: 10001 },
+    { commissionRateBps: 12.5 },
+    { commissionRateBps: '1500' },
+  ]) {
+    const badRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/affiliates/partners/${onlyPartner.id}`,
+      headers: { 'x-csrf-token': 'op-csrf' },
+      payload: badPayload,
+    });
+    assert.equal(badRes.statusCode, 400);
+  }
+
+  const adjustRateRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/admin/affiliates/partners/${onlyPartner.id}`,
+    headers: { 'x-csrf-token': 'op-csrf' },
+    payload: { commissionRateBps: 1250 }, // 12.5%
+  });
+  assert.equal(adjustRateRes.statusCode, 200);
+  assert.equal(adjustRateRes.json().partner.commissionRateBps, 1250);
+  assert.equal(adjustRateRes.json().partner.status, 'active');
+
+  const summaryAfterCustom = await app.inject({ method: 'GET', url: '/api/admin/affiliates/summary' });
+  assert.equal(summaryAfterCustom.json().customRatePartnerCount, 1);
+
+  // New order after adjusting partner rate to 12.5% earns 12.5% (10000 minor * 12.5% = 1250 minor)
+  const customRateOrder = pool.seedPaymentOrder({
+    id: randomUUID(),
+    account_id: referredPersonalAcc.id,
+    initiator_user_id: referredUserId,
+    amount_minor: '10000',
+    device_app_id: deviceAppId,
+  });
+  const customComm = await recordAffiliateCommissionOnPayment(pool, customRateOrder);
+  assert.equal(customComm.rate_bps, 1250);
+  assert.equal(customComm.effective_commission_minor, '1250');
+
+  // Historical 10% order (knowispCheckoutOrder: 15000 minor @ 1000 bps -> 1500 minor) partial refund of 5000 minor still claws back at 10% (500 minor, NOT 625 minor!)
+  const oldOrderRefund = await reverseAffiliateCommissionOnRefund(pool, {
+    paymentOrderId: knowispCheckoutOrder.id,
+    refundAmountMinor: 5000n,
+    idempotencyKey: 'refund-old-10pct-order',
+  });
+  assert.equal(oldOrderRefund.clawbackMinor, 500n);
+  assert.equal(oldOrderRefund.commission.effective_commission_minor, '1000');
+
+  const ledgerAuditAfterRateChange = await reconcileAffiliateLedgers(pool, { region: 'cn', currency: 'CNY' });
+  assert.deepEqual(ledgerAuditAfterRateChange.affiliateMismatches, []);
+
+  // Batch unify back to 10% (1000 bps)
+  const batchUnifyRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/affiliates/partners/batch-rate',
+    headers: { 'x-csrf-token': 'op-csrf' },
+    payload: { commissionRateBps: 1000 },
+  });
+  assert.equal(batchUnifyRes.statusCode, 200);
+  assert.deepEqual(batchUnifyRes.json(), { updatedCount: 1, commissionRateBps: 1000 });
+  const summaryAfterUnify = await app.inject({ method: 'GET', url: '/api/admin/affiliates/summary' });
+  assert.equal(summaryAfterUnify.json().customRatePartnerCount, 0);
 
   // 7. Web SSR rendering of /login (SSO switchUrl), /register, /partner, /console/partner, /admin/affiliates has ZERO inline styles (CSP clean)
   const webSsoLoginHtml = renderLoginForm({
@@ -1568,7 +1674,12 @@ test('Fastify 分销路由、客户端原生注册分销码归因与 SSR 页面�
     { session: null, publicApps: ecosystemApps, regionInfo: { region: 'cn', currency: 'CNY' } },
     new URL('https://unihub.quukk.com/partner'),
   );
+  assert.match(publicPartnerHtml, /一旦锁定用户，终身分成/);
   assert.match(publicPartnerHtml, /10% 现金充值返佣/);
+  assert.match(publicPartnerHtml, /六大代理政策条款，规则清晰透明/);
+  assert.match(publicPartnerHtml, /计佣范围与合规边界说明/);
+  assert.match(publicPartnerHtml, /企业账户充值、团队席位采购与他人代充不计佣/);
+  assert.match(publicPartnerHtml, /历史已注册老用户不支持事后补绑或改绑/);
   assert.match(publicPartnerHtml, /SuperWagie/);
   assert.match(publicPartnerHtml, /AgentWiki/);
   assert.match(publicPartnerHtml, /招投标信息查询/);
@@ -1815,12 +1926,13 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
     if (req.headers['x-csrf-token'] !== req.auth.csrf) return reply.code(403).send({ error: 'invalid_request' });
   };
 
+  let operatorMode = false;
   registerAffiliateRoutes(
     app,
     pool,
     { preHandler: requireAuth },
     { preHandler: [requireAuth, verifyCsrf] },
-    () => false,
+    () => operatorMode,
     {
       get origin() { return originUrl; },
       sessionKey: randomBytes(32),
@@ -1870,7 +1982,9 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
     const shell = `<div id="root" class="spa-rendered">${markup}</div><template id="portal-data">${json}</template>`;
     return reply.type('text/html; charset=utf-8').send(webIndex.replace('<div id="root"></div>', () => shell));
   };
+  app.get('/partner', renderConsoleShell);
   app.get('/console/*', renderConsoleShell);
+  app.get('/admin/*', renderConsoleShell);
 
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   originUrl = new URL(address);
@@ -1901,7 +2015,13 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
     });
   });
 
-  await page.goto(`${address}/console/partner`, { waitUntil: 'networkidle' });
+  await page.goto(`${address}/partner`, { waitUntil: 'networkidle' });
+  const adHero = page.getByTestId('partner-ad-hero');
+  await adHero.waitFor({ state: 'visible' });
+  assert.match(await adHero.locator('h1').textContent(), /一旦锁定用户，终身分成/);
+  assert.ok(await page.getByRole('heading', { name: '六大代理政策条款，规则清晰透明' }).isVisible());
+  assert.ok(await page.getByRole('heading', { name: /计佣范围与合规边界说明/ }).isVisible());
+  await adHero.getByRole('link', { name: '进入分销合伙人后台' }).click();
   await page.locator('h1', { hasText: '开通 UniHub 分销合伙人' }).waitFor({ state: 'visible' });
 
   // 1. Keystroke-by-keystroke typing must retain every single character without resetting!
@@ -2242,6 +2362,37 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
     }
     assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
   }
+
+  // 11. Admin /admin/affiliates per-partner commission rate adjustment & batch unification to 10% in real Chromium under strict CSP
+  await page.setViewportSize({ width: 1440, height: 900 });
+  operatorMode = true;
+  sessionPayload.isPlatformOperator = true;
+  await page.goto(address + '/admin/affiliates', { waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: /合伙人列表/ }).click();
+  await page.getByText('默认').first().waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: '调整提成率' }).click();
+  const rateInput = page.locator('#admin-partner-rate-input');
+  await rateInput.waitFor({ state: 'visible' });
+  assert.equal(await rateInput.inputValue(), '10');
+  await rateInput.fill('12.5');
+  await page.getByRole('button', { name: '保存代理商提成率' }).click();
+  await page.getByText(/提成率调整为 12\.5%/).waitFor({ state: 'visible' });
+  assert.ok(await page.getByText('定制', { exact: true }).isVisible());
+  assert.ok(await page.getByText(/1 位定制比例/).isVisible());
+
+  // Partner console dynamically reflects the customized 12.5% commission rate
+  await page.goto(address + '/console/partner', { waitUntil: 'networkidle' });
+  await page.getByText(/个人现金充值享 12\.5% 长期返佣/).waitFor({ state: 'visible' });
+  await page.getByText('12.5% 长期返佣').first().waitFor({ state: 'visible' });
+
+  // Admin batch-unifies all partners back to 10%
+  await page.goto(address + '/admin/affiliates', { waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: /合伙人列表/ }).click();
+  await page.getByRole('button', { name: '统一设置全部提成率' }).click();
+  await page.getByRole('button', { name: '10%（默认统一）' }).click();
+  await page.getByRole('button', { name: '确认统一更新全部代理商' }).click();
+  await page.getByText(/统一设置为 10%/).waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
   // Mobile 390px viewport check: zero horizontal overflow with ConnectedAppSwitcher cards
   await page.setViewportSize({ width: 390, height: 844 });
