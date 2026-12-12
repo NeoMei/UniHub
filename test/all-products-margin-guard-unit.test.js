@@ -123,6 +123,16 @@ function resolveInfraMinor(appName, tierId, productType, isUs, months, credits) 
     }
     return table[tierId];
   }
+  if (appName === 'Knowisp') {
+    const table = isUs
+      ? { plus: 65, pro: 140, ent: 230, pack_1000: 3, pack_5000: 12, pack_20000: 45, ent_pack_30000: 65 }
+      : { plus: 440, pro: 950, ent: 1550, pack_1000: 20, pack_5000: 80, pack_20000: 300, ent_pack_30000: 450 };
+    if (productType === 'membership') {
+      const key = tierId.startsWith('plus') ? 'plus' : tierId.startsWith('pro') ? 'pro' : 'ent';
+      return table[key] * months;
+    }
+    return table[tierId];
+  }
   if (appName === 'AgentsBB') {
     const table = isUs
       ? { plus: 60, pro: 130, ent: 220, pack_1000: 3, pack_5000: 12, pack_20000: 45, ent_pack_30000: 65 }
@@ -156,7 +166,6 @@ function resolveInfraMinor(appName, tierId, productType, isUs, months, credits) 
 
 test('all 9 UniHub-integrated products enforce >= 200% full-cost net profit margin across CN and US', async () => {
   const operatorUserId = randomUUID();
-  const ROUTE_ONLY_APPS = new Set(['Knowisp']);
 
   for (const [region, currency, isUs] of [['cn', 'CNY', false], ['us', 'USD', true]]) {
     const cap = createCapturingSeedPool();
@@ -193,7 +202,6 @@ test('all 9 UniHub-integrated products enforce >= 200% full-cost net profit marg
         }
 
         const cards = cap.commerceByAppKind.get(`${app.id}:${accountKind}`) ?? [];
-        if (ROUTE_ONLY_APPS.has(app.name) && cards.length === 0) continue;
         assert.ok(cards.length > 0, `${app.name} (${region}/${accountKind}) must publish product cards`);
 
         const minMultiplier = Math.min(...routeBundle.routes.map((r) => Number(r.unihubMultiplier)));
