@@ -264,7 +264,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
 
   return (
     <div className="space-y-6">
-      <HandoffActions handoff={handoff} />
+      <HandoffActions handoff={handoff} onNavigate={onNavigate} />
       <h1 className="text-xl font-bold text-[#142B35]">现金钱包与充值</h1>
       {statusMsg && <StatusAlert message={statusMsg.text} tone={statusMsg.tone} onClose={() => setStatusMsg(null)} />}
 
@@ -574,7 +574,7 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
 
   return (
     <div className="space-y-6">
-      <HandoffActions handoff={handoff} />
+      <HandoffActions handoff={handoff} onNavigate={onNavigate} />
       <div>
         <h1 className="text-xl font-bold text-[#142B35]">应用商店与订阅升级</h1>
         <p className="mt-1 text-sm text-[#142B35]/70">展示当前生效商品版本快照，绝不混入未上架草稿</p>
@@ -762,8 +762,8 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
   );
 }
 
-export function ModelsPage({ session, publicApps }) {
-  const [appId, setAppId] = usePreferredAppId(publicApps);
+export function ModelsPage({ session, publicApps, handoff, onNavigate }) {
+  const [appId, setAppId] = usePreferredAppId(publicApps, handoff?.appId);
   const [request, setRequest] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const accountId = session.activeAccountId;
@@ -782,6 +782,7 @@ export function ModelsPage({ session, publicApps }) {
 
   return (
     <div className="space-y-6">
+      <HandoffActions handoff={handoff} onNavigate={onNavigate} />
       <div>
         <h1 className="text-xl font-bold text-[#142B35]">同源模型目录</h1>
         <p className="mt-1 text-sm text-[#142B35]/70">按当前付款账户、地区、企业应用席位与生效售价版本实时解析，与网关校验保持完全一致</p>
@@ -790,6 +791,7 @@ export function ModelsPage({ session, publicApps }) {
         apps={publicApps}
         value={appId}
         onChange={setAppId}
+        disabled={Boolean(handoff)}
         label="选择接入应用"
         hint="点击任意接入应用查看该应用下可用的模型路由与积分费率"
       />
@@ -820,7 +822,7 @@ export function ModelsPage({ session, publicApps }) {
   );
 }
 
-export function KeysPage({ session, publicApps, handoff }) {
+export function KeysPage({ session, publicApps, handoff, onNavigate }) {
   const freeEnterprise = session.activeAccount?.kind === 'enterprise' && session.activeAccount?.accessTier === 'free';
   const [appId, setAppId] = usePreferredAppId(publicApps, handoff?.appId);
   const [keys, setKeys] = useState([]);
@@ -889,7 +891,7 @@ export function KeysPage({ session, publicApps, handoff }) {
 
   return (
     <div className="space-y-6">
-      <HandoffActions handoff={handoff} />
+      <HandoffActions handoff={handoff} onNavigate={onNavigate} />
       <div>
         <h1 className="text-xl font-bold text-[#142B35]">统一 API Key 管理</h1>
         <p className="mt-1 text-sm text-[#142B35]/70">按所选接入应用的模型目录与席位权限边界独立签发、轮换与吊销密钥</p>
