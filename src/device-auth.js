@@ -177,6 +177,70 @@ async function exchangeDevice(pool, deviceAppId, deviceCode) {
   });
 }
 
+async function exchangeDeviceForApp(pool, sessionKey, grant, targetAppId) {
+  return transaction(pool, async db => {
+    await db.query('SELECT pg_advisory_xact_lock(46028, 9)');
+    await db.query('DELETE FROM device_authorizations WHERE expires_at <= statement_timestamp()');
+    const sourceHash = createHmac('sha256', sessionKey)
+      .update(`device-exchange:${grant.grantId}:${targetAppId}`)
+      .digest();
+    const { rows: [limits] } = await db.query(`
+      SELECT (SELECT count(*) FROM device_authorizations
+        WHERE source_hash = $1 AND created_at > statement_timestamp() - interval '1 minute') >= 30 AS full`,
+    [sourceHash]);
+    if (limits?.full) return { error: 'slow_down' };
+
+    // Membership writers lock the account first. Re-read source grant eligibility after acquiring that lock.
+    await db.query('SELECT id FROM accounts WHERE id = $1 FOR SHARE', [grant.accountId]);
+    const { rows: [live] } = await db.query(`
+      SELECT d.id, s.id AS "sessionId", i.user_id AS "userId",
+        LEAST(s.expires_at, d.expires_at, statement_timestamp() + interval '8 hours') AS "expiresAt",
+        COALESCE(d.profile_sharing, false) AS "profileSharing"
+      ${liveGrantFrom}
+      WHERE d.id = $1 AND d.state = 'issued' AND d.expires_at > statement_timestamp()
+      FOR SHARE OF d, s, p`,
+    [grant.grantId]);
+    if (!live || live.userId !== grant.userId) return { error: 'invalid_token' };
+
+    const { rows: [targetApp] } = await db.query(
+      'SELECT id, name FROM apps WHERE id = $1 AND enabled FOR SHARE',
+      [targetAppId],
+    );
+    if (!targetApp) return { error: 'invalid_app' };
+
+    await db.query(`
+      INSERT INTO user_app_authorizations (user_id, app_id) VALUES ($1, $2)
+      ON CONFLICT (user_id, app_id) DO UPDATE SET last_authorized_at = statement_timestamp(), revoked_at = NULL`,
+    [live.userId, targetAppId]);
+    if (live.profileSharing) {
+      await db.query(`
+        INSERT INTO device_profile_grants (user_id, app_id) VALUES ($1, $2)
+        ON CONFLICT (user_id, app_id) DO UPDATE SET authorized_at = statement_timestamp()`,
+      [live.userId, targetAppId]);
+    }
+
+    const accessToken = secret();
+    const { rows: [issued] } = await db.query(`
+      INSERT INTO device_authorizations
+        (id, app_id, intent, device_code_hash, user_code_hash, source_hash, state, session_id, user_id, account_id,
+          access_token_hash, profile_sharing, expires_at)
+      VALUES ($1, $2, 'login', $3, $4, $5, 'issued', $6, $7, $8, $9, $10, $11)
+      RETURNING expires_at AS "expiresAt"`,
+    [
+      randomUUID(), targetAppId, randomBytes(32), randomBytes(32), sourceHash,
+      live.sessionId, live.userId, grant.accountId, hash(accessToken), live.profileSharing, live.expiresAt,
+    ]);
+    return {
+      status: 'issued',
+      appId: targetAppId,
+      provider: productProviderForApp({ id: targetApp.id, name: targetApp.name }),
+      accessToken,
+      expiresAt: issued.expiresAt.toISOString(),
+      exchanged: true,
+    };
+  });
+}
+
 function bearerToken(request) {
   return /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.authorization ?? '')?.[1];
 }
@@ -285,6 +349,33 @@ export function registerDeviceAuth(app, pool, { deviceAppId, nativeAppIds, origi
     const { userId: id, name, email, phone = '', accountId, accessTier, expiresAt, provider } = request.deviceGrant;
     return { user: { id, name, email, phone }, accountId, accessTier,
       usageMode: accessTier === 'free' ? 'included' : 'paid', provider, expiresAt };
+  });
+  app.post('/api/device/exchange', { ...bearer, bodyLimit: 4096 }, async (request, reply) => {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).length !== 1 || typeof body.appId !== 'string') {
+      return reply.code(400).send({ error: 'invalid_request' });
+    }
+    const targetAppId = isUuid(body.appId) ? body.appId.toLowerCase() : null;
+    if (!targetAppId || !allowedNativeAppIds.has(targetAppId)) {
+      return reply.code(400).send({ error: 'invalid_app' });
+    }
+    const currentAppId = String(request.deviceGrant.appId || '').toLowerCase();
+    if (currentAppId === targetAppId) {
+      return {
+        status: 'issued',
+        appId: targetAppId,
+        provider: request.deviceGrant.provider,
+        accessToken: bearerToken(request),
+        expiresAt: request.deviceGrant.expiresAt,
+        exchanged: false,
+      };
+    }
+    const result = await exchangeDeviceForApp(pool, sessionKey, request.deviceGrant, targetAppId);
+    if (result.error === 'slow_down') return reply.header('retry-after', '60').code(429).send(result);
+    if (result.error === 'invalid_token') return reply.header('www-authenticate', 'Bearer').code(401).send(result);
+    if (result.error) return reply.code(400).send(result);
+    return result;
   });
   app.post('/api/device/logout', async (request, reply) => {
     const token = bearerToken(request);

@@ -88,6 +88,7 @@
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/device/session` | `Device Bearer` | 返回 `user`、`accountId`、`accessTier`、`usageMode`、`provider`、`expiresAt` |
+| `POST` | `/api/device/exchange` | `Device Bearer`（跨应用限流 30/分） | 同会话换取指定 `nativeAppIds` 白名单内目标 `appId` 的独立设备令牌（若当前令牌已属于该 `appId`，原样返回且 `exchanged: false`） |
 | `POST` | `/api/device/logout` | `Device Bearer` | 吊销当前设备令牌（HTTP 204） |
 | `GET` | `/api/device/store` | `Device Bearer` | 拉取商品目录、钱包、积分、订阅、订单、可用扫码渠道与充值单 |
 | `POST` | `/api/device/checkout` | `Device Bearer` | 购买会员/席位/积分包；`operation: "quote"` 查询个人升级报价；含 `upgrade` 执行升级 |
