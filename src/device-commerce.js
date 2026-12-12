@@ -1,4 +1,5 @@
 import { accountContext } from './accounts.js';
+import { resolveCatalogModels, sanitizePublicCatalogResult } from './commerce/catalog.js';
 import { resolveCommerceVersion } from './commerce/versions.js';
 import { isUuid } from './database.js';
 import { quotePersonalUpgrade, executePersonalUpgrade } from './billing/upgrade.js';
@@ -68,9 +69,101 @@ function onlyFields(body, fields) {
   return body && Object.keys(body).every(key => fields.includes(key)) && isUuid(body.idempotencyKey);
 }
 
-export function registerDeviceCommerce(app, pool, requireDeviceGrant, { region, currency, lagoConfig = {}, paymentConfig = {} }) {
+export function registerDeviceCommerce(app, pool, requireDeviceGrant, {
+  region, currency, nativeAppIds = null, lagoConfig = {}, paymentConfig = {}, routerCatalogConfig = {},
+}) {
   const auth = { preHandler: requireDeviceGrant };
   const write = { ...auth, bodyLimit: 4096 };
+  const publicCatalogCache = new Map();
+  const PUBLIC_CACHE_TTL_MS = 30_000;
+  const allowedPublicApps = nativeAppIds
+    ? new Set([...nativeAppIds].map((item) => String(item).toLowerCase()))
+    : null;
+
+  function resolveAllowedPublicAppId(req) {
+    const raw = req.query?.appId;
+    if (typeof raw !== 'string' || !isUuid(raw)) return null;
+    const id = raw.toLowerCase();
+    const allowed = allowedPublicApps ?? req.server.nativeAppIds;
+    if (!allowed || !allowed.has(id)) return null;
+    return id;
+  }
+
+  app.get('/api/device/public-store', async (req, reply) => {
+    const appId = resolveAllowedPublicAppId(req);
+    if (!appId) return reply.code(400).send({ error: 'invalid_app' });
+    try {
+      const { rows: [appRow] } = await pool.query('SELECT id, name, enabled FROM apps WHERE id = $1', [appId]);
+      if (!appRow?.enabled) return reply.code(404).send({ error: 'app_unavailable' });
+      const [personal, enterprise] = await Promise.all([
+        resolveCommerceVersion(pool, { appId, accountKind: 'personal', region }),
+        resolveCommerceVersion(pool, { appId, accountKind: 'enterprise', region }),
+      ]);
+      return {
+        appId: appRow.id,
+        provider: productProviderForApp(appRow),
+        region,
+        currency,
+        personal: { versionId: personal?.id ?? null, cards: personal?.cardsSnapshot ?? [] },
+        enterprise: { versionId: enterprise?.id ?? null, cards: enterprise?.cardsSnapshot ?? [] },
+      };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.get('/api/device/public-models', async (req, reply) => {
+    const appId = resolveAllowedPublicAppId(req);
+    if (!appId) return reply.code(400).send({ error: 'invalid_app' });
+    const cached = publicCatalogCache.get(appId);
+    if (cached && Date.now() - cached.ts < PUBLIC_CACHE_TTL_MS) {
+      return cached.payload;
+    }
+    try {
+      const result = await resolveCatalogModels(pool, {
+        appId,
+        accountId: null,
+        accountKind: 'personal',
+        userId: null,
+        region,
+        at: new Date(),
+        routerCatalogConfig,
+      });
+      if (result.error) return reply.code(result.status ?? 404).send({ error: result.error });
+      const payload = sanitizePublicCatalogResult(result);
+      publicCatalogCache.set(appId, { ts: Date.now(), payload });
+      return payload;
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.get('/api/device/models', auth, async (req, reply) => {
+    try {
+      const { accountId, userId, appId } = req.deviceGrant;
+      const { rows: [account] } = await pool.query(`
+        SELECT a.id, a.kind
+        FROM accounts a
+        LEFT JOIN enterprise_members m ON a.id = m.account_id AND m.user_id = $2
+        WHERE a.id = $1 AND ((a.kind = 'personal' AND a.owner_id = $2) OR (a.kind = 'enterprise' AND m.user_id IS NOT NULL))`,
+      [accountId, userId]);
+      if (!account) return reply.code(403).send({ error: 'account_forbidden' });
+      const result = await resolveCatalogModels(pool, {
+        appId,
+        accountId: account.id,
+        accountKind: account.kind,
+        userId,
+        region,
+        at: new Date(),
+        routerCatalogConfig,
+      });
+      if (result.error) return reply.code(result.status ?? 404).send({ error: result.error });
+      return sanitizePublicCatalogResult(result);
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
   app.get('/api/device/store', auth, async (req, reply) => {
     try { return await readStore(pool, req.deviceGrant, { region, currency, paymentConfig }); }
     catch (error) { return sendBillingError(reply, error); }
