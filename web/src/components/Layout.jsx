@@ -101,31 +101,54 @@ export function PublicHeader({ route, session, regionInfo, onNavigate, loginQuer
   );
 }
 
+const FAMILY_HOME_LINKS = [
+  { label: 'quukk 官网', href: 'https://www.quukk.com/' },
+  { label: '犇马 SuperWagie', href: 'https://www.superwagie.com/' },
+  { label: '天枢 AgentWiki', href: 'https://agentwiki.quukk.com/' },
+  { label: '璇玑 XuanGene', href: 'https://www.xuangene.com/' },
+  { label: '灵犀 Knowisp', href: 'https://knowisp.quukk.com/' },
+  { label: '虾说 AgentsBB', href: 'https://agentsbb.quukk.com/' },
+  { label: '估界 Tender Radar', href: 'https://tender.quukk.com/' },
+  { label: '标讯雷达 BiddingInfo', href: 'https://biddinginfo.quukk.com/' },
+  { label: '万流 LLMRouter', href: 'https://llmrouter.quukk.com/' },
+  { label: '百源 APIRouter', href: 'https://apirouter.quukk.com/' },
+];
+
 export function PublicFooter({ route, onNavigate }) {
   return (
     <footer className="mt-auto border-t border-[#DEE8EC] bg-white/90 text-xs text-[#142B35]/65">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-6 sm:px-6">
-        <div className="flex items-center gap-2.5">
-          <img src="/assets/unihub-icon-v1.png" alt="归一" className="h-5 w-5 rounded object-contain" />
-          <span>归一（UniHub）· 统一身份与账户中心</span>
+      <div className="mx-auto max-w-6xl space-y-3 px-4 py-6 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <img src="/assets/unihub-icon-v1.png" alt="归一" className="h-5 w-5 rounded object-contain" />
+            <span>归一（UniHub）· 统一身份与账户中心</span>
+          </div>
+          <nav aria-label="页脚导航" className="flex flex-wrap items-center gap-4">
+            <NavLink href="/" onNavigate={onNavigate} active={route === '/'} className={route === '/' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+              产品概览
+            </NavLink>
+            <NavLink href="/docs" onNavigate={onNavigate} active={route === '/docs'} className={route === '/docs' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+              开发文档
+            </NavLink>
+            <NavLink href="/brand" onNavigate={onNavigate} active={route === '/brand'} className={route === '/brand' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+              品牌规范
+            </NavLink>
+            <NavLink href="/about" onNavigate={onNavigate} active={route === '/about'} className={route === '/about' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+              关于与开源
+            </NavLink>
+            <NavLink href="/partner" onNavigate={onNavigate} active={route === '/partner'} className={route === '/partner' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+              分销合伙人
+            </NavLink>
+          </nav>
         </div>
-        <nav aria-label="页脚导航" className="flex flex-wrap items-center gap-4">
-          <NavLink href="/" onNavigate={onNavigate} active={route === '/'} className={route === '/' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
-            产品概览
-          </NavLink>
-          <NavLink href="/docs" onNavigate={onNavigate} active={route === '/docs'} className={route === '/docs' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
-            开发文档
-          </NavLink>
-          <NavLink href="/brand" onNavigate={onNavigate} active={route === '/brand'} className={route === '/brand' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
-            品牌规范
-          </NavLink>
-          <NavLink href="/about" onNavigate={onNavigate} active={route === '/about'} className={route === '/about' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
-            关于与开源
-          </NavLink>
-          <NavLink href="/partner" onNavigate={onNavigate} active={route === '/partner'} className={route === '/partner' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
-            分销合伙人
-          </NavLink>
-        </nav>
+        <div data-quukk-family-homes="1" className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 border-t border-[#DEE8EC]/70 pt-3 text-[11.5px] text-[#142B35]/55">
+          <span className="font-medium text-[#142B35]/70">quukk 旗下产品与平台：</span>
+          {FAMILY_HOME_LINKS.map((item) => (
+            <a key={item.href} href={item.href} target="_blank" rel="noopener noreferrer" className="hover:text-[#087F8C]">
+              {item.label}
+            </a>
+          ))}
+        </div>
       </div>
     </footer>
   );
