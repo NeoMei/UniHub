@@ -75,8 +75,8 @@ export function buildAgentsBBCards(isUs = false) {
         billingCycle: 'monthly',
         priceMinor: isUs ? 499 : 2900,
         recurringPriceMinor: isUs ? 399 : 2500,
-        baseCredits: 800,
-        bonusCredits: 200,
+        baseCredits: 400,
+        bonusCredits: 100,
         entitlementKeys: [...AGENTSBB_TIER_ENTITLEMENTS.plus],
       },
       display: {
@@ -85,7 +85,7 @@ export function buildAgentsBBCards(isUs = false) {
         benefits: [
           '同时接入最多 3 台在线设备（支持 Claude Code、Codex、OpenCode 等 25 种 Agent CLI）',
           '单场圆桌最多 5 个 AI 角色、10 轮交锋，支持最多 20 个活跃讨论组与中途插话引导',
-          '每月 800 基础 + 200 赠送积分（共 1,000 积分），覆盖约 100 轮检查点提炼与 Markdown 纪要生成',
+          '每月 400 基础 + 100 赠送积分（共 500 积分），覆盖约 50 轮检查点提炼与 Markdown 纪要生成',
           '含 2 GB 讨论室附件暂存（单文件 20 MB）、15 GB/月同步流量与 90 天思考/工具步骤回放，加购积分包享 8 折起',
         ],
       },
@@ -96,18 +96,18 @@ export function buildAgentsBBCards(isUs = false) {
       productType: 'membership',
       rule: {
         billingCycle: 'yearly',
-        priceMinor: isUs ? 4499 : 25900,
-        recurringPriceMinor: isUs ? 3999 : 22900,
-        baseCredits: 800,
-        bonusCredits: 200,
+        priceMinor: isUs ? 4499 : 26900,
+        recurringPriceMinor: isUs ? 3999 : 24900,
+        baseCredits: 400,
+        bonusCredits: 100,
         entitlementKeys: [...AGENTSBB_TIER_ENTITLEMENTS.plus],
       },
       display: {
         name: '虾说 Plus 年卡',
-        description: '分 12 期按月发放 1,000 编排积分，高性价比常驻你的多设备 AI 圆桌与随身小程序驾驶舱',
+        description: '分 12 期按月发放 500 编排积分，高性价比常驻你的多设备 AI 圆桌与随身小程序驾驶舱',
         benefits: [
           '同时接入最多 3 台在线设备，单场圆桌最多 5 个 AI 角色、10 轮深度交锋（20 个活跃讨论组）',
-          '连续 12 个月每月 1,000 积分（全年共 12,000 积分），年付折合月均大幅节省',
+          '连续 12 个月每月 500 积分（全年共 6,000 积分），年付折合月均大幅节省',
           '含 2 GB 附件暂存（单文件 20 MB）、15 GB/月多端同步流量与 90 天完整三流回放，加购积分包享 8 折起',
         ],
       },
@@ -120,8 +120,8 @@ export function buildAgentsBBCards(isUs = false) {
         billingCycle: 'monthly',
         priceMinor: isUs ? 1399 : 7900,
         recurringPriceMinor: isUs ? 1199 : 6800,
-        baseCredits: 2600,
-        bonusCredits: 900,
+        baseCredits: 1250,
+        bonusCredits: 350,
         entitlementKeys: [...AGENTSBB_TIER_ENTITLEMENTS.pro],
       },
       display: {
@@ -129,7 +129,7 @@ export function buildAgentsBBCards(isUs = false) {
         description: '主推方案：解锁满配 8 角色大圆桌、10 台设备矩阵与永久历史归档，把复杂架构与技术决策彻底聊透',
         benefits: [
           '同时接入最多 10 台在线设备，解锁满配 8 角色同台圆桌、单场 30 轮深度推演与 100 个活跃讨论组',
-          '每月 2,600 基础 + 900 赠送积分（共 3,500 积分），畅享角色智能推荐、每轮立场/共识/分歧检查点与深度纪要',
+          '每月 1,250 基础 + 350 赠送积分（共 1,600 积分），畅享角色智能推荐、每轮立场/共识/分歧检查点与深度纪要',
           '含 10 GB 讨论室附件存储（单文件 50 MB）、50 GB/月流量与永久思考流/工具轨迹归档',
           '支持语音插话转写、架构图/文档 OCR 解析及云端模型直连，加购积分包享 8 折起',
         ],
@@ -141,18 +141,18 @@ export function buildAgentsBBCards(isUs = false) {
       productType: 'membership',
       rule: {
         billingCycle: 'yearly',
-        priceMinor: isUs ? 11999 : 69900,
-        recurringPriceMinor: isUs ? 10999 : 59900,
-        baseCredits: 2600,
-        bonusCredits: 900,
+        priceMinor: isUs ? 12999 : 72900,
+        recurringPriceMinor: isUs ? 11999 : 67900,
+        baseCredits: 1250,
+        bonusCredits: 350,
         entitlementKeys: [...AGENTSBB_TIER_ENTITLEMENTS.pro],
       },
       display: {
         name: '虾说 Pro 年卡',
-        description: '架构师与技术负责人长期主力方案，分 12 期按月发放 3,500 积分，全年满配 8 角色圆桌无限复盘',
+        description: '架构师与技术负责人长期主力方案，分 12 期按月发放 1,600 积分，全年满配 8 角色圆桌无限复盘',
         benefits: [
           '同时接入最多 10 台在线设备，满配 8 角色同台圆桌、单场 30 轮长程辩论与 100 个活跃讨论组',
-          '连续 12 个月每月 3,500 积分（全年共 42,000 积分），年付月均大幅优惠',
+          '连续 12 个月每月 1,600 积分（全年共 19,200 积分），年付月均大幅优惠',
           '含 10 GB 附件存储（单文件 50 MB）、50 GB/月流量与永久全量讨论及 Markdown 纪要归档',
           '支持多模态语音/文档辅助及云端模型网关 API Key，加购积分包享 8 折起',
         ],
@@ -163,8 +163,8 @@ export function buildAgentsBBCards(isUs = false) {
       tierRank: 70,
       productType: 'credit_pack',
       rule: {
-        priceMinor: isUs ? 249 : 1500,
-        memberPriceMinor: isUs ? 199 : 1200,
+        priceMinor: isUs ? 399 : 2500,
+        memberPriceMinor: isUs ? 319 : 2000,
         packCredits: 1000,
         validDays: 30,
         packEligibility: 'any_user',
@@ -184,8 +184,8 @@ export function buildAgentsBBCards(isUs = false) {
       tierRank: 80,
       productType: 'credit_pack',
       rule: {
-        priceMinor: isUs ? 1099 : 6800,
-        memberPriceMinor: isUs ? 899 : 5500,
+        priceMinor: isUs ? 1899 : 11800,
+        memberPriceMinor: isUs ? 1499 : 9600,
         packCredits: 5000,
         validDays: 90,
         packEligibility: 'any_user',
@@ -205,8 +205,8 @@ export function buildAgentsBBCards(isUs = false) {
       tierRank: 90,
       productType: 'credit_pack',
       rule: {
-        priceMinor: isUs ? 3999 : 24800,
-        memberPriceMinor: isUs ? 3199 : 19800,
+        priceMinor: isUs ? 6999 : 44800,
+        memberPriceMinor: isUs ? 5599 : 36800,
         packCredits: 20000,
         validDays: 365,
         packEligibility: 'any_user',
@@ -216,7 +216,7 @@ export function buildAgentsBBCards(isUs = false) {
         description: '高频多智能体圆桌研讨与云端模型混合编排储备，365 天长效有效',
         benefits: [
           '20,000 虾说云端编排积分（约 8,000 万 Flash 混合 Token）',
-          '有效会员专享 8 折加购优惠',
+          '有效会员专享约 8.2 折加购优惠',
           '全年 365 天长效有效，不随月度订阅清零',
         ],
       },
@@ -231,8 +231,8 @@ export function buildAgentsBBCards(isUs = false) {
       rule: {
         billingCycle: 'monthly',
         priceMinor: isUs ? 1999 : 11900,
-        baseCredits: 4000,
-        bonusCredits: 1500,
+        baseCredits: 2200,
+        bonusCredits: 600,
         entitlementKeys: [...AGENTSBB_TIER_ENTITLEMENTS.enterprise],
       },
       display: {
@@ -240,7 +240,7 @@ export function buildAgentsBBCards(isUs = false) {
         description: '支持团队共享设备 Agent 节点池与多人共同主持圆桌，不限设备、讨论组与轮次，含企业权限与限额治理',
         benefits: [
           '不限接入设备节点、活跃讨论组与单场轮次，满配 8 角色圆桌支持团队多成员共同参与和主持',
-          '每席每月 4,000 基础 + 1,500 赠送积分（共 5,500 积分）汇入企业共享积分池',
+          '每席每月 2,200 基础 + 600 赠送积分（共 2,800 积分）汇入企业共享积分池',
           '每席含 20 GB 共享附件存储池（单文件 50 MB）+ 100 GB/月企业同步流量池与永久归档',
           '支持共享设备池调度、操作审计日志、按成员分配席位与设定周期消费上限',
         ],
@@ -253,8 +253,8 @@ export function buildAgentsBBCards(isUs = false) {
       rule: {
         billingCycle: 'yearly',
         priceMinor: isUs ? 19990 : 119000,
-        baseCredits: 4000,
-        bonusCredits: 1500,
+        baseCredits: 2200,
+        bonusCredits: 600,
         entitlementKeys: [...AGENTSBB_TIER_ENTITLEMENTS.enterprise],
       },
       display: {
@@ -262,7 +262,7 @@ export function buildAgentsBBCards(isUs = false) {
         description: '年度企业研发智囊团席位合同价（买 10 个月享全年），12 期按月向企业共享池发放积分',
         benefits: [
           '不限设备节点、活跃讨论组与单场轮次，每席含 20 GB 存储池 + 100 GB/月流量池',
-          '连续 12 个月每席发放 5,500 共享积分（全年每席共 66,000 积分），年付立省 2 个月费用',
+          '连续 12 个月每席发放 2,800 共享积分（全年每席共 33,600 积分），年付立省 2 个月费用',
           '支持团队随时增购席位（按剩余周期自动折算补差）及成员级消费限额管控',
         ],
       },
@@ -272,7 +272,7 @@ export function buildAgentsBBCards(isUs = false) {
       tierRank: 150,
       productType: 'credit_pack',
       rule: {
-        priceMinor: isUs ? 4999 : 32800,
+        priceMinor: isUs ? 8299 : 54800,
         packCredits: 30000,
         validDays: 180,
         packEligibility: 'active_member',

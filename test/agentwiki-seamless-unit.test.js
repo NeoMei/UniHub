@@ -33,24 +33,35 @@ test('AgentWiki declarative seed cards and routes pass commerce validation and m
         const parsed = validateDraftInput({ accountKind, ...card });
         assert.ok(parsed, `${accountKind} card ${card.tierId} (isUs=${isUs}) must be valid`);
 
-        // Margin guard: lowest retail price must cover full-burn AI cost PLUS
-        // server/storage/egress bandwidth overhead (>= 2.5x AI for memberships, >= 1.95x AI for credit packs).
+        // Full-cost >= +200% net profit guard: after 10% affiliate commission + 0.6% payment fee,
+        // net revenue must be >= 3.0x (100% upstream AI burn + ECS/DB/storage/CDN egress infra).
+        const infraMinorByTier = isUs
+          ? { plus: 55, pro: 120, ent: 200, pack_1000: 3, pack_5000: 12, pack_20000: 45, ent_pack_30000: 65 }
+          : { plus: 360, pro: 800, ent: 1350, pack_1000: 20, pack_5000: 80, pack_20000: 300, ent_pack_30000: 450 };
+
         if (card.productType === 'membership') {
           assert.ok(parsed.rule.entitlementKeys.length >= 9, `${card.tierId} must carry space/page/storage/bandwidth entitlements`);
           const months = parsed.rule.billingCycle === 'yearly' ? 12 : 1;
           const totalCredits = (parsed.rule.baseCredits + parsed.rule.bonusCredits) * months;
           const lowestPriceMinor = parsed.rule.recurringPriceMinor ?? parsed.rule.priceMinor;
           const maxUpstreamMinor = (totalCredits * 100) / creditsPerCurrency;
+          const tierPrefix = card.tierId.startsWith('plus') ? 'plus' : card.tierId.startsWith('pro') ? 'pro' : 'ent';
+          const fullCostMinor = maxUpstreamMinor + infraMinorByTier[tierPrefix] * months;
+          const netAfterAffiliateAndFee = lowestPriceMinor * (1 - 0.10 - 0.006);
+          const netCostProfitRatio = (netAfterAffiliateAndFee - fullCostMinor) / fullCostMinor;
           assert.ok(
-            lowestPriceMinor >= maxUpstreamMinor * 2.5,
-            `${card.tierId} (isUs=${isUs}) lacks infra/bandwidth headroom: price=${lowestPriceMinor}, upstreamAI=${maxUpstreamMinor}`,
+            netCostProfitRatio >= 2.0,
+            `${card.tierId} (isUs=${isUs}) full-cost net profit below +200% redline: ratio=${(netCostProfitRatio * 100).toFixed(1)}%`,
           );
         } else {
           const lowestPriceMinor = parsed.rule.memberPriceMinor ?? parsed.rule.priceMinor;
           const maxUpstreamMinor = (parsed.rule.packCredits * 100) / creditsPerCurrency;
+          const fullCostMinor = maxUpstreamMinor + infraMinorByTier[card.tierId];
+          const netAfterAffiliateAndFee = lowestPriceMinor * (1 - 0.10 - 0.006);
+          const netCostProfitRatio = (netAfterAffiliateAndFee - fullCostMinor) / fullCostMinor;
           assert.ok(
-            lowestPriceMinor >= maxUpstreamMinor * 1.95,
-            `${card.tierId} (isUs=${isUs}) pack margin too thin: price=${lowestPriceMinor}, upstreamAI=${maxUpstreamMinor}`,
+            netCostProfitRatio >= 2.0,
+            `${card.tierId} (isUs=${isUs}) pack full-cost net profit below +200% redline: ratio=${(netCostProfitRatio * 100).toFixed(1)}%`,
           );
         }
       }

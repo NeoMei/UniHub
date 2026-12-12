@@ -12,11 +12,14 @@ export async function syncSuperWagieCnPersonalCreditPacks(pool, {
   region,
   currency,
   dryRun = false,
+  includeMemberships = false,
 }) {
   if (region !== 'cn' || currency !== 'CNY') {
     throw new Error(`Expected cn/CNY deployment for WorkBuddy CN credit packs, got ${region}/${currency}`);
   }
-  const desiredPacks = superWagieCnCards.personalCards.filter((card) => card.productType === 'credit_pack');
+  const desiredPacks = includeMemberships
+    ? [...superWagieCnCards.personalCards]
+    : superWagieCnCards.personalCards.filter((card) => card.productType === 'credit_pack');
 
   return transaction(pool, async (connection) => {
     const { rows: [app] } = await connection.query(
@@ -121,7 +124,9 @@ export async function syncSuperWagieCnPersonalCreditPacks(pool, {
       region,
       currency,
       JSON.stringify(cardsSnapshot),
-      'Sync SuperWagie CN personal credit packs (4 tiers)',
+      includeMemberships
+        ? `Sync SuperWagie CN personal memberships & credit packs (${cardsSnapshot.length} cards, >=200% margin)`
+        : 'Sync SuperWagie CN personal credit packs (4 tiers)',
       operatorUserId,
     ]);
 
@@ -138,8 +143,11 @@ export async function syncSuperWagieCnPersonalCreditPacks(pool, {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  if (args.some((arg) => arg !== '--dry-run')) throw new Error('Expected --dry-run or no arguments');
+  if (args.some((arg) => arg !== '--dry-run' && arg !== '--all-cards')) {
+    throw new Error('Expected --dry-run, --all-cards, or no arguments');
+  }
   const dryRun = args.includes('--dry-run');
+  const includeMemberships = args.includes('--all-cards');
   const config = readConfig(process.env);
   const pool = new pg.Pool({ connectionString: config.databaseUrl, connectionTimeoutMillis: 5000 });
   try {
@@ -152,6 +160,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       region: config.region,
       currency: config.currency,
       dryRun,
+      includeMemberships,
     });
     console.log(JSON.stringify({ ok: true, ...result }, null, 2));
   } finally {

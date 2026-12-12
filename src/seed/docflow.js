@@ -40,7 +40,7 @@ export async function seedDocFlow(pool, { operatorUserId, region, currency }) {
       {
         modelId: 'PaddleOCR-VL-1.8', routeId: 'baidu:PaddleOCR-VL-1.8', operation: 'ocr_parse',
         unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_18_v1', routerRateVersion: 'r_baidu_v1',
-        baseAmountDecimal: isUs ? '0.005' : '0.03', unihubMultiplier: '0.95',
+        baseAmountDecimal: isUs ? '0.005' : '0.03', unihubMultiplier: '1.15',
       },
       {
         modelId: 'text-embedding-v4', routeId: 'ali:text-embedding-v4', operation: 'embedding',
