@@ -287,7 +287,7 @@ GET https://<UNIHUB_ORIGIN>/handoff?app_id=<APP_UUID>&redirect_uri=<ENCODED_URI>
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
-| `app_id` | 是 | 已启用的 UniHub 应用 UUID（例如独立 Token 服务应用 `LLMRouter` 为 `b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab`） |
+| `app_id` | 是 | 已启用的 UniHub 应用 UUID（例如独立 Token 服务应用 `LLMRouter` 为 `b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab`、`APIRouter` 为 `c8d4e520-7a1b-4c9f-8e34-6b2d91f428cd`） |
 | `redirect_uri` | 是 | 必须逐字匹配应用已登记的 `redirectUris` 白名单之一 |
 | `action` | 是 | 交接动作，支持四个枚举值：<br>• `checkout`：跳转到 `/console/store`（锁定该应用的会员与积分商城）<br>• `recharge`：跳转到 `/console/wallet`（钱包与充值页）<br>• `issue_key`：跳转到 `/console/keys`（锁定该应用的模型 API Key 管理页）<br>• `models`：跳转到 `/console/models`（锁定该应用的同源模型目录与实时积分价格页） |
 | `state` | 是 | 应用生成的防篡改上下文标识（非空，≤ 256 字节） |
