@@ -1280,8 +1280,8 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
 
   pool.seedSettledHold({
     settledAt: new Date(Date.now() + 500),
-    routeId: 'baidu:PaddleOCR-VL-1.6',
-    modelId: 'PaddleOCR-VL-1.6',
+    routeId: 'baidu:PaddleOCR-VL-1.8',
+    modelId: 'PaddleOCR-VL-1.8',
     qty: 1200,
     officialAmount: 36,
   });
@@ -1299,6 +1299,7 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.deepEqual(sentEmails[0].recipients, ['ffdeml@gmail.com']);
   assert.match(sentEmails[0].subject, /\[UniHub P1 预警\]\[LLM 供应商\].*百度飞桨/);
 
+  // Legacy 1.6 settled holds also continue attributing to baidu-paddleocr
   pool.seedSettledHold({
     settledAt: new Date(Date.now() + 1000),
     routeId: 'baidu:PaddleOCR-VL-1.6',
@@ -1728,8 +1729,8 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
     appId: 'app-superwagie',
     settledAt: new Date(Date.now() - 60_000),
     settledUnits: (15_000n * 1_000_000n).toString(),
-    routeId: 'baidu:PaddleOCR-VL-1.6',
-    modelId: 'PaddleOCR-VL-1.6',
+    routeId: 'baidu:PaddleOCR-VL-1.8',
+    modelId: 'PaddleOCR-VL-1.8',
     qty: 2500,
     officialAmount: 75,
   });
@@ -1803,7 +1804,7 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
           }), { status: 200 });
         }
         if (String(url).includes('aistudio.baidu.com/llm/lmapi/v3/models')) {
-          return new Response(JSON.stringify({ data: [{ id: 'embedding-v1' }, { id: 'PaddleOCR-VL-1.6' }] }), { status: 200 });
+          return new Response(JSON.stringify({ data: [{ id: 'embedding-v1' }, { id: 'PaddleOCR-VL-1.8' }] }), { status: 200 });
         }
         return new Response('{}', { status: 404 });
       },
@@ -1884,7 +1885,7 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   // Test progressive route & channel disclosure inside a card and compact table layout mode
   const ocrCard = page.locator('article.sup-card', { hasText: '百度飞桨 AI Studio' });
   await ocrCard.getByRole('button', { name: /展开路由与渠道/ }).click();
-  assert.match(await ocrCard.textContent(), /PaddleOCR-VL-1\.6/);
+  assert.match(await ocrCard.textContent(), /PaddleOCR-VL-1\.8/);
   await ocrCard.getByRole('button', { name: /收起明细/ }).click();
 
   await page.locator('div[aria-label="展示布局切换"]').getByRole('button', { name: '列表' }).click();

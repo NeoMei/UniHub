@@ -47,6 +47,6 @@ test('normalizeActivityUsage flattens nested nativeUsage payloads and drops null
 test('inferInputModalities identifies vision and ocr models from model id and operations', () => {
   assert.deepEqual(inferInputModalities('qwen3-vl-plus', ['chat']), ['text', 'image']);
   assert.deepEqual(inferInputModalities('qwen-vl-ocr', ['chat']), ['text', 'image']);
-  assert.deepEqual(inferInputModalities('PaddleOCR-VL-1.6', ['ocr_parse']), ['text', 'image']);
+  assert.deepEqual(inferInputModalities('PaddleOCR-VL-1.8', ['ocr_parse']), ['text', 'image']);
   assert.equal(inferInputModalities('qwen3.7-plus', ['chat']), undefined);
 });

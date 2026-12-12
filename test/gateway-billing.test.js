@@ -425,13 +425,13 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
     subscriptionId: entSub.id, userId: member.user.id,
   });
   const hUncommitted = (await ctx.gw('POST', '/internal/billing/v1/holds', {
-    apiKey: mKey, requestId: 'ttl-uncommitted', routeId: 'baidu:PaddleOCR-VL-1.6',
-    meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1',
+    apiKey: mKey, requestId: 'ttl-uncommitted', routeId: 'baidu:PaddleOCR-VL-1.8',
+    meterVersion: 'm_baidu_ocr_18_v1', routerRateVersion: 'r_baidu_v1',
     baseAmount: '0.03', providerCurrency: 'CNY', ttlSeconds: 60, reconcileTtlSeconds: 600,
   })).json().hold;
   const hLostTask = (await ctx.gw('POST', '/internal/billing/v1/holds', {
-    apiKey: mKey, requestId: 'ttl-lost', routeId: 'baidu:PaddleOCR-VL-1.6',
-    meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1',
+    apiKey: mKey, requestId: 'ttl-lost', routeId: 'baidu:PaddleOCR-VL-1.8',
+    meterVersion: 'm_baidu_ocr_18_v1', routerRateVersion: 'r_baidu_v1',
     baseAmount: '0.03', providerCurrency: 'CNY', ttlSeconds: 60, reconcileTtlSeconds: 180,
   })).json().hold;
   await ctx.gw('POST', `/internal/billing/v1/holds/${hLostTask.id}/commit`, {

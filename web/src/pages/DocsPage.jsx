@@ -68,7 +68,7 @@ const MODEL_CAPABILITIES = [
     metering: 'multipart/form-data 上传 WAV/MP3/OGG/FLAC（≤ 25 MiB，≤ 3600 秒）',
   },
   {
-    model: 'PaddleOCR-VL-1.6',
+    model: 'PaddleOCR-VL-1.8',
     endpoint: 'POST /v1/ocr/parse、POST /v1/ocr、GET /v1/ocr/{taskId}',
     capability: '文档解析 (OCR)',
     metering: '支持 JSON Base64（≤ 4 MiB，pages ≤ 100）与 Multipart 上传（≤ 32 MiB）；按成功解析页数结算',

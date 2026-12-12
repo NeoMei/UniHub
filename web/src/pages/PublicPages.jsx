@@ -98,7 +98,7 @@ export function HomePage({ publicApps, regionInfo, session, onNavigate }) {
           {
             icon: Sparkles,
             title: '全云端多模态 API 统一网关',
-            desc: '百炼文本向量、重排、VL 多模态向量、DeepSeek 4.1 Flash 聊天、Seedream 5.5 生图与 PaddleOCR-VL 1.6 文档解析同一 API Key 通行。',
+            desc: '百炼文本向量、重排、VL 多模态向量、DeepSeek 4.1 Flash 聊天、Seedream 5.5 生图与 PaddleOCR-VL 1.8 文档解析同一 API Key 通行。',
           },
         ].map((item) => (
           <div key={item.title} className="rounded-2xl border border-[#DEE8EC] bg-white p-6">

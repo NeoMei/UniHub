@@ -71,8 +71,8 @@
 1. **离线/确定性基线路由**（不设置 `entitlementFilter`，确保仅购买按量积分包的用户也可调用全部模型）：
    - 对话与编程（CN 官方动态闲忙分项计费）：`deepseek:deepseek-flash`（`1.00`）、`deepseek:deepseek-v4-pro`（`1.00`）；
    - 向量与重排：`ali:text-embedding-v4`（`1.00`）、`ali:gte-rerank-v2`（`1.10`）、`ali:qwen3-vl-embedding`（`1.10`）；
-   - 视觉生图与文档 OCR：`volc:doubao-seedream-5-5-261028`（`1.15`）、`baidu:PaddleOCR-VL-1.6`（`1.15`）；
+   - 视觉生图与文档 OCR：`volc:doubao-seedream-5-5-261028`（`1.15`）、`baidu:PaddleOCR-VL-1.8`（`1.15`）；
    - 语音合成与实时转写：`ali:qwen3-tts-flash`（`1.15`）、`ali:qwen3-asr-flash`（`1.15`）、`volc:doubao-tts`（`1.15`）、`volc:doubao-asr`（`1.15`）。
 2. **在线网关目录自动汇聚（`LLMROUTER_ROUTE_CATALOG_URL` 已配置时自动触发）**：
-   - 运行 `node --env-file=.env src/seed/run-llmrouter-seed.js` 时自动读取万流计费桥 `GET /api/internal/unihub/route-catalog`（过滤掉 `APIRouter` 数据接口路由及已淘汰旧版别名 `volc:seedream-4.0` / `baidu:paddleocr-vl`）；
+   - 运行 `node --env-file=.env src/seed/run-llmrouter-seed.js` 时自动读取万流计费桥 `GET /api/internal/unihub/route-catalog`（过滤掉 `APIRouter` 数据接口路由及已淘汰旧版别名 `volc:seedream-4.0` / `baidu:paddleocr-vl` / `baidu:PaddleOCR-VL-1.6`）；
    - 自动将网关中已启用且具备可验证费率的全部 `m_native_quota_v1` 模型（如 `kimi-k3.1-pro`、`k3.1-pro-highspeed`、`kimi-k2.7-code`、`kimi-for-coding-highspeed`、`glm-5.3-flash`、`qwen3.8-max`、`qwen-image-3.0-pro`、`wan3.0-video`、`wan3.0-video-prime`、`doubao-seedance-2-5-260628`、`doubao-seedance-2-5-flash-261115` 等）按对应模态默认倍率（文本/代码 `1.10`、生图/视频/语音/OCR `1.15`）及实时 `routerRateVersion` 签名一并锁定发布。

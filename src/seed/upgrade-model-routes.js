@@ -7,7 +7,8 @@ import { validateRoutePricingPublishInput } from '../commerce/validation.js';
 
 const replacements = new Map([
   ['volc:seedream-4.0', { modelId: 'doubao-seedream-5-5-261028', routeId: 'volc:doubao-seedream-5-5-261028', meterVersion: 'm_volc_seedream_55_v1' }],
-  ['baidu:paddleocr-vl', { modelId: 'PaddleOCR-VL-1.6', routeId: 'baidu:PaddleOCR-VL-1.6', meterVersion: 'm_baidu_ocr_16_v1' }],
+  ['baidu:paddleocr-vl', { modelId: 'PaddleOCR-VL-1.8', routeId: 'baidu:PaddleOCR-VL-1.8', meterVersion: 'm_baidu_ocr_18_v1' }],
+  ['baidu:PaddleOCR-VL-1.6', { modelId: 'PaddleOCR-VL-1.8', routeId: 'baidu:PaddleOCR-VL-1.8', meterVersion: 'm_baidu_ocr_18_v1' }],
 ]);
 
 const superWagieAudioRoutes = (currency) => {
@@ -49,7 +50,7 @@ try {
     const { rows } = await db.query(`
       SELECT DISTINCT ON (app_id, account_kind) v.*, a.name
       FROM route_pricing_versions v JOIN apps a ON a.id = v.app_id
-      WHERE v.region = $1 AND v.effective_at <= now() AND a.name IN ('SuperWagie', 'DocFlow AI')
+      WHERE v.region = $1 AND v.effective_at <= now() AND a.enabled = true
       ORDER BY app_id, account_kind, effective_at DESC`, [config.region]);
     for (const v of rows) {
       const ids = new Set(v.routes_snapshot.map(r => r.routeId));

@@ -87,7 +87,7 @@ UniHub 账本须先支持视频预扣的 `nativeReceiptRecovery` 标记。账本
 
 ## 模型版本
 
-中国区聊天使用 `deepseek-flash`（DeepSeek-V4.1-Flash-1017），按缓存命中输入、未命中输入和输出分别计量。原有 Pro 使用独立费率。生图使用 `doubao-seedream-5-5-261028`，OCR 使用 `PaddleOCR-VL-1.6`。既有独立 OCR 服务仍可使用同步解析协议。
+中国区聊天使用 `deepseek-flash`（DeepSeek-V4.1-Flash-1017），按缓存命中输入、未命中输入和输出分别计量。原有 Pro 使用独立费率。生图使用 `doubao-seedream-5-5-261028`，OCR 使用 `PaddleOCR-VL-1.8`。既有独立 OCR 服务仍可使用同步解析协议。
 
 百度 AI Studio 可直接配置 `UNIHUB_OCR_UPSTREAM_BASE_URL=https://paddleocr.aistudio-app.com`、`UNIHUB_OCR_UPSTREAM_PATH=/api/v2/ocr/jobs` 和独立服务密钥。客户端调用 `POST /v1/ocr/parse`，JSON 的 `document` 使用 PDF、PNG 或 JPEG 的 Base64 data URL，`pages` 填实际页数，请求体上限 4 MiB。网关校验输入，上传文件，轮询作业，并在提取页数与结果文件一致后按页结算。响应包含 `pages`、`markdown` 和 `usage.pages`。
 

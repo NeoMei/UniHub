@@ -792,7 +792,7 @@ curl -s https://<GATEWAY_ORIGIN>/v1/models \
 | **多模态向量** | `POST /v1/multimodal/embeddings`<br>`POST /api/v1/services/embeddings/multimodal-embedding/multimodal-embedding` | `qwen3-vl-embedding` | 区分文本与视觉 Token 计量；仅接受本地可解码的 PNG/JPEG/GIF `data:` URL（单图 64–2048 px），拒绝不可定界的远程图片 URL 或视频。 |
 | **语音合成 (TTS)** | `POST /v1/audio/speech`<br>`POST /v1/native/bailian/audio/speech` | `qwen3-tts-flash` | 支持 OpenAI 兼容参数（标准 OpenAI 音色自动映射默认音色）与百炼原生参数。 |
 | **语音识别 (ASR)** | `POST /v1/audio/transcriptions` | `qwen3-asr-flash` | `multipart/form-data` 上传音频（WAV/MP3/OGG/FLAC），请求体 ≤ 25 MiB，时长 ≤ 3600 秒。 |
-| **文档解析 (OCR)** | `POST /v1/ocr/parse`（JSON）<br>`POST /v1/ocr`（JSON 或 Multipart）<br>`GET /v1/ocr/{taskId}` | `PaddleOCR-VL-1.6` | • JSON 模式：`document` 为 PDF/PNG/JPEG 的 Base64 `data:` URL，必填实际 `pages`（≤ 100），请求体 ≤ 4 MiB。<br>• Multipart 模式：上传 PDF/PNG/JPEG 文件（≤ 32 MiB），自动校验页数并支持按 `taskId` 轮询结果。<br>按成功解析页数结算。 |
+| **文档解析 (OCR)** | `POST /v1/ocr/parse`（JSON）<br>`POST /v1/ocr`（JSON 或 Multipart）<br>`GET /v1/ocr/{taskId}` | `PaddleOCR-VL-1.8` | • JSON 模式：`document` 为 PDF/PNG/JPEG 的 Base64 `data:` URL，必填实际 `pages`（≤ 100），请求体 ≤ 4 MiB。<br>• Multipart 模式：上传 PDF/PNG/JPEG 文件（≤ 32 MiB），自动校验页数并支持按 `taskId` 轮询结果。<br>按成功解析页数结算。 |
 | **异步视频生成** | `POST /v1/videos`<br>`GET /v1/videos/{id}`<br>`GET /v1/videos/{id}/content` | `wan3.0-video`、`wan3.0-video-prime`、`doubao-seedance-2-5-260628`、`doubao-seedance-2-5-flash-261115` | • 提交 JSON：`model`、`prompt`、可选 `seconds`（4–30 秒）与 `size`（480p / 720p / 支持的 1080p），返回 **HTTP 202** 与任务 `id`。<br>• 用原 Key 轮询 `GET /v1/videos/{id}`，完成后通过 `content_url`（`/v1/videos/{id}/content`）读取视频。 |
 
 ### 6.4 典型调用示例
@@ -819,7 +819,7 @@ curl -s https://<GATEWAY_ORIGIN>/v1/ocr/parse \
   -H "X-Request-Id: ocr-20261205-0001" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "PaddleOCR-VL-1.6",
+    "model": "PaddleOCR-VL-1.8",
     "pages": 2,
     "document": "data:application/pdf;base64,<BASE64_DATA>"
   }'

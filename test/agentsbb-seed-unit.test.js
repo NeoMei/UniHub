@@ -74,7 +74,7 @@ test('AgentsBB declarative seed cards and routes pass commerce validation and ma
     }
     assert.ok(routes.some((r) => r.modelId === 'qwen3-asr-flash'));
     assert.ok(routes.some((r) => r.modelId === 'qwen3-tts-flash'));
-    assert.ok(routes.some((r) => r.modelId === 'PaddleOCR-VL-1.6'));
+    assert.ok(routes.some((r) => r.modelId === 'PaddleOCR-VL-1.8'));
 
     for (const accountKind of ['personal', 'enterprise']) {
       const parsedRoutes = validateRoutePricingPublishInput({

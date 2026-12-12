@@ -20,7 +20,7 @@ import (
 	"github.com/ledongthuc/pdf"
 )
 
-const paddleModel = "PaddleOCR-VL-1.6"
+const paddleModel = "PaddleOCR-VL-1.8"
 const paddleOrigin = "https://paddleocr.aistudio-app.com"
 const paddleJobsPath = "/api/v2/ocr/jobs"
 

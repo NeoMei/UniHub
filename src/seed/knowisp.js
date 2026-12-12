@@ -24,7 +24,8 @@ export const KNOWISP_KNOWLEDGE_OPERATIONS = new Set([
 
 const LEGACY_SUPERSEDED_ROUTES = new Map([
   ['volc:seedream-4.0', 'volc:doubao-seedream-5-5-261028'],
-  ['baidu:paddleocr-vl', 'baidu:PaddleOCR-VL-1.6'],
+  ['baidu:paddleocr-vl', 'baidu:PaddleOCR-VL-1.8'],
+  ['baidu:PaddleOCR-VL-1.6', 'baidu:PaddleOCR-VL-1.8'],
 ]);
 
 const MULTIMODAL_PARSE_AUDIO_OPS = new Set([
@@ -53,7 +54,7 @@ function defaultMultiplierForKnowispRoute(route) {
  * - Embedding: text-embedding-v4 (1024-dim vector indexing & retrieval)
  * - Rerank: gte-rerank-v2 (hybrid search reranking)
  * - Multimodal Embedding: qwen3-vl-embedding (cross-modal vector indexing)
- * - Document OCR: PaddleOCR-VL-1.6 (PDF/image layout, table & formula parsing)
+ * - Document OCR: PaddleOCR-VL-1.8 (PDF/image layout, table & formula parsing)
  * - ASR / TTS: qwen3-asr-flash & qwen3-tts-flash (audio ingest & read-aloud)
  * - KnowledgeQA & Wiki/Graph Synthesis: deepseek-flash & deepseek-v4-pro (CN)
  */
@@ -97,12 +98,12 @@ export function buildKnowispRoutes(isUs = false) {
       unihubMultiplier: '1.10',
     },
     {
-      modelId: 'PaddleOCR-VL-1.6',
-      routeId: 'baidu:PaddleOCR-VL-1.6',
+      modelId: 'PaddleOCR-VL-1.8',
+      routeId: 'baidu:PaddleOCR-VL-1.8',
       operation: 'ocr_parse',
       unit: '页',
       minBillableQty: '1',
-      meterVersion: 'm_baidu_ocr_16_v1',
+      meterVersion: 'm_baidu_ocr_18_v1',
       routerRateVersion: 'r_baidu_v1',
       baseAmountDecimal: isUs ? '0.005' : '0.03',
       unihubMultiplier: '1.15',

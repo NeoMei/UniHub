@@ -11,7 +11,7 @@ const models = {
   rerank: 'gte-rerank-v2',
   multimodal_embedding: 'qwen3-vl-embedding',
   image_generation: 'doubao-seedream-5-5-261028',
-  ocr_parse: 'PaddleOCR-VL-1.6',
+  ocr_parse: 'PaddleOCR-VL-1.8',
 };
 const imageDataURI = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAeklEQVR4nO3PUQkAIBTAwBfROMYxqiH8OITBAtxmr/N1wwUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWPHYBgCOBS6KdMakAAAAASUVORK5CYII=';
 const longText = 'a'.repeat(120);
@@ -23,7 +23,7 @@ const routeDefinitions = [
   { modelId: models.rerank, routeId: 'ali:gte-rerank-v2', operation: 'rerank', unit: '1K tokens', minBillableQty: '0.1', meterVersion: 'm_ali_rerank_v2', routerRateVersion: 'r_ali_v1', baseAmountDecimal: '0.001', unihubMultiplier: '1' },
   { modelId: models.image_generation, routeId: 'volc:doubao-seedream-5-5-261028', operation: 'image_generation', unit: '张', minBillableQty: '1', meterVersion: 'm_volc_seedream_55_v1', routerRateVersion: 'r_volc_v1', baseAmountDecimal: '0.20', unihubMultiplier: '1' },
   { modelId: models.multimodal_embedding, routeId: 'ali:qwen3-vl-embedding', operation: 'multimodal_embedding', unit: '1K tokens', minBillableQty: '0.1', meterVersion: 'm_ali_vl_emb_v1', routerRateVersion: 'r_ali_v1', baseAmountDecimal: '0.002', unihubMultiplier: '1' },
-  { modelId: models.ocr_parse, routeId: 'baidu:PaddleOCR-VL-1.6', operation: 'ocr_parse', unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_16_v1', routerRateVersion: 'r_baidu_v1', baseAmountDecimal: '0.03', unihubMultiplier: '1' },
+  { modelId: models.ocr_parse, routeId: 'baidu:PaddleOCR-VL-1.8', operation: 'ocr_parse', unit: '页', minBillableQty: '1', meterVersion: 'm_baidu_ocr_18_v1', routerRateVersion: 'r_baidu_v1', baseAmountDecimal: '0.03', unihubMultiplier: '1' },
 ];
 
 async function jsonRequest(url, { accessToken, ...options } = {}) {
