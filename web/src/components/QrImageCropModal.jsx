@@ -445,6 +445,11 @@ export function QrImageCropModal({
   sourceDataUrl,
   fileName = 'qrcode.png',
   initialCrop = null,
+  defaultAspectMode = 'free',
+  title = '裁剪收款二维码图片',
+  subtitle = '滚轮或下方滑块可独立放大底图（选框尺寸保持不变），拖动暗区或切换「平移底图」将二维码移入选框。',
+  previewTitle = '裁剪后扫码效果预览',
+  confirmLabel = '确认裁剪并使用',
   onConfirm,
   onCancel,
 }) {
@@ -457,7 +462,7 @@ export function QrImageCropModal({
   const [imgEl, setImgEl] = useState(null);
   const [stageBox, setStageBox] = useState(initialCrop?.stageBox ?? null);
   const [view, setView] = useState(initialCrop?.view ?? { zoom: 1, panX: 0, panY: 0 });
-  const [aspectMode, setAspectMode] = useState('free');
+  const [aspectMode, setAspectMode] = useState(defaultAspectMode);
   const [panToolActive, setPanToolActive] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [hoverMode, setHoverMode] = useState('move');
@@ -486,7 +491,7 @@ export function QrImageCropModal({
         } else {
           const initial = computeInitialCropState(w, h);
           setView(initial.view);
-          setStageBox(initial.stageBox);
+          setStageBox(defaultAspectMode === '1:1' ? snapStageBoxToSquare(initial.stageBox) : initial.stageBox);
         }
       })
       .catch(() => {
@@ -840,10 +845,10 @@ export function QrImageCropModal({
         <div className="flex items-start justify-between gap-3 border-b border-[#DEE8EC] pb-3.5">
           <div>
             <h3 id="qr-crop-modal-title" className="text-base font-bold text-[#142B35]">
-              裁剪收款二维码图片
+              {title}
             </h3>
             <p className="mt-0.5 text-xs text-[#536D77]">
-              滚轮或下方滑块可独立放大底图（选框尺寸保持不变），拖动暗区或切换「平移底图」将二维码移入选框。
+              {subtitle}
             </p>
           </div>
           <button
@@ -1016,7 +1021,7 @@ export function QrImageCropModal({
 
           <div className="flex flex-col items-center justify-between rounded-xl border border-[#DEE8EC] bg-[#F6FAFB] p-3.5">
             <div className="w-full text-center">
-              <span className="text-xs font-semibold text-[#142B35]">裁剪后扫码效果预览</span>
+              <span className="text-xs font-semibold text-[#142B35]">{previewTitle}</span>
               <div className="mt-2.5 flex items-center justify-center rounded-xl border border-[#DEE8EC] bg-white p-2">
                 <canvas
                   ref={previewCanvasRef}
@@ -1065,7 +1070,7 @@ export function QrImageCropModal({
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#087F8C] px-5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-[#066973] disabled:opacity-50"
             >
               <Check className="h-3.5 w-3.5" />
-              <span>{busy ? '正在处理...' : '确认裁剪并使用'}</span>
+              <span>{busy ? '正在处理...' : confirmLabel}</span>
             </button>
           </div>
         </div>

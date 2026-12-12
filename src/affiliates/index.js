@@ -2,6 +2,7 @@ import { BillingError, sendBillingError } from '../billing/errors.js';
 import { isUuid } from '../database.js';
 import {
   createPartnerWithdrawal,
+  deletePartnerQrAvatar,
   findActivePartnerByCode,
   listAdminAffiliateCommissions,
   listAdminAffiliatePartners,
@@ -16,6 +17,7 @@ import {
   REFERRAL_COOKIE_NAME,
   rejectAffiliateWithdrawal,
   savePartnerPayoutMethod,
+  savePartnerQrAvatar,
   sealReferralCookie,
   unsealReferralCookie,
   updateAdminAffiliatePartnerStatus,
@@ -138,6 +140,39 @@ export function registerAffiliateRoutes(app, pool, auth, write, isPlatformOperat
         'UPDATE affiliate_partners SET default_payout_channel = $2, updated_at = statement_timestamp() WHERE id = $1',
         [partner.id, channel],
       );
+      return await readPartnerOverview(pool, {
+        userId: request.auth.userId,
+        origin,
+        region,
+        currency,
+      });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.put('/api/partner/qr-avatar', qrUploadWrite, async (request, reply) => {
+    try {
+      const body = request.body ?? {};
+      await savePartnerQrAvatar(pool, {
+        userId: request.auth.userId,
+        avatarImage: body.avatarImage ?? null,
+        useProfileAvatar: body.useProfileAvatar === true,
+      });
+      return await readPartnerOverview(pool, {
+        userId: request.auth.userId,
+        origin,
+        region,
+        currency,
+      });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.delete('/api/partner/qr-avatar', write, async (request, reply) => {
+    try {
+      await deletePartnerQrAvatar(pool, { userId: request.auth.userId });
       return await readPartnerOverview(pool, {
         userId: request.auth.userId,
         origin,

@@ -131,6 +131,61 @@ export async function normalizePayoutQrInput(qrImage) {
   }
 }
 
+const QR_AVATAR_OUTER_PX = 160;
+const QR_AVATAR_INNER_PX = 140;
+const QR_AVATAR_PAD_PX = (QR_AVATAR_OUTER_PX - QR_AVATAR_INNER_PX) / 2;
+const QR_AVATAR_INNER_MASK_SVG = Buffer.from(
+  `<svg width="${QR_AVATAR_INNER_PX}" height="${QR_AVATAR_INNER_PX}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="${QR_AVATAR_INNER_PX}" height="${QR_AVATAR_INNER_PX}" rx="28" ry="28" fill="#ffffff"/></svg>`,
+);
+const QR_AVATAR_OUTER_BG_SVG = Buffer.from(
+  `<svg width="${QR_AVATAR_OUTER_PX}" height="${QR_AVATAR_OUTER_PX}" xmlns="http://www.w3.org/2000/svg"><rect x="1" y="1" width="${QR_AVATAR_OUTER_PX - 2}" height="${QR_AVATAR_OUTER_PX - 2}" rx="34" ry="34" fill="#ffffff" stroke="#DEE8EC" stroke-width="2"/></svg>`,
+);
+
+export async function normalizePartnerQrAvatarBytes(rawBytes) {
+  if (!Buffer.isBuffer(rawBytes) || !rawBytes.length || rawBytes.length > MAX_QR_INPUT_BYTES) {
+    throw new BillingError('invalid_qr_avatar', 400);
+  }
+  try {
+    const roundedInner = await sharp(rawBytes, { failOn: 'error', limitInputPixels: 4096 * 4096 })
+      .rotate()
+      .resize({ width: QR_AVATAR_INNER_PX, height: QR_AVATAR_INNER_PX, fit: 'cover', position: 'centre' })
+      .toColorspace('srgb')
+      .ensureAlpha()
+      .composite([{ input: QR_AVATAR_INNER_MASK_SVG, blend: 'dest-in' }])
+      .png()
+      .toBuffer();
+
+    const badgePng = await sharp(QR_AVATAR_OUTER_BG_SVG)
+      .composite([{ input: roundedInner, left: QR_AVATAR_PAD_PX, top: QR_AVATAR_PAD_PX }])
+      .png({ compressionLevel: 9 })
+      .toBuffer();
+
+    return { bytes: badgePng, contentType: 'image/png' };
+  } catch {
+    throw new BillingError('invalid_qr_avatar', 400);
+  }
+}
+
+export async function normalizePartnerQrAvatarInput(avatarImage) {
+  if (!avatarImage || typeof avatarImage !== 'object') {
+    throw new BillingError('invalid_qr_avatar', 400);
+  }
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(avatarImage.contentType) || typeof avatarImage.dataBase64 !== 'string') {
+    throw new BillingError('invalid_qr_avatar', 400);
+  }
+  const compact = avatarImage.dataBase64.replace(/\s/g, '');
+  let bytes;
+  try {
+    bytes = Buffer.from(compact, 'base64');
+  } catch {
+    throw new BillingError('invalid_qr_avatar', 400);
+  }
+  if (!bytes.length || bytes.length > MAX_QR_INPUT_BYTES || bytes.toString('base64') !== compact) {
+    throw new BillingError('invalid_qr_avatar', 400);
+  }
+  return normalizePartnerQrAvatarBytes(bytes);
+}
+
 function cleanText(value, maxLength, errorCode) {
   if (typeof value !== 'string' || value.includes('\0')) throw new BillingError(errorCode, 400);
   const trimmed = value.trim();
@@ -650,6 +705,57 @@ export async function savePartnerPayoutMethod(pool, {
   });
 }
 
+export async function savePartnerQrAvatar(pool, {
+  userId,
+  avatarImage = null,
+  useProfileAvatar = false,
+}) {
+  const { rows: [partner] } = await pool.query(
+    'SELECT * FROM affiliate_partners WHERE user_id = $1',
+    [userId],
+  );
+  if (!partner) {
+    throw new BillingError('partner_not_found', 404);
+  }
+
+  let normalized;
+  if (useProfileAvatar) {
+    const { rows: [user] } = await pool.query(
+      'SELECT avatar_bytes FROM users WHERE id = $1',
+      [userId],
+    );
+    if (!user?.avatar_bytes) {
+      throw new BillingError('profile_avatar_not_found', 404);
+    }
+    normalized = await normalizePartnerQrAvatarBytes(Buffer.from(user.avatar_bytes));
+  } else {
+    normalized = await normalizePartnerQrAvatarInput(avatarImage);
+  }
+
+  await pool.query(
+    `UPDATE affiliate_partners
+     SET qr_avatar_bytes = $2, qr_avatar_content_type = $3, updated_at = statement_timestamp()
+     WHERE id = $1`,
+    [partner.id, normalized.bytes, normalized.contentType],
+  );
+}
+
+export async function deletePartnerQrAvatar(pool, { userId }) {
+  const { rows: [partner] } = await pool.query(
+    'SELECT * FROM affiliate_partners WHERE user_id = $1',
+    [userId],
+  );
+  if (!partner) {
+    throw new BillingError('partner_not_found', 404);
+  }
+  await pool.query(
+    `UPDATE affiliate_partners
+     SET qr_avatar_bytes = NULL, qr_avatar_content_type = NULL, updated_at = statement_timestamp()
+     WHERE id = $1`,
+    [partner.id],
+  );
+}
+
 function serializePartnerRow(partner, origin) {
   const netSettledEarned = BigInt(partner.settled_earned_minor) - BigInt(partner.clawed_back_minor);
   const totalEstimatedEarned = netSettledEarned + BigInt(partner.pending_minor);
@@ -661,6 +767,10 @@ function serializePartnerRow(partner, origin) {
   const registerUrl = origin
     ? new URL(`/register?ref=${partner.referral_code}`, origin).href
     : `/register?ref=${partner.referral_code}`;
+  const hasQrAvatar = Boolean(partner.qr_avatar_bytes && partner.qr_avatar_bytes.length > 0);
+  const qrAvatarDataUrl = hasQrAvatar
+    ? `data:${partner.qr_avatar_content_type || 'image/png'};base64,${Buffer.from(partner.qr_avatar_bytes).toString('base64')}`
+    : null;
 
   return {
     id: partner.id,
@@ -668,6 +778,8 @@ function serializePartnerRow(partner, origin) {
     referralCode: partner.referral_code,
     shareUrl,
     registerUrl,
+    hasQrAvatar,
+    qrAvatarDataUrl,
     commissionRateBps: Number(partner.commission_rate_bps),
     freezeDays: COMMISSION_FREEZE_DAYS,
     minWithdrawalMinor: MIN_WITHDRAWAL_MINOR.toString(),

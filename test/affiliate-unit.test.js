@@ -289,6 +289,8 @@ function createAffiliateMemoryPool({ region = 'cn', currency = 'CNY' } = {}) {
         settled_earned_minor: '0',
         clawed_back_minor: '0',
         total_withdrawn_minor: '0',
+        qr_avatar_bytes: null,
+        qr_avatar_content_type: null,
         created_at: nowDate().toISOString(),
         updated_at: nowDate().toISOString(),
       };
@@ -342,6 +344,26 @@ function createAffiliateMemoryPool({ region = 'cn', currency = 'CNY' } = {}) {
       const p = [...partners.values()].find((item) => item.user_id === params[0]);
       const m = p ? payoutMethods.get(`${p.id}|${params[1]}`) : null;
       return m ? { rows: [{ bytes: m.qr_image_bytes, type: m.qr_content_type }], rowCount: 1 } : { rows: [], rowCount: 0 };
+    }
+    if (sql.startsWith('SELECT avatar_bytes FROM users WHERE id = $1')) {
+      const u = users.get(params[0]);
+      return u ? { rows: [{ avatar_bytes: u.avatar_bytes ?? null }], rowCount: 1 } : { rows: [], rowCount: 0 };
+    }
+    if (sql.startsWith('UPDATE affiliate_partners SET qr_avatar_bytes = $2, qr_avatar_content_type = $3')) {
+      const p = partners.get(params[0]);
+      if (!p) return { rows: [], rowCount: 0 };
+      p.qr_avatar_bytes = params[1];
+      p.qr_avatar_content_type = params[2];
+      p.updated_at = nowDate().toISOString();
+      return { rows: [{ ...p }], rowCount: 1 };
+    }
+    if (sql.startsWith('UPDATE affiliate_partners SET qr_avatar_bytes = NULL, qr_avatar_content_type = NULL')) {
+      const p = partners.get(params[0]);
+      if (!p) return { rows: [], rowCount: 0 };
+      p.qr_avatar_bytes = null;
+      p.qr_avatar_content_type = null;
+      p.updated_at = nowDate().toISOString();
+      return { rows: [{ ...p }], rowCount: 1 };
     }
     if (sql.startsWith('UPDATE affiliate_partners SET default_payout_channel = $2')) {
       const p = partners.get(params[0]);
@@ -2124,6 +2146,48 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   await page.getByRole('button', { name: '已充值转化（1）' }).click();
   assert.equal(await page.getByText('136****8888').isVisible(), true);
   assert.equal(await page.getByText('ne***@qq.com').isVisible(), false);
+
+  // 9. Upload & crop a custom crimson center avatar into the referral QR code -> verify SVG <image>, PNG download center pixel, and removal!
+  const crimsonAvatarPng = await sharp({
+    create: { width: 240, height: 240, channels: 3, background: { r: 220, g: 28, b: 36 } },
+  }).png().toBuffer();
+
+  await page.getByTestId('qr-avatar-file-input').setInputFiles({
+    name: 'brand-avatar.png',
+    mimeType: 'image/png',
+    buffer: crimsonAvatarPng,
+  });
+
+  const avatarCropDialog = page.getByRole('dialog', { name: '裁剪二维码中心头像' });
+  await avatarCropDialog.waitFor({ state: 'visible' });
+  await avatarCropDialog.getByRole('button', { name: '确认嵌入二维码' }).click();
+  await avatarCropDialog.waitFor({ state: 'hidden' });
+
+  await page.getByText('推广二维码中心头像已更新。').waitFor({ state: 'visible' });
+  const qrSvgEmbeddedImgCount = await page.locator('svg[aria-label="专属推广注册二维码"] image').count();
+  assert.equal(qrSvgEmbeddedImgCount, 1);
+
+  const avatarQrDownloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: '下载二维码' }).click();
+  const avatarQrDownload = await avatarQrDownloadPromise;
+  assert.equal(avatarQrDownload.suggestedFilename(), `unihub-partner-${createdPartner.referral_code}-BiddingInfo.png`);
+  const avatarQrPath = await avatarQrDownload.path();
+  assert.ok(avatarQrPath);
+
+  // Center of 520x520 QR drawn at (60, 48) on 640x740 card is (320, 308) -> must reflect crimson avatar!
+  const centerPixel = await sharp(avatarQrPath)
+    .extract({ left: 320, top: 308, width: 1, height: 1 })
+    .raw()
+    .toBuffer();
+  assert.ok(
+    centerPixel[0] > 180 && centerPixel[1] < 70 && centerPixel[2] < 70,
+    `expected crimson avatar pixel at QR center, got rgb(${centerPixel[0]},${centerPixel[1]},${centerPixel[2]})`,
+  );
+
+  // Remove QR center avatar -> SVG <image> is removed cleanly
+  await page.getByRole('button', { name: '移除头像' }).click();
+  await page.getByText('已移除推广二维码中心头像。').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('svg[aria-label="专属推广注册二维码"] image').count(), 0);
 
   assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
