@@ -725,6 +725,17 @@
   color: #142b35;
 }
 
+.sup-plan-summary {
+  font-size: .73rem;
+  font-weight: 600;
+  color: #065d68;
+  background: #eaf6f8;
+  border: 1px solid #cce5ea;
+  border-radius: 6px;
+  padding: .28rem .52rem;
+  line-height: 1.45;
+}
+
 /* Progressive Disclosure Drawer for Routes & Channels */
 .sup-details-drawer {
   border: 1px solid #e3edf0;
