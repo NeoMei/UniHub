@@ -265,7 +265,7 @@ test('resolveCatalogModels dynamically updates retail credits when APIRouter hot
   assert.equal(second.models[0].pricing[0].display, '15.00 积分 / 次');
 });
 
-test('tender product cards and Shibo route pricing enforce >= 48% worst-case zero-cache gross margin above 200 CNY / 5400 calls upstream cost', () => {
+test('tender product cards and Shibo route pricing enforce >= 200% worst-case full-cost net profit above 200 CNY / 5400 calls upstream cost', () => {
   const upstreamCostPerCallYuan = 200 / 5400; // ~0.037037 CNY/call
   const routes = buildShiboRoutes(false);
   const minCreditsPerCall = Math.min(...routes.map((r) => Number(r.baseAmountDecimal) * 100));
@@ -274,21 +274,33 @@ test('tender product cards and Shibo route pricing enforce >= 48% worst-case zer
   const aiRoute = routes.find((r) => r.routeId === 'shibo:bid:ai_search');
   assert.equal(Number(aiRoute.baseAmountDecimal) * 100, 40, 'AI polling route must charge 40 credits to cover 3-4 upstream polls');
 
+  const infraYuanByTier = {
+    pack_3000: 0.50,
+    pack_10000: 1.50,
+    pack_30000: 4.00,
+    pro_monthly: 3.00,
+    pro_yearly: 3.00 * 12,
+    ent_seat_monthly: 5.00,
+    ent_pack_50000: 6.00,
+  };
+
   const { personalCards, enterpriseCards } = buildTenderCards(false);
   for (const [accountKind, cards] of [['personal', personalCards], ['enterprise', enterpriseCards]]) {
     for (const card of cards) {
       const parsed = validateDraftInput({ accountKind, ...card });
       assert.ok(parsed, `card ${card.tierId} must pass schema validation`);
       const lowestRevenueYuan = (card.rule.memberPriceMinor ?? card.rule.recurringPriceMinor ?? card.rule.priceMinor) / 100;
+      const netAfterAffiliateAndFeeYuan = lowestRevenueYuan * (1 - 0.10 - 0.006);
       const totalCredits = card.productType === 'credit_pack'
         ? card.rule.packCredits
         : (card.rule.baseCredits + (card.rule.bonusCredits || 0)) * (card.rule.billingCycle === 'yearly' ? 12 : 1);
       const maxPossibleCalls = totalCredits / minCreditsPerCall;
       const worstCaseUpstreamCostYuan = maxPossibleCalls * upstreamCostPerCallYuan;
-      const worstCaseMargin = (lowestRevenueYuan - worstCaseUpstreamCostYuan) / lowestRevenueYuan;
+      const fullCostYuan = worstCaseUpstreamCostYuan + infraYuanByTier[card.tierId];
+      const netCostProfitRatio = (netAfterAffiliateAndFeeYuan - fullCostYuan) / fullCostYuan;
       assert.ok(
-        worstCaseMargin >= 0.48,
-        `card ${card.tierId} worst-case margin ${(worstCaseMargin * 100).toFixed(1)}% must be >= 48% (rev=${lowestRevenueYuan}, maxCost=${worstCaseUpstreamCostYuan.toFixed(2)})`,
+        netCostProfitRatio >= 2.0,
+        `card ${card.tierId} full-cost net profit ${(netCostProfitRatio * 100).toFixed(1)}% must be >= 200% (netRev=${netAfterAffiliateAndFeeYuan.toFixed(2)}, fullCost=${fullCostYuan.toFixed(2)})`,
       );
     }
   }

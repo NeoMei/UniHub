@@ -1,8 +1,9 @@
-// China individual and SaaS seat tariffs: https://www.workbuddy.cn/docs/plugin/产品简介/版本说明
+// China individual and SaaS seat tariffs calibrated for >= 200% full-cost net profit margin
+// (after 100% upstream AI burn + gateway infra + 10% partner commission + 0.6% payment fee)
 const plans = [
-  { name: 'Pro', rank: 20, benefit: '全五类云 API 模型目录接入', monthly: 99, recurringMonth: 70, yearly: 840, recurringYear: 672, base: 2000, bonus: 2000 },
-  { name: 'Max', rank: 40, benefit: '高额度优先调度', monthly: 199, recurringMonth: 140, yearly: 1680, recurringYear: 1344, base: 4000, bonus: 5000 },
-  { name: 'Ultra', rank: 60, benefit: '高并发配额支持', monthly: 999, recurringMonth: 700, yearly: 8400, recurringYear: 6720, base: 20000, bonus: 30000 },
+  { name: 'Pro', rank: 20, benefit: '全五类云 API 模型目录接入', monthly: 99, recurringMonth: 70, yearly: 840, recurringYear: 672, base: 2000, bonus: 800 },
+  { name: 'Max', rank: 40, benefit: '高额度优先调度', monthly: 199, recurringMonth: 140, yearly: 1680, recurringYear: 1344, base: 4000, bonus: 1800 },
+  { name: 'Ultra', rank: 60, benefit: '高并发配额支持', monthly: 999, recurringMonth: 700, yearly: 8400, recurringYear: 6720, base: 20000, bonus: 10000 },
 ];
 
 function membership(plan, yearly) {

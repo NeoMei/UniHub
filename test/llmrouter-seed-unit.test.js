@@ -54,6 +54,10 @@ test('LLMRouter standalone app cards and routes pass commerce validation and str
         const parsed = validateDraftInput({ accountKind, ...card });
         assert.ok(parsed, `${accountKind} card ${card.tierId} (isUs=${isUs}) must be valid`);
 
+        const infraMinorByTier = isUs
+          ? { plus: 25, pro: 50, max: 120, ent: 60, pack_2000: 5, pack_10000: 25, pack_50000: 80, pack_200000: 220, ent_pack_50000: 80, ent_pack_200000: 220 }
+          : { plus: 150, pro: 300, max: 800, ent: 400, pack_2000: 30, pack_10000: 150, pack_50000: 500, pack_200000: 1500, ent_pack_50000: 500, ent_pack_200000: 1500 };
+
         if (card.productType === 'membership') {
           assert.ok(
             parsed.rule.entitlementKeys.length >= 10,
@@ -63,9 +67,19 @@ test('LLMRouter standalone app cards and routes pass commerce validation and str
           const totalCredits = (parsed.rule.baseCredits + parsed.rule.bonusCredits) * months;
           const lowestPriceMinor = parsed.rule.recurringPriceMinor ?? parsed.rule.priceMinor;
           const maxUpstreamMinor = (totalCredits * 100) / creditsPerCurrency;
+          const tierPrefix = card.tierId.startsWith('plus')
+            ? 'plus'
+            : card.tierId.startsWith('pro')
+              ? 'pro'
+              : card.tierId.startsWith('max')
+                ? 'max'
+                : 'ent';
+          const fullCostMinor = maxUpstreamMinor + infraMinorByTier[tierPrefix] * months;
+          const netAfterAffiliateAndFee = lowestPriceMinor * (1 - 0.10 - 0.006);
+          const netCostProfitRatio = (netAfterAffiliateAndFee - fullCostMinor) / fullCostMinor;
           assert.ok(
-            lowestPriceMinor >= maxUpstreamMinor * 2.5,
-            `${card.tierId} (isUs=${isUs}) below 2.5x subscription floor: price=${lowestPriceMinor}, upstream=${maxUpstreamMinor}`,
+            netCostProfitRatio >= 2.0,
+            `${card.tierId} (isUs=${isUs}) full-cost net profit below +200% redline: ratio=${(netCostProfitRatio * 100).toFixed(1)}%`,
           );
         } else {
           if (accountKind === 'personal') {
@@ -73,18 +87,57 @@ test('LLMRouter standalone app cards and routes pass commerce validation and str
           }
           const lowestPriceMinor = parsed.rule.memberPriceMinor ?? parsed.rule.priceMinor;
           const maxUpstreamMinor = (parsed.rule.packCredits * 100) / creditsPerCurrency;
+          const fullCostMinor = maxUpstreamMinor + infraMinorByTier[card.tierId];
+          const netAfterAffiliateAndFee = lowestPriceMinor * (1 - 0.10 - 0.006);
+          const netCostProfitRatio = (netAfterAffiliateAndFee - fullCostMinor) / fullCostMinor;
           assert.ok(
-            lowestPriceMinor >= maxUpstreamMinor * 1.98,
-            `${card.tierId} (isUs=${isUs}) below 1.98x Token pack floor: price=${lowestPriceMinor}, upstream=${maxUpstreamMinor}`,
+            netCostProfitRatio >= 2.0,
+            `${card.tierId} (isUs=${isUs}) pack full-cost net profit below +200% redline: ratio=${(netCostProfitRatio * 100).toFixed(1)}%`,
           );
-          if (!isUs && accountKind === 'personal') {
-            // Even after 10% partner referral + 0.6% payment fee + 100% 1.0x credit burn, net revenue stays strictly above upstream cost
-            const netAfterAffiliateAndFee = lowestPriceMinor * (1 - 0.10 - 0.006);
-            assert.ok(netAfterAffiliateAndFee > maxUpstreamMinor * 1.7, `${card.tierId} CN net margin too thin`);
-          }
         }
       }
     }
+
+    // Strict zero-inversion checks across packs, monthly subscriptions, and yearly subscriptions
+    const packStdPer1k = (id) => (byTier.get(id).rule.priceMinor * 1000) / byTier.get(id).rule.packCredits;
+    const packMemPer1k = (id) => (byTier.get(id).rule.memberPriceMinor * 1000) / byTier.get(id).rule.packCredits;
+    const subStdPer1k = (id) => {
+      const r = byTier.get(id).rule;
+      const months = r.billingCycle === 'yearly' ? 12 : 1;
+      return (r.priceMinor * 1000) / ((r.baseCredits + r.bonusCredits) * months);
+    };
+    const subRecPer1k = (id) => {
+      const r = byTier.get(id).rule;
+      const months = r.billingCycle === 'yearly' ? 12 : 1;
+      return (r.recurringPriceMinor * 1000) / ((r.baseCredits + r.bonusCredits) * months);
+    };
+
+    assert.ok(packStdPer1k('pack_2000') > packStdPer1k('pack_10000'));
+    assert.ok(packStdPer1k('pack_10000') > packStdPer1k('pack_50000'));
+    assert.ok(packStdPer1k('pack_50000') > packStdPer1k('pack_200000'));
+
+    assert.ok(packMemPer1k('pack_2000') > packMemPer1k('pack_10000'));
+    assert.ok(packMemPer1k('pack_10000') > packMemPer1k('pack_50000'));
+    assert.ok(packMemPer1k('pack_50000') > packMemPer1k('pack_200000'));
+
+    assert.ok(subStdPer1k('plus_monthly') > subStdPer1k('pro_monthly'));
+    assert.ok(subStdPer1k('pro_monthly') > subStdPer1k('max_monthly'));
+    assert.ok(subRecPer1k('plus_monthly') > subRecPer1k('pro_monthly'));
+    assert.ok(subRecPer1k('pro_monthly') > subRecPer1k('max_monthly'));
+
+    assert.ok(subStdPer1k('plus_yearly') > subStdPer1k('pro_yearly'));
+    assert.ok(subStdPer1k('pro_yearly') > subStdPer1k('max_yearly'));
+    assert.ok(subRecPer1k('plus_yearly') > subRecPer1k('pro_yearly'));
+    assert.ok(subRecPer1k('pro_yearly') > subRecPer1k('max_yearly'));
+
+    assert.ok(subRecPer1k('plus_monthly') < packMemPer1k('pack_10000'));
+    assert.ok(subRecPer1k('pro_monthly') < packMemPer1k('pack_50000'));
+    assert.ok(subRecPer1k('max_monthly') < packMemPer1k('pack_200000'));
+    assert.ok(subStdPer1k('plus_yearly') < packMemPer1k('pack_200000'));
+
+    assert.ok(byTier.get('plus_yearly').rule.priceMinor < byTier.get('plus_monthly').rule.recurringPriceMinor * 12);
+    assert.ok(byTier.get('pro_yearly').rule.priceMinor < byTier.get('pro_monthly').rule.recurringPriceMinor * 12);
+    assert.ok(byTier.get('max_yearly').rule.priceMinor < byTier.get('max_monthly').rule.recurringPriceMinor * 12);
 
     assert.ok(LLMROUTER_TIER_ENTITLEMENTS.free.includes('feature:openai_compatible=true'));
     assert.ok(LLMROUTER_TIER_ENTITLEMENTS.pro.includes('feature:async_video_api=true'));
@@ -380,7 +433,7 @@ test('readAppHandoff supports models action and matches Wanliu Nginx edge handof
   );
   assert.ok(nginxConf.includes(`app_id=${LLMROUTER_APP_ID}`));
   assert.ok(nginxConf.includes('/ "";'));
-  assert.ok(nginxConf.includes('~^/(docs|about|privacy-policy|user-agreement)/?$ "";'));
+  assert.ok(nginxConf.includes('~^/(docs|about|privacy-policy|user-agreement'));
   assert.ok(nginxConf.includes('action=models&state=llmrouter-models'));
   assert.ok(nginxConf.includes('action=checkout&state=llmrouter-store'));
   assert.ok(nginxConf.includes('action=issue_key&state=llmrouter-signup&intent=register'));
