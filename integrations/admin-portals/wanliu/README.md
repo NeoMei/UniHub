@@ -2,7 +2,7 @@
 
 `llmrouter.quukk.com` 作为独立接入 UniHub 的 **万流（LLMRouter）Token 服务应用**（`LLMROUTER_APP_ID = b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab`）对外提供两层能力：
 
-1. **公开门户与接入文档直出**：浏览器访问 `/`（首页）、`/docs`（Agent / SDK 接入文档）、`/about`、`/privacy-policy`、`/user-agreement` 时直接展示万流公开站页面。
+1. **公开门户、品牌规范与接入文档直出**：浏览器访问 `/`（首页）、`/docs`（Agent / SDK 接入文档）、`/about`、`/brand`（及 `/brand/`、`/brand.html`、`/en/brand/`）、`/privacy-policy`、`/user-agreement` 时直接展示万流公开站页面。
 2. **登录、购包、充值、模型目录与 `uh_live_` API Key 管理交接至 UniHub（彻底屏蔽原生 `sk-` 账本）**：
    - 注册 `/sign-up`、`/register` → UniHub `/handoff?...&action=issue_key&state=llmrouter-signup&intent=register`
    - 登录 `/sign-in`、`/login` → UniHub `/handoff?...&action=issue_key&state=llmrouter-signin`
