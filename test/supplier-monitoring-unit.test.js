@@ -1161,9 +1161,9 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(ocrSupplier.subtype, 'llm_model');
   assert.equal(ocrSupplier.collectorType, 'aistudio_daily_quota');
   assert.equal(ocrSupplier.quotaKind, 'subscription_plan');
-  assert.equal(ocrSupplier.collectorConfig.dailyLimit, 3000);
-  assert.equal(ocrSupplier.warnThreshold, 600);
-  assert.equal(ocrSupplier.criticalThreshold, 150);
+  assert.equal(ocrSupplier.collectorConfig.dailyLimit, 20000);
+  assert.equal(ocrSupplier.warnThreshold, 4000);
+  assert.equal(ocrSupplier.criticalThreshold, 1000);
   assert.equal(ocrSupplier.supportsApiCalibration, true);
   assert.equal(ocrSupplier.autoCalibrateReady, true);
   assert.equal(shiboSupplier.category, 'api_mcp');
@@ -1204,7 +1204,7 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(addMcpRes.json().supplier.category, 'api_mcp');
   assert.equal(addMcpRes.json().supplier.subtype, 'mcp_server');
 
-  // 4b. Verify Baidu AI Studio default daily auto-reset free quota (3,000 pages/day) + online Access Token liveness verification
+  // 4b. Verify Baidu AI Studio default daily auto-reset free quota (20,000 pages/day) + online Access Token liveness verification
   const mountPaddleTokenRes = await app.inject({
     method: 'PATCH',
     url: `/api/admin/suppliers/${ocrSupplier.id}`,
@@ -1215,7 +1215,7 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
     },
   });
   assert.equal(mountPaddleTokenRes.statusCode, 200);
-  assert.equal(mountPaddleTokenRes.json().supplier.latestBalance, 3000);
+  assert.equal(mountPaddleTokenRes.json().supplier.latestBalance, 20000);
   assert.equal(mountPaddleTokenRes.json().supplier.healthStatus, 'healthy');
   assert.equal(mountPaddleTokenRes.json().supplier.extraQuota.mode, 'aistudio_daily_quota');
   assert.equal(mountPaddleTokenRes.json().supplier.extraQuota.dailyAutoReset, true);
@@ -1232,7 +1232,7 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(aiStudioConnRes.json().connectedToExternalPlatform, true);
   assert.equal(aiStudioConnRes.json().verifiedReceipt.mode, 'aistudio_daily_quota');
   assert.equal(aiStudioConnRes.json().verifiedReceipt.tokenValidOnBaiduAiStudio, true);
-  assert.equal(aiStudioConnRes.json().verifiedReceipt.dailyLimitPages, 3000);
+  assert.equal(aiStudioConnRes.json().verifiedReceipt.dailyLimitPages, 20000);
 
   // Switch Baidu OCR to manual prepaid pack ledger_deduction mode to exercise anchor deduction, P1/P0 alerts & 2.0x pack replenishment
   const switchLedgerRes = await app.inject({
@@ -1886,14 +1886,14 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
 
   // Click One-Click Auto-Calibrate button:
   // - Shibo auto-calibrates to live 5,487 次 (healthy, above 1,000 warnThreshold)
-  // - Baidu AI Studio auto-calibrates daily free quota (3,000 - 2,500 used today = 500 页, daily 00:00 reset)
+  // - Baidu AI Studio auto-calibrates daily free quota (20,000 - 2,500 used today = 17,500 页, daily 00:00 reset)
   await page.getByRole('button', { name: '一键自动校准' }).click();
   await page.locator('[role="status"]', { hasText: '一键自动校准完成' }).waitFor({ state: 'visible' });
   const shiboCard = page.locator('article.sup-card', { hasText: '世舶科技' });
   assert.match(await shiboCard.textContent(), /5,487 次/);
   assert.match(await shiboCard.textContent(), /水位充足/);
   assert.match(await ocrCard.textContent(), /今日剩余免费配额/);
-  assert.match(await ocrCard.textContent(), /500 页/);
+  assert.match(await ocrCard.textContent(), /17,500 页/);
   assert.match(await ocrCard.textContent(), /每日 00:00 重置/);
 
   // Verify Two-Step Official Recharge & Invoice Bookkeeping Modal on API-connected Shibo preserves live 5,487 次 without fake inflation!
