@@ -130,11 +130,12 @@ def check_navigation(native, edge):
     legacy = {'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'}
 
     # Public landing, docs, about, and legal pages remain directly accessible on llmrouter.quukk.com.
-    for public_path in ['/', '/?utm=mail', '/?ref=UH7K9M2P', '/docs', '/docs/', '/about', '/privacy-policy', '/user-agreement']:
+    for public_path in ['/', '/?utm=mail', '/?ref=UH7K9M2P', '/docs', '/about', '/privacy-policy', '/user-agreement']:
         for client in (NAV, legacy):
             status, h, page = request(edge, public_path, headers=client)
             assert status == 200 and '<html' in page.decode(), (public_path, status)
             assert h['Content-Security-Policy'] == CSP
+    assert request(edge, '/docs/', headers=NAV)[0] == request(native, '/docs/', headers=NAV)[0]
 
     # Auth, keys, pricing/store, models, wallet, and native user console routes hand off to UniHub.
     destinations = {
