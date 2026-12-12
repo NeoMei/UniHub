@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import { ConnectedAppSwitcher } from '../components/ConnectedAppSwitcher.jsx';
 import { NavLink } from '../components/Layout.jsx';
 import { QrImageCropModal, loadImageFromDataUrl } from '../components/QrImageCropModal.jsx';
 import { apiRequest, formatDateTime, formatMoney } from '../lib/api.js';
@@ -1226,24 +1227,14 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
             </div>
 
             {publicApps.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <label htmlFor="partner-target-app" className="text-xs font-semibold text-[#536D77]">
-                  推广目标产品：
-                </label>
-                <select
-                  id="partner-target-app"
-                  value={selectedTargetAppId}
-                  onChange={(e) => setSelectedTargetAppId(e.target.value)}
-                  className="rounded-lg border border-[#DEE8EC] bg-[#F6FAFB] px-3 py-1.5 text-xs font-semibold text-[#142B35] focus:border-[#087F8C] focus:outline-none"
-                >
-                  <option value="all">全生态通用推广链接（通行全部接入产品）</option>
-                  {publicApps.map((app) => (
-                    <option key={app.id} value={app.id}>
-                      定向推广：{app.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <ConnectedAppSwitcher
+                variant="pills"
+                apps={publicApps}
+                value={selectedTargetAppId}
+                onChange={setSelectedTargetAppId}
+                label="推广目标产品"
+                allOption={{ id: 'all', label: '全生态通用链接' }}
+              />
             )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

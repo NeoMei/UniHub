@@ -267,6 +267,24 @@ function createSupplierMemoryPool() {
         return { rows: list.map((r) => ({ ...r })), rowCount: list.length };
       }
 
+      if (sql.startsWith('SELECT id, slug, name FROM supplier_accounts WHERE id = $1')) {
+        const found = suppliers.get(params[0]);
+        return { rows: found ? [{ id: found.id, slug: found.slug, name: found.name }] : [], rowCount: found ? 1 : 0 };
+      }
+
+      if (sql.startsWith('DELETE FROM supplier_accounts WHERE id = $1')) {
+        const existed = suppliers.delete(params[0]);
+        if (existed) {
+          for (const [tid, t] of topups.entries()) {
+            if (t.supplier_id === params[0]) topups.delete(tid);
+          }
+          for (const [eid, e] of alertEvents.entries()) {
+            if (e.supplier_id === params[0]) alertEvents.delete(eid);
+          }
+        }
+        return { rows: [], rowCount: existed ? 1 : 0 };
+      }
+
       if (sql.startsWith('SELECT id, name, category, subtype, health_status')) {
         const list = [...suppliers.values()].filter((s) => s.enabled);
         return { rows: list.map((r) => ({ ...r })), rowCount: list.length };
@@ -418,6 +436,12 @@ function createSupplierMemoryPool() {
       }
 
       // Topups
+      if (sql.startsWith('SELECT COUNT(*)::int AS paid_count FROM supplier_topup_records WHERE supplier_id = $1 AND paid_amount_minor > 0')) {
+        const paidCount = [...topups.values()].filter(
+          (t) => t.supplier_id === params[0] && Number(t.paid_amount_minor) > 0,
+        ).length;
+        return { rows: [{ paid_count: paidCount }], rowCount: 1 };
+      }
       if (sql.startsWith('SELECT supplier_id, action_type, paid_amount_minor, paid_currency, added_quota, balance_after, created_at FROM supplier_topup_records')) {
         const since = new Date(params[0]).getTime();
         const list = [...topups.values()]
@@ -949,11 +973,12 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(forbiddenRes.statusCode, 403);
   isOperator = true;
 
-  // 2. Initial dashboard load seeds 7 LLM suppliers + 1 API supplier (Shibo) and ffdeml@gmail.com
+  // 2. Initial dashboard load seeds 6 real LLM suppliers (no kwai-vanchin) + 1 API supplier (Shibo) and ffdeml@gmail.com
   const dash1 = (await app.inject({ method: 'GET', url: '/api/admin/suppliers' })).json();
   assert.equal(dash1.alertSettings.recipients, 'ffdeml@gmail.com');
-  assert.equal(dash1.summary.llm.total, 7);
+  assert.equal(dash1.summary.llm.total, 6);
   assert.equal(dash1.summary.apiMcp.total, 1);
+  assert.equal(dash1.suppliers.some((s) => s.slug === 'kwai-vanchin'), false);
 
   const ocrSupplier = dash1.suppliers.find((s) => s.slug === 'baidu-paddleocr');
   const shiboSupplier = dash1.suppliers.find((s) => s.slug === 'shibo-tender-api');
@@ -1226,6 +1251,26 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   const afterAutoTopup = (await app.inject({ method: 'GET', url: '/api/admin/suppliers/topups?category=llm' })).json().topups;
   assert.ok(afterAutoTopup.some((t) => t.paymentMethod === '接口自动感知到账' && t.balanceAfter === 2860.5));
 
+  // 6d. Supplier deletion protects real paid financial records (409) while cleanly removing zero-paid suppliers
+  const delPaidRes = await app.inject({
+    method: 'DELETE',
+    url: `/api/admin/suppliers/${ocrSupplier.id}`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+  });
+  assert.equal(delPaidRes.statusCode, 409);
+  assert.equal(delPaidRes.json().error, 'supplier_has_paid_records');
+
+  const addedMcpId = addMcpRes.json().supplier.id;
+  const delFreeRes = await app.inject({
+    method: 'DELETE',
+    url: `/api/admin/suppliers/${addedMcpId}`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+  });
+  assert.equal(delFreeRes.statusCode, 200);
+  assert.equal(delFreeRes.json().deleted, true);
+  const afterDelDash = (await app.inject({ method: 'GET', url: '/api/admin/suppliers' })).json();
+  assert.equal(afterDelDash.suppliers.some((s) => s.id === addedMcpId), false);
+
   // 7. SSR rendering of /admin/suppliers must contain zero inline style="..." attributes (strict CSP style-src 'self')
   const ssrHtml = renderPage({
     session: {
@@ -1464,6 +1509,16 @@ test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、
   await cfgDialog.waitFor({ state: 'visible' });
   await cfgDialog.locator('svg[aria-label="供货商剩余额度变化趋势图"]').waitFor({ state: 'visible' });
   await cfgDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+  // Delete an unused zero-paid supplier via two-step inline confirmation in Config modal
+  const zhipuCard = page.locator('article.sup-card', { hasText: '智谱 AI' });
+  await zhipuCard.getByRole('button', { name: '配置与趋势' }).click();
+  const delDialog = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
+  await delDialog.waitFor({ state: 'visible' });
+  await delDialog.getByRole('button', { name: '删除供货商' }).click();
+  await delDialog.getByRole('button', { name: '确认删除该账户' }).click();
+  await page.locator('[role="status"]', { hasText: '已删除未产生实付财务记录的供货商' }).waitFor({ state: 'visible' });
+  assert.equal(await page.locator('article.sup-card', { hasText: '智谱 AI' }).count(), 0);
 
   const violations = await page.evaluate(() => window.__cspViolations);
   assert.deepEqual(violations, [], `CSP violations detected: ${violations.join(', ')}`);

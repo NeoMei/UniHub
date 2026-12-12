@@ -4,6 +4,7 @@ import {
   ackSupplierAlertEvent,
   autoCalibrateSuppliers,
   createSupplierAccount,
+  deleteSupplierAccount,
   getSupplierAlertSettings,
   listSupplierAlertEvents,
   listSupplierSnapshots,
@@ -131,6 +132,17 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
         calibrationReport = calRes.calibrationReport;
       }
       return { supplier, ...(calibrationReport ? { calibrationReport } : {}) };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.delete('/api/admin/suppliers/:supplierId', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      return await deleteSupplierAccount(pool, {
+        supplierId: request.params.supplierId,
+      });
     } catch (error) {
       return sendBillingError(reply, error);
     }
