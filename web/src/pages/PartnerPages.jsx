@@ -2,30 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
-  Award,
   Boxes,
   Check,
   CheckCircle2,
-  CircleOff,
   Clock,
-  Coins,
   Copy,
   Crop,
   Download,
-  FileText,
   Gift,
   ImagePlus,
-  Layers,
-  Lock,
   QrCode,
   RefreshCw,
-  ShieldCheck,
-  Sparkles,
   Trash2,
-  TrendingUp,
   Upload,
   Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -160,632 +150,242 @@ function formatPartnerRateBps(rateBps) {
   return `${whole}.${String(rem).padStart(2, '0')}%`;
 }
 
-const PARTNER_POLICY_CLAUSES = [
+const PARTNER_POLICY_ITEMS = [
   {
-    badge: '条款 01 · 准入与开通',
-    icon: Gift,
-    title: '0 元零门槛入驻，即刻取链',
-    highlight: '免加盟费 · 免押金 · 免人工审批等待',
-    body: '注册或登录归一（UniHub）账号，在合伙人后台实名登记微信收款（需上传收款二维码）或支付宝账号，保存即刻开通并生成 8 位专属邀请码、推广短链及可嵌入个人/品牌头像的推广二维码。',
+    step: '01 · 准入门槛',
+    title: '0 元免费开通',
+    body: '登录后台登记实名微信（附收款码）或支付宝账号即可秒级开通，生成专属邀请码、推广短链与二维码。',
   },
   {
-    badge: '条款 02 · 锁客与有效期',
-    icon: Lock,
+    step: '02 · 锁客期限',
     title: '一旦锁定用户，终身分成',
-    highlight: '新用户首次注册唯一锁定 · 永久有效不过期',
-    body: '新用户在首次注册归一或任一接入产品时，通过你的推广链接（自动写入 30 天加密归因 Cookie）、专属二维码或手动填入邀请码完成建号，归属关系即永久锁定，不可篡改、永不失效。',
+    body: '新用户首次注册时通过推广短链（30 天有效追踪）、二维码或填写邀请码建号，即永久唯一绑定、永不过期。',
   },
   {
-    badge: '条款 03 · 比例与计佣公式',
-    icon: Coins,
-    title: '统一 10% 现金返佣，上不封顶',
-    highlight: '实际返佣 = (个人现金实付 - 退费金额) × 10%',
-    body: '被锁定用户的首笔充值与后续无限次续费、复购统一按 10% 计算现金返佣。不设单笔上限、不设单客累计封顶、不设业绩阶梯门槛，分成比例长期稳定不随时间递减。',
+    step: '03 · 计佣公式',
+    title: '实付净额 × 10%，上不封顶',
+    body: '首充及后续所有续费、复购均按（个人现金实付 - 退费金额）× 10% 实时计算，无单笔上限与累计封顶。',
   },
   {
-    badge: '条款 04 · 跨产品互通范围',
-    icon: Layers,
-    title: '一次绑定，全生态应用与新品通享',
-    highlight: '全系接入应用 + 归一共享钱包 + 未来新增产品',
-    body: '依托归一统一身份与计费底座，用户哪怕从单一产品推广链接注册锁定，后续在全部已接入生态产品、共享钱包以及平台未来新上架的所有产品中发起个人现金充值，均自动为你计佣。',
+    step: '04 · 覆盖产品',
+    title: '一次绑定，全生态互通',
+    body: '用户在任一产品首注锁定后，在全部已接入应用、共享钱包及平台未来新上架产品中的个人充值均自动计佣。',
   },
   {
-    badge: '条款 05 · 结算与退费冲销',
-    icon: Clock,
-    title: '实时出账，7 天保护期自动结算',
-    highlight: '支付秒级可见 · 满 7 天无在途退费自动入账',
-    body: '充值成功即刻生成待结算账单；满 7 天退费保护期自动转入可提现余额。保护期内退费按净额重算；已结算订单若后续退费，优先扣减可用余额，不足部分由后续新收益自动冲抵，无需额外补缴。',
+    step: '05 · 结算与退费',
+    title: '7 天保护期自动入账',
+    body: '支付成功实时生成待结算账单，满 7 天无退费自动转入可提现余额；退费按净额重算或由后续收益自动冲抵。',
   },
   {
-    badge: '条款 06 · 提现门槛与打款',
-    icon: Wallet,
-    title: '满 ¥50.00 随时提现，微信 / 支付宝直打',
-    highlight: '精确到分自由提现 · 账单与打款凭证全程可查',
-    body: '可提现余额满 ¥50.00（且无待抵扣退费差额）即可随时发起提现，支持自由选择已配置的微信或支付宝收款账户。平台管理员核对后直接扫码或转账打款，资金直达个人账户。',
+    step: '06 · 提现规则',
+    title: '满 ¥50.00 随时提现',
+    body: '可提现余额满 ¥50.00 即可随时提交申请，支持微信收款码或支付宝直接打款，账单与打款记录全程透明。',
   },
 ];
 
-const ELIGIBLE_COMMISSION_RULES = [
-  {
-    title: '新客首充及终身无限次续费复购',
-    detail: '被锁定用户本人在应用内直充购买会员订阅、算力/积分包，或在归一共享钱包充值现金余额，首单与后续每一笔复购均按 10% 计佣。',
-  },
-  {
-    title: '跨生态多产品交叉充值消费',
-    detail: '从 A 产品注册锁定的用户，后续使用同一归一账号登录 B 产品、C 产品或共享钱包产生的全部个人现金充值，系统自动识别并归因到你名下。',
-  },
-  {
-    title: '全渠道首次注册归因（链接 / 扫码 / 邀请码）',
-    detail: '点击 /r/邀请码 短链（30 天内同浏览器注册自动绑定）、扫描专属海报二维码注册、或在网页与桌面客户端注册页填写邀请码，均享受同等终身锁定权益。',
-  },
-  {
-    title: '平台后续新接入生态产品自动覆盖',
-    detail: '无需重新申请代理资格或让老客二次绑定；平台未来新上架接入归一计费体系的全部应用，你已锁定的存量用户充值自动享有 10% 分成。',
-  },
+const ELIGIBLE_RULES = [
+  '被锁定用户的首次个人现金充值及后续无限次续费、复购',
+  '在任意已接入生态应用或归一共享钱包发起的个人账户在线充值',
+  '通过推广短链（30 天 Cookie）、专属二维码或注册页填写邀请码完成的首注新客',
+  '已锁定用户在平台后续新增接入产品中产生的全部个人现金充值',
 ];
 
-const INELIGIBLE_BOUNDARY_RULES = [
-  {
-    title: '历史已注册老用户不支持事后补绑或改绑',
-    detail: '锁客仅在全新用户首次注册建号瞬间生效；已拥有归一账号或从历史系统迁移的老用户登录、切换应用或充值，均无法补填或变更邀请人。',
-  },
-  {
-    title: '合伙人自推自充不计佣',
-    detail: '合伙人不可使用自己的推广链接或邀请码绑定本人账号，本人名下个人账户的充值订单系统自动识别排除，不计入返佣。',
-  },
-  {
-    title: '企业账户充值、团队席位采购与他人代充不计佣',
-    detail: '分销返佣严格限定为被锁定用户本人对其「个人账户」发起的现金充值；企业团队账户充值、企业采购或非本人账户代充不纳入个人分销计佣。',
-  },
-  {
-    title: '钱包既有余额二次划扣与已退费金额不重复计佣',
-    detail: '佣金已在「个人现金充值到账」环节一次性按 10% 计提；后续消耗钱包既有余额兑换套餐、使用赠送额度，以及发生退款的金额不再计佣。',
-  },
-];
-
-const PARTNER_WORKFLOW_STEPS = [
-  {
-    step: '01',
-    title: '登记收款，秒级开通',
-    desc: '登录合伙人后台配置微信（附收款码）或支付宝实名收款信息，即刻生成专属邀请码、推广链接与二维码。',
-  },
-  {
-    step: '02',
-    title: '单品定向或全系分发',
-    desc: '可按目标客群一键切换具体产品生成定向推广短链与带头像二维码海报，也可直接分发全生态通用链接。',
-  },
-  {
-    step: '03',
-    title: '首注锁客，实时追踪',
-    desc: '新用户首次注册即永久锁定归属；后台实时展示「已注册未充值」与「已充值转化」用户名单及各产品转化数据。',
-  },
-  {
-    step: '04',
-    title: '自动结算，满 ¥50 提现',
-    desc: '每笔个人现金充值实时生成 10% 待结算账单，满 7 天保护期自动入账，满 ¥50.00 随时申请微信或支付宝提现。',
-  },
-];
-
-const REVENUE_PROJECTIONS = [
-  {
-    tier: '个人推荐 / 技术与行业博主',
-    lockedUsers: '累计锁定 50 位活跃付费用户',
-    assumption: '跨产品年均个人净充值 ¥600 / 人',
-    annualCommission: '¥3,000 / 年',
-    note: '一次分享长期有效，用户次年续订会员或加购积分继续自动分账',
-  },
-  {
-    tier: '垂直社群主理人 / 自媒体 KOL',
-    lockedUsers: '累计锁定 200 位高频付费用户',
-    assumption: '跨产品年均个人净充值 ¥1,000 / 人',
-    annualCommission: '¥20,000 / 年',
-    note: '多款 AI 工具与标讯应用交叉复购，单客生命周期价值持续放大',
-    featured: true,
-  },
-  {
-    tier: '行业咨询机构 / 深度渠道合伙人',
-    lockedUsers: '累计锁定 500 位深度付费用户',
-    assumption: '跨产品年均个人净充值 ¥2,000 / 人',
-    annualCommission: '¥100,000 / 年',
-    note: '存量锁定客群逐年沉淀叠加，长尾被动分成现金流上不封顶',
-  },
+const EXCLUDED_RULES = [
+  '历史已注册老用户不支持事后补绑或改绑（仅限全新账号首次注册瞬间锁定）',
+  '合伙人自推自充不计佣（不可绑定本人账号，本人账户充值自动排除）',
+  '企业账户充值、团队席位采购与他人代充不计佣（严格仅限用户本人个人账户充值）',
+  '钱包既有余额二次消费与已退费金额不重复计佣（仅在现金充值入账时一次性计提）',
 ];
 
 export function PartnerLandingPage({ session, publicApps = [], onNavigate }) {
   const appNames = publicApps.map((a) => a.name).filter(Boolean);
   return (
-    <div className="mx-auto max-w-6xl space-y-12 px-4 py-10 sm:px-6 sm:py-12">
-      {/* Ad-Poster Campaign Hero Banner */}
+    <div className="mx-auto max-w-6xl space-y-10 px-4 py-8 sm:px-6 sm:py-10">
+      {/* Clean Editorial Ad Hero */}
       <section
         data-testid="partner-ad-hero"
-        className="relative overflow-hidden rounded-3xl border border-[#0E3F4B] bg-gradient-to-br from-[#061820] via-[#0B2D39] to-[#087F8C] text-white shadow-xl"
+        className="rounded-3xl bg-gradient-to-br from-[#0B222C] via-[#0E313D] to-[#086974] px-7 py-9 text-white shadow-lg sm:px-11 sm:py-12"
       >
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 1200 640"
-          preserveAspectRatio="none"
-          className="pointer-events-none absolute inset-0 h-full w-full"
-        >
-          <defs>
-            <radialGradient id="partner-hero-gold" cx="18%" cy="18%" r="52%">
-              <stop offset="0%" stopColor="#FBBF24" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#FBBF24" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id="partner-hero-mint" cx="86%" cy="26%" r="54%">
-              <stop offset="0%" stopColor="#35C4A3" stopOpacity="0.30" />
-              <stop offset="100%" stopColor="#35C4A3" stopOpacity="0" />
-            </radialGradient>
-            <linearGradient id="partner-hero-beam" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.08" />
-              <stop offset="50%" stopColor="#35C4A3" stopOpacity="0.05" />
-              <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          <rect width="1200" height="640" fill="url(#partner-hero-gold)" />
-          <rect width="1200" height="640" fill="url(#partner-hero-mint)" />
-          <polygon points="640,0 920,0 560,640 280,640" fill="url(#partner-hero-beam)" />
-          <circle cx="1030" cy="140" r="210" fill="none" stroke="#5CE6C4" strokeOpacity="0.14" strokeWidth="1.5" />
-          <circle cx="1030" cy="140" r="310" fill="none" stroke="#FCD34D" strokeOpacity="0.10" strokeWidth="1" />
-          <path d="M0 520 H1200" stroke="#FFFFFF" strokeOpacity="0.06" strokeWidth="1" />
-        </svg>
-
-        <div className="relative z-10 grid items-center gap-8 px-7 py-7 sm:px-10 sm:py-9 lg:grid-cols-[1.15fr_0.85fr] lg:gap-10 lg:px-12 lg:py-10">
+        <div className="grid items-center gap-8 lg:grid-cols-[1.18fr_0.82fr] lg:gap-10">
           <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/45 bg-amber-300/15 px-3.5 py-1 text-xs font-bold tracking-wide text-amber-200">
-                <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-                归一（UniHub）全生态代理合伙人招募
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-[#35C4A3]/45 bg-[#35C4A3]/15 px-3 py-1 text-xs font-semibold text-[#8AF5DA]">
-                0 元入驻 · 官方直结
-              </span>
+            <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-wider text-[#6EE7C8]">
+              <span className="h-2 w-2 rounded-full bg-[#35C4A3]" />
+              <span>归一（UniHub）全生态合伙人计划</span>
             </div>
 
-            <h1 className="mt-5 tracking-tight">
-              <span className="block bg-gradient-to-r from-amber-200 via-amber-300 to-[#5CE6C4] bg-clip-text text-3xl font-black leading-[1.18] text-transparent sm:text-5xl">
+            <h1 className="mt-4 tracking-tight">
+              <span className="block text-3xl font-black leading-tight text-white sm:text-4xl lg:text-[44px]">
                 一旦锁定用户，终身分成
               </span>
-              <span className="mt-3 block text-2xl font-extrabold leading-snug text-white sm:text-[34px]">
-                全生态产品长期享{' '}
-                <span className="text-amber-200 underline decoration-amber-300/80 decoration-4 underline-offset-8">
-                  10% 现金充值返佣
-                </span>
+              <span className="mt-2.5 block text-lg font-bold text-[#6EE7C8] sm:text-2xl">
+                全生态产品长期享 10% 现金充值返佣
               </span>
             </h1>
 
-            <p className="mt-5 max-w-2xl text-sm leading-relaxed text-white/85 sm:text-base">
-              新用户在首次注册时通过你的<strong className="font-semibold text-white">推广链接、专属二维码或邀请码</strong>完成一次绑定，归属关系即刻永久锁定。此后该用户在<strong className="font-semibold text-white">归一（UniHub）全部已接入生态产品与共享钱包</strong>中的每一笔个人现金充值、续订与复购，均按实付净额的 <strong className="font-bold text-amber-200">10%</strong> 自动为你分账——不限次数、不设封顶、比例永不衰减。
+            <p className="mt-4 max-w-xl text-sm leading-relaxed text-white/80 sm:text-base">
+              新用户首次注册绑定你的邀请码，即永久锁定归属关系。此后在全系接入应用与共享钱包的每笔个人现金充值，长期按实付净额 10% 自动为你分账。
             </p>
-
-            <div className="mt-5 flex flex-wrap items-center gap-2 text-xs font-semibold">
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-white">
-                <Lock className="h-3.5 w-3.5 text-amber-300" />
-                首注一次锁定 · 永久归属
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-white">
-                <Layers className="h-3.5 w-3.5 text-[#5CE6C4]" />
-                一码通推全系应用与新品
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-white">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#5CE6C4]" />
-                7 天自动结算 · 满 ¥50 提现
-              </span>
-            </div>
 
             <div className="mt-8 flex flex-wrap items-center gap-3.5">
               {session?.user ? (
                 <NavLink
                   href="/console/partner"
                   onNavigate={onNavigate}
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-200 to-[#35C4A3] px-6 py-3.5 text-sm font-extrabold text-[#072029] shadow-lg transition hover:brightness-105"
+                  className="group inline-flex cursor-pointer items-center gap-3 rounded-xl bg-white py-3 pl-6 pr-3.5 text-sm font-bold text-[#0B222C] shadow-lg shadow-black/25 ring-4 ring-white/15 transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#E6FAF5] hover:ring-white/30 hover:shadow-xl active:translate-y-0 active:scale-[0.99]"
                 >
                   <span>进入分销合伙人后台</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#087F8C] text-white transition-all duration-150 group-hover:translate-x-0.5 group-hover:bg-[#066570]">
+                    <ArrowRight className="h-4 w-4" />
+                  </span>
                 </NavLink>
               ) : (
                 <>
                   <a
                     href="/register?return_to=%2Fconsole%2Fpartner"
-                    className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-200 to-[#35C4A3] px-6 py-3.5 text-sm font-extrabold text-[#072029] shadow-lg transition hover:brightness-105"
+                    className="group inline-flex cursor-pointer items-center gap-3 rounded-xl bg-white py-3 pl-6 pr-3.5 text-sm font-bold text-[#0B222C] shadow-lg shadow-black/25 ring-4 ring-white/15 transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#E6FAF5] hover:ring-white/30 hover:shadow-xl active:translate-y-0 active:scale-[0.99]"
                   >
-                    <span>立即免费注册成为合伙人</span>
-                    <ArrowRight className="h-4 w-4" />
+                    <span>立即免费开通合伙人</span>
+                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#087F8C] text-white transition-all duration-150 group-hover:translate-x-0.5 group-hover:bg-[#066570]">
+                      <ArrowRight className="h-4 w-4" />
+                    </span>
                   </a>
                   <a
                     href="/login?return_to=%2Fconsole%2Fpartner"
-                    className="inline-flex items-center gap-2 rounded-xl border border-white/30 bg-white/10 px-5 py-3.5 text-sm font-semibold text-white backdrop-blur-xs transition hover:border-white/55 hover:bg-white/20"
+                    className="inline-flex cursor-pointer items-center rounded-xl border border-white/25 bg-white/[0.08] px-5 py-3.5 text-sm font-semibold text-white transition-all duration-150 hover:-translate-y-0.5 hover:border-white/55 hover:bg-white/18 active:translate-y-0"
                   >
-                    已有账号，登录开通取链
+                    已有账号登录
                   </a>
                 </>
               )}
               <a
                 href="#partner-policy"
-                className="inline-flex items-center gap-1 px-2 py-2 text-xs font-semibold text-white/80 underline-offset-4 transition hover:text-amber-200 hover:underline"
+                className="inline-flex cursor-pointer items-center rounded-xl border border-white/20 bg-white/[0.05] px-4 py-3.5 text-sm font-medium text-white/90 transition-all duration-150 hover:-translate-y-0.5 hover:border-white/45 hover:bg-white/12 hover:text-white active:translate-y-0"
               >
-                查看完整代理政策条款 ↓
+                代理政策细则 ↓
               </a>
             </div>
           </div>
 
-          {/* Right Poster Visual Showcase Card */}
-          <div className="rounded-2xl border border-white/20 bg-[#05161D]/80 p-6 shadow-2xl backdrop-blur-md sm:p-7">
-            <div className="flex items-center justify-between gap-2 border-b border-white/12 pb-4">
-              <div className="flex items-center gap-2 text-xs font-bold tracking-wide text-[#8AF5DA]">
-                <Award className="h-4 w-4 text-amber-300" />
-                <span>代理收益核心机制</span>
-              </div>
-              <span className="rounded-full bg-amber-300 px-2.5 py-0.5 text-[11px] font-extrabold text-[#072029]">
-                终身分成保障
+          {/* Clean Big-Number Visual Focal Card */}
+          <div className="rounded-2xl border border-white/15 bg-white/[0.07] p-6 sm:p-7">
+            <div className="flex flex-wrap items-baseline gap-3">
+              <span className="text-6xl font-black tracking-tight text-white tabular-nums sm:text-7xl">
+                10%
+              </span>
+              <span className="whitespace-nowrap text-base font-bold text-[#6EE7C8]">
+                终身净充值分成
               </span>
             </div>
-
-            <div className="mt-5 flex items-baseline justify-between gap-4 rounded-2xl border border-amber-300/30 bg-gradient-to-r from-amber-300/15 via-amber-200/10 to-[#35C4A3]/15 px-5 py-4">
-              <div>
-                <div className="text-xs font-semibold text-amber-200">全生态个人现金净充值返佣</div>
-                <div className="mt-1 text-5xl font-black tracking-tight text-amber-300 sm:text-6xl">
-                  10<span className="text-3xl sm:text-4xl">%</span>
-                </div>
-              </div>
-              <div className="space-y-1 text-right text-xs text-white/85">
-                <div className="font-bold text-white">单笔无上限 · 单客无封顶</div>
-                <div>首充与后续复购同享 10%</div>
-                <div className="text-[#8AF5DA]">底层账本逐笔实时核算</div>
-              </div>
-            </div>
-
-            <div className="mt-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-white">1. 新客首次注册绑定你的邀请码</div>
-                  <div className="mt-0.5 text-[11px] text-white/65">支持 30 天短链自动追踪 / 扫码 / 手填邀请码</div>
-                </div>
-                <span className="shrink-0 rounded-md border border-amber-300/40 bg-amber-300/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-                  永久锁定
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-white">2. 在任意接入产品或钱包个人充值</div>
-                  <div className="mt-0.5 text-[11px] text-white/65">订阅会员、买算力积分包、钱包续费全部归因</div>
-                </div>
-                <span className="shrink-0 rounded-md border border-[#35C4A3]/40 bg-[#35C4A3]/20 px-2 py-0.5 text-[11px] font-bold text-[#8AF5DA]">
-                  笔笔 +10%
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-white">3. 未来新上架产品自动纳入分成</div>
-                  <div className="mt-0.5 text-[11px] text-white/65">无需二次推广绑定，长尾复利持续躺赚</div>
-                </div>
-                <span className="shrink-0 rounded-md border border-amber-300/40 bg-amber-300/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-                  终身分成
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-4 rounded-xl border border-amber-300/35 bg-amber-300/12 px-4 py-2.5 text-center text-xs font-semibold text-amber-100">
-              核心承诺：一旦锁定用户，终身分成 · 收益长期有效
-            </div>
-          </div>
-        </div>
-
-        {/* Hero Bottom KPI & Ecosystem Strip */}
-        <div className="relative z-10 border-t border-white/15 bg-[#041218]/65 px-7 py-5 sm:px-10 lg:px-12">
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <div>
-              <div className="text-lg font-extrabold text-amber-300 sm:text-xl">0 元免费开通</div>
-              <div className="mt-0.5 text-xs text-white/70">登记微信或支付宝即刻成为合伙人</div>
-            </div>
-            <div>
-              <div className="text-lg font-extrabold text-[#7CF3D4] sm:text-xl">30 天防丢追踪</div>
-              <div className="mt-0.5 text-xs text-white/70">推广链接签名 Cookie 自动归因锁客</div>
-            </div>
-            <div>
-              <div className="text-lg font-extrabold text-white sm:text-xl">7 天自动结算</div>
-              <div className="mt-0.5 text-xs text-white/70">退费保护期满自动转入可提现余额</div>
-            </div>
-            <div>
-              <div className="text-lg font-extrabold text-amber-300 sm:text-xl">¥50.00 起提</div>
-              <div className="mt-0.5 text-xs text-white/70">支持微信收款码与支付宝快速打款</div>
-            </div>
-          </div>
-
-          {appNames.length > 0 && (
-            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/10 pt-4">
-              <span className="text-xs font-semibold text-white/75">一码通推已接入产品：</span>
-              {appNames.map((name) => (
-                <span
-                  key={name}
-                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-semibold text-white"
-                >
-                  {name}
-                </span>
-              ))}
-              <span className="rounded-full border border-[#35C4A3]/40 bg-[#35C4A3]/15 px-3 py-1 text-xs font-semibold text-[#8AF5DA]">
-                归一共享钱包
-              </span>
-              <span className="rounded-full border border-dashed border-amber-300/45 bg-amber-300/10 px-3 py-1 text-xs font-medium text-amber-200">
-                + 后续新增接入的全部产品自动生效
-              </span>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Section 2: Complete & Explicit Agency Policy Clauses */}
-      <section id="partner-policy" className="scroll-mt-20 space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-[#087F8C]/10 px-3 py-1 text-xs font-semibold text-[#087F8C]">
-              <FileText className="h-3.5 w-3.5" />
-              官方代理政策细则
-            </div>
-            <h2 className="mt-2.5 text-2xl font-bold tracking-tight text-[#142B35] sm:text-3xl">
-              六大代理政策条款，规则清晰透明
-            </h2>
-            <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-[#536D77]">
-              从准入门槛、永久锁客机制、分成计算公式到退费冲销与提现打款，所有代理政策均固化于归一底层不可变结算账本，系统自动执行、逐笔可查。
+            <p className="mt-1.5 text-xs text-white/65">
+              单笔无上限 · 单客无封顶 · 比例长期稳定
             </p>
-          </div>
-          <div className="rounded-xl border border-[#087F8C]/25 bg-[#087F8C]/[0.06] px-4 py-2.5 text-xs font-semibold text-[#087F8C]">
-            核心原则：一旦锁定用户，终身分成 · 全生态统一 10% 净充值返佣
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-          {PARTNER_POLICY_CLAUSES.map((clause) => {
-            const Icon = clause.icon;
-            return (
-              <article
-                key={clause.title}
-                className="flex flex-col justify-between rounded-2xl border border-[#DEE8EC] bg-white p-6 shadow-xs transition hover:border-[#087F8C]/45"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded-md bg-[#F3F8FA] px-2.5 py-1 text-[11px] font-bold text-[#087F8C]">
-                      {clause.badge}
-                    </span>
-                    <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#087F8C]/10 text-[#087F8C]">
-                      <Icon className="h-4 w-4" />
-                    </span>
-                  </div>
-                  <h3 className="mt-4 text-base font-bold text-[#142B35]">{clause.title}</h3>
-                  <p className="mt-2 text-sm leading-relaxed text-[#536D77]">{clause.body}</p>
-                </div>
-                <div className="mt-4 border-t border-[#EFF4F6] pt-3 text-xs font-semibold text-[#087F8C]">
-                  {clause.highlight}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Section 3: Explicit Commission Scope vs Boundary Checklist */}
-      <section className="space-y-5">
-        <div>
-          <h2 className="text-xl font-bold text-[#142B35] sm:text-2xl">
-            计佣范围与合规边界说明（哪些计佣 · 哪些不计佣）
-          </h2>
-          <p className="mt-1 text-sm text-[#536D77]">
-            事前把计佣口径与排除边界讲清楚，不玩文字游戏，方便个人推广者与渠道团队精准规划获客策略。
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <div className="rounded-2xl border border-emerald-200 bg-white p-6 shadow-xs">
-            <div className="flex items-center gap-2.5 border-b border-emerald-100 pb-4">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700">
-                <CheckCircle2 className="h-4 w-4" />
-              </span>
-              <div>
-                <h3 className="text-base font-bold text-[#142B35]">明确计入 10% 终身分成的情形</h3>
-                <p className="text-xs text-emerald-700">满足新客首次注册锁定后，以下个人现金充值自动全额纳入计佣基数</p>
-              </div>
-            </div>
-            <ul className="mt-4 space-y-3.5">
-              {ELIGIBLE_COMMISSION_RULES.map((item) => (
-                <li key={item.title} className="flex items-start gap-2.5">
-                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  <div className="text-sm">
-                    <div className="font-bold text-[#142B35]">{item.title}</div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-[#536D77]">{item.detail}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 shadow-xs">
-            <div className="flex items-center gap-2.5 border-b border-[#EFF4F6] pb-4">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
-                <CircleOff className="h-4 w-4" />
-              </span>
-              <div>
-                <h3 className="text-base font-bold text-[#142B35]">不计入分成的边界与风控红线</h3>
-                <p className="text-xs text-[#536D77]">系统自动识别以下非个人新客充值场景，保障分销体系长期健康可持续</p>
-              </div>
-            </div>
-            <ul className="mt-4 space-y-3.5">
-              {INELIGIBLE_BOUNDARY_RULES.map((item) => (
-                <li key={item.title} className="flex items-start gap-2.5">
-                  <span className="mt-1 inline-block h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-                  <div className="text-sm">
-                    <div className="font-bold text-[#142B35]">{item.title}</div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-[#536D77]">{item.detail}</p>
-                  </div>
-                </li>
-              ))}
+            <ul className="mt-5 space-y-2.5 border-t border-white/12 pt-5 text-sm text-white/90">
+              <li className="flex items-center gap-2.5">
+                <Check className="h-4 w-4 shrink-0 text-[#5EEAD4]" />
+                <span>0 元开通，免加盟费与押金</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <Check className="h-4 w-4 shrink-0 text-[#5EEAD4]" />
+                <span>首注绑定（30 天链接追踪），永久有效</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <Check className="h-4 w-4 shrink-0 text-[#5EEAD4]" />
+                <span>全系接入应用、共享钱包及新品互通</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <Check className="h-4 w-4 shrink-0 text-[#5EEAD4]" />
+                <span>7 天自动结算，满 ¥50 微信/支付宝提现</span>
+              </li>
             </ul>
           </div>
         </div>
       </section>
 
-      {/* Section 4: 4-Step Workflow */}
-      <section className="rounded-3xl border border-[#DEE8EC] bg-white p-6 shadow-xs sm:p-8">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-bold text-[#142B35] sm:text-2xl">四步开启全生态代理分成</h2>
-            <p className="mt-1 text-sm text-[#536D77]">
-              无需技术对接，全程自助开通，推广转化与账单结算在合伙人后台一目了然。
-            </p>
-          </div>
-          <span className="rounded-full bg-[#F3F8FA] px-3.5 py-1 text-xs font-semibold text-[#087F8C]">
-            平均 1 分钟完成入驻开通
+      {/* Clean 6-Cell Hairline Policy Table */}
+      <section id="partner-policy" className="scroll-mt-20 space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-xl font-bold text-[#142B35] sm:text-2xl">代理政策核心规则</h2>
+          <span className="text-xs font-medium text-[#536D77]">
+            底层账本自动执行 · 账目逐笔透明可查
           </span>
         </div>
 
-        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {PARTNER_WORKFLOW_STEPS.map((item) => (
-            <div
-              key={item.step}
-              className="rounded-2xl border border-[#DEE8EC] bg-[#F6FAFB] p-5"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-2xl font-black tracking-tight text-[#087F8C]">{item.step}</span>
-                <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#536D77] border border-[#DEE8EC]">
-                  步骤 {item.step}
+        <div className="grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-[#DEE8EC] bg-[#E5EEF1] sm:grid-cols-2 lg:grid-cols-3">
+          {PARTNER_POLICY_ITEMS.map((item) => (
+            <div key={item.step} className="bg-white p-6">
+              <div className="text-xs font-semibold text-[#087F8C]">{item.step}</div>
+              <h3 className="mt-1.5 text-base font-bold text-[#142B35]">{item.title}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-[#536D77]">{item.body}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Clean 2-Column Scope Checklist */}
+      <section className="space-y-4">
+        <h2 className="text-xl font-bold text-[#142B35] sm:text-2xl">计佣范围与合规边界说明</h2>
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+            <div className="flex items-center gap-2 text-base font-bold text-[#142B35]">
+              <CheckCircle2 className="h-5 w-5 text-[#087F8C]" />
+              <h3>计入 10% 终身分成</h3>
+            </div>
+            <ul className="mt-4 space-y-3 text-sm leading-relaxed text-[#142B35]/85">
+              {ELIGIBLE_RULES.map((rule) => (
+                <li key={rule} className="flex items-start gap-2.5">
+                  <Check className="mt-1 h-4 w-4 shrink-0 text-[#087F8C]" />
+                  <span>{rule}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+            <div className="flex items-center gap-2 text-base font-bold text-[#142B35]">
+              <AlertCircle className="h-5 w-5 text-[#536D77]" />
+              <h3>不计入分成范围</h3>
+            </div>
+            <ul className="mt-4 space-y-3 text-sm leading-relaxed text-[#536D77]">
+              {EXCLUDED_RULES.map((rule) => (
+                <li key={rule} className="flex items-start gap-2.5">
+                  <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#94AEB8]" />
+                  <span>{rule}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* Clean Compact Ecosystem Products & Bottom Action Card */}
+      <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6 sm:p-8">
+        <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
+          <div className="space-y-3">
+            <h2 className="text-lg font-bold text-[#142B35]">
+              一码通推全生态产品 · 一次锁定终身有效
+            </h2>
+            {appNames.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {appNames.map((name) => (
+                  <span
+                    key={name}
+                    className="rounded-lg border border-[#DEE8EC] bg-[#F6FAFB] px-3 py-1 text-xs font-semibold text-[#142B35]"
+                  >
+                    {name}
+                  </span>
+                ))}
+                <span className="rounded-lg border border-[#DEE8EC] bg-[#F6FAFB] px-3 py-1 text-xs font-semibold text-[#087F8C]">
+                  归一共享钱包
+                </span>
+                <span className="rounded-lg border border-dashed border-[#B6CBD2] px-3 py-1 text-xs text-[#536D77]">
+                  + 后续新接入产品自动生效
                 </span>
               </div>
-              <h3 className="mt-3 text-base font-bold text-[#142B35]">{item.title}</h3>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#536D77]">{item.desc}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Section 5: Lifetime Revenue Compounding Projection */}
-      <section className="space-y-5">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-[#087F8C]/10 px-3 py-1 text-xs font-semibold text-[#087F8C]">
-              <TrendingUp className="h-3.5 w-3.5" />
-              长尾复利价值测算
-            </div>
-            <h2 className="mt-2 text-xl font-bold text-[#142B35] sm:text-2xl">
-              为什么「一旦锁定用户，终身分成」远胜一次性拉新返现？
-            </h2>
-            <p className="mt-1 max-w-3xl text-sm text-[#536D77]">
-              AI 生产力工具与招投标商业数据属于高频刚需消耗品。你锁定的每一位新用户，随着日常持续充值积分、续订会员以及使用更多新接入产品，都在源源不断为你创造被动现金流：
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
-          {REVENUE_PROJECTIONS.map((proj) => (
-            <div
-              key={proj.tier}
-              className={`flex flex-col justify-between rounded-2xl border p-6 ${
-                proj.featured
-                  ? 'border-[#087F8C] bg-white shadow-md'
-                  : 'border-[#DEE8EC] bg-white shadow-xs'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[#087F8C]">{proj.tier}</span>
-                  {proj.featured && (
-                    <span className="rounded-full bg-[#087F8C] px-2.5 py-0.5 text-[11px] font-bold text-white">
-                      主流渠道模型
-                    </span>
-                  )}
-                </div>
-                <div className="mt-3 text-sm font-bold text-[#142B35]">{proj.lockedUsers}</div>
-                <div className="mt-0.5 text-xs text-[#536D77]">{proj.assumption}</div>
-                <div className="mt-4 rounded-xl bg-[#F3F8FA] px-4 py-3">
-                  <div className="text-[11px] font-semibold text-[#536D77]">预计年化持续分成（10%）</div>
-                  <div className="mt-0.5 text-2xl font-black text-[#087F8C]">{proj.annualCommission}</div>
-                </div>
-              </div>
-              <p className="mt-4 text-xs leading-relaxed text-[#536D77]">{proj.note}</p>
-            </div>
-          ))}
-        </div>
-        <p className="text-xs text-[#536D77]">
-          * 注：以上数据为基于 10% 返佣比例的收益测算示例，不构成固定收益承诺；实际收益按名下已锁定用户真实发生的个人现金净充值金额 × 10% 实时入账，上不封顶。
-        </p>
-      </section>
-
-      {/* Section 6: Live Distributable Ecosystem Apps Directory (if apps exist) */}
-      {publicApps.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-bold text-[#142B35] sm:text-2xl">
-                当前可代理推广的全生态产品（{publicApps.length} 款接入应用 + 共享钱包）
-              </h2>
-              <p className="mt-1 text-sm text-[#536D77]">
-                开通合伙人后，可在后台为以下任意单品一键生成专属定向推广链接与二维码海报，锁客后跨全系产品共享终身分成。
+            ) : (
+              <p className="text-sm text-[#536D77]">
+                覆盖归一（UniHub）全部已接入生态应用、共享钱包及后续新上架产品。
               </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {publicApps.map((app) => (
-              <div
-                key={app.id || app.name}
-                className="flex flex-col justify-between rounded-2xl border border-[#DEE8EC] bg-white p-5 shadow-xs"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Boxes className="h-4 w-4 shrink-0 text-[#087F8C]" />
-                      <h3 className="text-base font-bold text-[#142B35]">{app.name}</h3>
-                    </div>
-                    <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                      10% 终身分成
-                    </span>
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-[#536D77]">
-                    {app.description || '已接入归一（UniHub）统一身份与计费中心，支持推广短链、海报二维码与邀请码首次注册永久锁定。'}
-                  </p>
-                </div>
-                <div className="mt-4 border-t border-[#EFF4F6] pt-2.5 text-[11px] font-medium text-[#087F8C]">
-                  支持单品定向推广链接 · 跨全生态个人充值互通计佣
-                </div>
-              </div>
-            ))}
-
-            <div className="flex flex-col justify-between rounded-2xl border border-dashed border-[#087F8C]/40 bg-[#F3F8FA] p-5">
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Wallet className="h-4 w-4 shrink-0 text-[#087F8C]" />
-                    <h3 className="text-base font-bold text-[#142B35]">归一共享钱包与后续新品</h3>
-                  </div>
-                  <span className="shrink-0 rounded-full border border-[#087F8C]/30 bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#087F8C]">
-                    自动生效
-                  </span>
-                </div>
-                <p className="mt-2 text-xs leading-relaxed text-[#536D77]">
-                  被锁定用户在归一门户共享钱包发起的个人余额充值，以及平台后续新增接入的全部产品，均自动纳入你的 10% 终身分成范围。
-                </p>
-              </div>
-              <div className="mt-4 border-t border-[#DEE8EC] pt-2.5 text-[11px] font-medium text-[#536D77]">
-                无需重复申请代理权限 · 一次锁定终身受益
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Bottom Ad Conversion Banner */}
-      <section className="rounded-3xl border border-[#0E3F4B] bg-gradient-to-r from-[#071D26] via-[#0C3340] to-[#087F8C] p-8 text-white shadow-lg sm:p-10">
-        <div className="flex flex-col items-start justify-between gap-6 lg:flex-row lg:items-center">
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-300">
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>一旦锁定用户，终身分成</span>
-            </div>
-            <h2 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-              现在开通归一合伙人，抢先锁定你的首批终身收益用户
-            </h2>
-            <p className="max-w-2xl text-sm text-white/80">
-              新用户首注归属具有唯一性——越早分享你的专属推广链接或二维码，越早将目标客群永久锁定在你的分销名下，长期共享全生态 10% 现金充值分成。
-            </p>
+            )}
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
@@ -793,25 +393,25 @@ export function PartnerLandingPage({ session, publicApps = [], onNavigate }) {
               <NavLink
                 href="/console/partner"
                 onNavigate={onNavigate}
-                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-200 to-[#35C4A3] px-6 py-3.5 text-sm font-extrabold text-[#072029] shadow-md transition hover:brightness-105"
+                className="group inline-flex cursor-pointer items-center gap-2.5 rounded-xl bg-[#087F8C] px-6 py-3 text-sm font-bold text-white shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#066570] hover:shadow-md active:translate-y-0"
               >
                 <span>进入分销合伙人后台</span>
-                <ArrowRight className="h-4 w-4" />
+                <ArrowRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" />
               </NavLink>
             ) : (
               <>
                 <a
                   href="/register?return_to=%2Fconsole%2Fpartner"
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-200 to-[#35C4A3] px-6 py-3.5 text-sm font-extrabold text-[#072029] shadow-md transition hover:brightness-105"
+                  className="group inline-flex cursor-pointer items-center gap-2.5 rounded-xl bg-[#087F8C] px-6 py-3 text-sm font-bold text-white shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#066570] hover:shadow-md active:translate-y-0"
                 >
-                  <span>免费注册并开通合伙人</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <span>立即免费开通合伙人</span>
+                  <ArrowRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" />
                 </a>
                 <a
                   href="/login?return_to=%2Fconsole%2Fpartner"
-                  className="inline-flex items-center gap-2 rounded-xl border border-white/30 bg-white/10 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-white/20"
+                  className="inline-flex cursor-pointer items-center rounded-xl border border-[#DEE8EC] bg-white px-5 py-3 text-sm font-semibold text-[#142B35] transition-all duration-150 hover:-translate-y-0.5 hover:border-[#087F8C] hover:text-[#087F8C] active:translate-y-0"
                 >
-                  登录已有账号
+                  已有账号登录
                 </a>
               </>
             )}
