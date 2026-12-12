@@ -303,18 +303,51 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
   app.post('/api/admin/suppliers/:supplierId/topups', jsonWrite, async (request, reply) => {
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     try {
+      const body = request.body ?? {};
+      let liveDeltaQuota = 0;
+      let calibrationReport = null;
+      if (body.syncLiveBalance === true) {
+        const calRes = await autoCalibrateSuppliers(pool, {
+          region,
+          currency,
+          sessionKey,
+          origin,
+          routerAdminConfig,
+          apiRouterAdminConfig,
+          fxRates,
+          envMailConfig: supplierMailConfig,
+          supplierId: request.params.supplierId,
+          skipAutoLedgerRecord: true,
+          operatorUserId: request.auth.userId,
+          operatorSubject: request.auth.subject,
+          allowLoopbackProbes,
+          sendMailTransport,
+          fetchImpl: supplierFetchImpl,
+        });
+        calibrationReport = calRes.calibrationReport;
+        liveDeltaQuota = Number(calibrationReport?.calibrated?.[0]?.delta ?? 0);
+      }
+
       const result = await recordSupplierTopup(pool, {
         supplierId: request.params.supplierId,
         operatorUserId: request.auth.userId,
         currency,
         sessionKey,
         origin,
+        routerAdminConfig,
+        apiRouterAdminConfig,
         envMailConfig: supplierMailConfig,
         sendMailTransport,
         fetchImpl: supplierFetchImpl,
-        input: request.body ?? {},
+        input: body.syncLiveBalance === true
+          ? { ...body, preserveLiveBalance: body.preserveLiveBalance !== false }
+          : body,
+        liveDeltaQuota,
       });
-      return reply.code(201).send(result);
+      return reply.code(201).send({
+        ...result,
+        ...(calibrationReport ? { calibrationReport } : {}),
+      });
     } catch (error) {
       return sendBillingError(reply, error);
     }

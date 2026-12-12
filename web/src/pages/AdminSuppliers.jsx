@@ -86,7 +86,8 @@ const ERROR_MESSAGES = {
   invalid_supplier_slug: '供货商标识仅允许小写字母、数字、连字符或下划线（2-64位）。',
   supplier_slug_already_exists: '该供货商标识已存在，请更换唯一标识。',
   invalid_supplier_category_subtype_pair: '供应商一级分类与子类型不匹配（LLM 对应模型，API/MCP 对应数据或工具）。',
-  invalid_topup_quota: '请输入有效的新增额度或盘点余量数值。',
+  invalid_topup_quota: '请输入官网实际到账的新增额度或盘点余量数值。',
+  invalid_topup_paid_amount: '请填写在官网实际支付的金额、外部订单号或新到期日后再登记财务台账。',
   invalid_alert_recipients: '请填写至少一个格式合法的告警收件邮箱。',
   probe_url_https_required: '探针地址须使用 HTTPS 协议。',
   probe_url_private_ip_blocked: '禁止探测内网保留或元数据地址。',
@@ -378,6 +379,8 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
     newExpiresAt: '',
     invoiceStatus: 'pending',
     note: '',
+    recommendedQuota: 0,
+    recommendedCash: 0,
   });
 
   // Config form state
@@ -783,17 +786,24 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
   function openTopup(supplier, prefill = null) {
     const target = supplier || suppliers[0] || null;
     if (!target) return;
-    const defaultQuota = target.unit === '页' ? '20000' : target.unit === '次' ? '50000' : target.unit === 'Credits' ? '30000' : '3000';
+    const isApiReady = Boolean(target.autoCalibrateReady);
+    const defaultAction = isApiReady
+      ? (target.quotaKind === 'unit_pack' ? 'pack_purchase' : 'topup')
+      : (target.latestBalance == null ? 'calibrate' : (target.quotaKind === 'unit_pack' ? 'pack_purchase' : 'topup'));
     setTopupModal(target);
     setTopupForm({
-      actionType: prefill?.actionType || (target.latestBalance == null ? 'calibrate' : 'topup'),
-      addedQuota: prefill?.addedQuota ? String(prefill.addedQuota) : defaultQuota,
-      paidMajor: prefill?.paidMajor != null ? String(prefill.paidMajor) : (target.latestBalance == null ? '0' : '3000'),
+      actionType: prefill?.actionType || defaultAction,
+      addedQuota: prefill?.addedQuota != null && prefill?.addedQuota !== '' ? String(prefill.addedQuota) : '',
+      paidMajor: prefill?.paidMajor != null && prefill?.paidMajor !== ''
+        ? String(prefill.paidMajor)
+        : (!isApiReady && target.latestBalance == null ? '0' : ''),
       paymentMethod: '企业支付宝',
       externalRef: '',
       newExpiresAt: target.expiresAt ? target.expiresAt.slice(0, 10) : '',
       invoiceStatus: 'pending',
       note: prefill?.note || '',
+      recommendedQuota: Number(prefill?.recommendedQuota) || 0,
+      recommendedCash: Number(prefill?.recommendedCash) || 0,
     });
   }
 
@@ -803,13 +813,16 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
     setModalBusy(true);
     setError('');
     try {
+      const isApiReady = Boolean(topupModal.autoCalibrateReady);
       const paidMinor = Math.max(0, Math.round((Number(topupForm.paidMajor) || 0) * 100));
       await apiRequest(`/api/admin/suppliers/${topupModal.id}/topups`, {
         method: 'POST',
         csrf: session.csrf,
         body: {
-          actionType: topupForm.actionType,
-          addedQuota: Number(topupForm.addedQuota),
+          actionType: isApiReady && topupForm.actionType === 'calibrate'
+            ? (topupModal.quotaKind === 'unit_pack' ? 'pack_purchase' : 'topup')
+            : topupForm.actionType,
+          addedQuota: topupForm.addedQuota === '' ? (isApiReady ? '' : NaN) : Number(topupForm.addedQuota),
           paidAmountMinor: paidMinor,
           paidCurrency: currency,
           paymentMethod: topupForm.paymentMethod,
@@ -817,14 +830,19 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
           newExpiresAt: topupForm.newExpiresAt || null,
           invoiceStatus: paidMinor === 0 && topupForm.actionType === 'calibrate' ? 'na' : topupForm.invoiceStatus,
           note: topupForm.note,
+          ...(isApiReady ? { syncLiveBalance: true, preserveLiveBalance: true } : {}),
         },
       });
       const targetName = topupModal.name;
       setTopupModal(null);
       await loadAll(true);
-      setNotice(`已入账并更新「${targetName}」可用水位与预计可用天数。`);
+      setNotice(
+        isApiReady
+          ? `已从官方接口同步「${targetName}」最新真实余量，并将采购支出与发票状态记入台账。`
+          : `已登记「${targetName}」官网到账额度并更新可用水位与预计可用天数。`,
+      );
     } catch (err) {
-      setError(ERROR_MESSAGES[err?.code] || '登记充值或校准余量失败，请检查输入。');
+      setError(ERROR_MESSAGES[err?.code] || '登记采购台账或校准余量失败，请检查输入。');
     } finally {
       setModalBusy(false);
     }
@@ -1159,11 +1177,16 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       openTopup(fullSup);
       return;
     }
+    const isApiReady = Boolean(fullSup.autoCalibrateReady);
     openTopup(fullSup, {
       actionType: fullSup.quotaKind === 'unit_pack' ? 'pack_purchase' : 'topup',
-      addedQuota: rec.recommendedTopupQuota || '',
-      paidMajor: rec.recommendedTopupCashCurrency || 0,
-      note: `按动态供需预测补足 ${rec.targetBufferDays} 天安全库存（流量预期 ${rec.growthMultiplier}x）`,
+      addedQuota: isApiReady ? '' : (rec.recommendedTopupQuota || ''),
+      paidMajor: isApiReady ? '' : (rec.recommendedTopupCashCurrency || ''),
+      recommendedQuota: rec.recommendedTopupQuota || 0,
+      recommendedCash: rec.recommendedTopupCashCurrency || 0,
+      note: rec.recommendedTopupQuota > 0
+        ? `按动态供需预测补足 ${rec.targetBufferDays} 天安全库存（流量预期 ${rec.growthMultiplier}x）`
+        : '',
     });
   }
 
@@ -1546,13 +1569,17 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
         />
       )}
 
-      {/* Modal 1: Record Topup / Calibrate (with inline supplier switcher when needed) */}
+      {/* Modal 1: Two-Step Official Recharge Guide & Procurement Bookkeeping / Calibration */}
       {topupModal && (
         <div className="sup-modal-backdrop" role="dialog" aria-modal="true" aria-label="登记供货商充值或校准">
           <form className="sup-modal" onSubmit={submitTopup}>
             <div className="sup-modal-head">
               <div>
-                <h3>登记充值 / 校准余量 · {topupModal.name}</h3>
+                <h3>
+                  {topupModal.autoCalibrateReady
+                    ? `官网充值指引 & 采购发票登记 · ${topupModal.name}`
+                    : `官网充值指引 & 线下到账登记 / 校准 · ${topupModal.name}`}
+                </h3>
                 <p>[{SUBTYPE_LABELS[topupModal.subtype]}] 当前余量：{formatQuotaValue(topupModal.latestBalance, topupModal.unit, topupModal)}</p>
               </div>
               <button type="button" className="admin-action quiet sup-btn-sm" onClick={() => setTopupModal(null)} aria-label="关闭弹窗"><X size={16} /></button>
@@ -1576,65 +1603,234 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
                 </select>
               </label>
             )}
-            <div className="sup-form-grid">
-              <label className="admin-field">
-                <span>登记类型</span>
-                <select
-                  className="sup-select"
-                  value={topupForm.actionType}
-                  onChange={(e) => setTopupForm({ ...topupForm, actionType: e.target.value })}
-                >
-                  <option value="topup">账户充值（在现有余量上累加）</option>
-                  <option value="pack_purchase">购买资源包 / 续订配额（累加）</option>
-                  <option value="calibrate">盘点校准当前实际余量（重置锚点）</option>
-                </select>
-              </label>
-              <label className="admin-field">
-                <span>{topupForm.actionType === 'calibrate' ? `校准后实际可用余量 (${topupModal.unit})` : `本次新增额度 (${topupModal.unit})`}</span>
-                <input
-                  type="number"
-                  step="0.0001"
-                  required
-                  value={topupForm.addedQuota}
-                  onChange={(e) => setTopupForm({ ...topupForm, addedQuota: e.target.value })}
-                />
-              </label>
-              <label className="admin-field">
-                <span>本次实付现金（{currency} 元）</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={topupForm.paidMajor}
-                  onChange={(e) => setTopupForm({ ...topupForm, paidMajor: e.target.value })}
-                />
-              </label>
-              <label className="admin-field">
-                <span>付款方式</span>
-                <input
-                  type="text"
-                  value={topupForm.paymentMethod}
-                  onChange={(e) => setTopupForm({ ...topupForm, paymentMethod: e.target.value })}
-                />
-              </label>
-              <label className="admin-field">
-                <span>资源包 / 套餐新到期日（可选）</span>
-                <input
-                  type="date"
-                  value={topupForm.newExpiresAt}
-                  onChange={(e) => setTopupForm({ ...topupForm, newExpiresAt: e.target.value })}
-                />
-              </label>
-              <label className="admin-field">
-                <span>外部充值单号 / 合同号（可选）</span>
-                <input
-                  type="text"
-                  placeholder="如云厂商订单流水号"
-                  value={topupForm.externalRef}
-                  onChange={(e) => setTopupForm({ ...topupForm, externalRef: e.target.value })}
-                />
-              </label>
+
+            <div className="sup-flow-steps">
+              <div className="sup-step-card" data-step="1">
+                <div className="sup-step-head">
+                  <div className="sup-step-title">
+                    <span className="sup-step-pill">第一步 · 官网实付</span>
+                    <span>前往供货商官方平台完成真实支付或买包</span>
+                  </div>
+                  {topupModal.rechargeUrl && (
+                    <a
+                      href={topupModal.rechargeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="admin-action primary sup-btn-sm"
+                    >
+                      前往官方充值控制台 ↗
+                    </a>
+                  )}
+                </div>
+                <p className="sup-step-desc">
+                  注：本系统不直接发起线上扣款，上游平台亦未开放 API 自动买包接口；所有资金充值与资源包采购均须在供货商官网完成（公有云可在其财务中心签约企业支付宝余额自动代扣）。
+                </p>
+                {topupForm.recommendedQuota > 0 && (
+                  <div className="sup-step-rec">
+                    建议官网采购量：+{formatQuotaValue(topupForm.recommendedQuota, topupModal.unit)}
+                    {topupForm.recommendedCash > 0 && topupModal.unit !== currency
+                      ? `（预估支出约 ${formatMoney(Math.round(topupForm.recommendedCash * 100), currency)}）`
+                      : ''}
+                  </div>
+                )}
+              </div>
+
+              {topupModal.autoCalibrateReady ? (
+                <div className="sup-step-card" data-step="2" data-mode="api">
+                  <div className="sup-step-head">
+                    <div className="sup-step-title">
+                      <span className="sup-step-pill">第二步 · 同步与记票</span>
+                      <span>⚡ 已接通官方实时余量接口（余量以官方接口为准，不手工虚增）</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="admin-action sup-btn-sm"
+                      disabled={modalBusy || calibratingId === topupModal.id}
+                      onClick={async () => {
+                        const target = topupModal;
+                        setTopupModal(null);
+                        await handleAutoCalibrateOne(target);
+                      }}
+                    >
+                      已在官网付款 · 仅同步最新余量
+                    </button>
+                  </div>
+                  <p className="sup-step-desc">
+                    官网付款后点击上方按钮即可实时拉取最新余量（后台每 15 分钟亦会自动巡检感知到账）。若需统计采购现金支出或跟进待收进项发票，请填写下方实际付款信息并提交。
+                  </p>
+                </div>
+              ) : (
+                <div className="sup-step-card" data-step="2" data-mode="manual">
+                  <div className="sup-step-head">
+                    <div className="sup-step-title">
+                      <span className="sup-step-pill">第二步 · 到账回填</span>
+                      <span>已在官网实际到账后，录入本地监控锚点与财务发票台账</span>
+                    </div>
+                    {topupModal.supportsApiCalibration && (
+                      <button
+                        type="button"
+                        className="admin-action sup-btn-sm"
+                        disabled={modalBusy}
+                        onClick={() => {
+                          const target = topupModal;
+                          setTopupModal(null);
+                          openConfig(target);
+                        }}
+                      >
+                        改配官方财务密钥（免手工记账）
+                      </button>
+                    )}
+                  </div>
+                  <p className="sup-step-desc">
+                    {topupModal.supportsApiCalibration
+                      ? '提示：推荐挂载只读财务密钥自动同步真实余额；手工录入仅更新本地监控基线，请务必确认官网已实际到账后再提交。'
+                      : '提示：该供货商未开放余额查询 API，由 UniHub 按「录入基线 − 已结算实耗」实时核减。请务必确认已在官网购买到账或核对官网真实余量后再录入。'}
+                  </p>
+                </div>
+              )}
             </div>
+
+            {topupModal.autoCalibrateReady ? (
+              <div className="sup-form-grid">
+                <label className="admin-field">
+                  <span>采购台账类型</span>
+                  <select
+                    className="sup-select"
+                    value={topupForm.actionType === 'calibrate' ? (topupModal.quotaKind === 'unit_pack' ? 'pack_purchase' : 'topup') : topupForm.actionType}
+                    onChange={(e) => setTopupForm({ ...topupForm, actionType: e.target.value })}
+                  >
+                    <option value="pack_purchase">官网购买资源包 / 续订配额</option>
+                    <option value="topup">官网账户现金充值</option>
+                  </select>
+                </label>
+                <label className="admin-field">
+                  <span>本次官网实付现金（{currency} 元，必填）</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    placeholder="填官网实际付款金额，如 200"
+                    value={topupForm.paidMajor}
+                    onChange={(e) => setTopupForm({ ...topupForm, paidMajor: e.target.value })}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span>进项发票状态</span>
+                  <select
+                    className="sup-select"
+                    value={topupForm.invoiceStatus}
+                    onChange={(e) => setTopupForm({ ...topupForm, invoiceStatus: e.target.value })}
+                  >
+                    <option value="pending">待收进项发票（跟进催票）</option>
+                    <option value="received">已收到进项发票</option>
+                    <option value="na">无需开票</option>
+                  </select>
+                </label>
+                <label className="admin-field">
+                  <span>付款方式</span>
+                  <input
+                    type="text"
+                    value={topupForm.paymentMethod}
+                    onChange={(e) => setTopupForm({ ...topupForm, paymentMethod: e.target.value })}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span>官网购入规格备注（{topupModal.unit}，可选，不虚增接口余量）</span>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    min="0"
+                    placeholder="留空则按接口实测增量记录"
+                    value={topupForm.addedQuota}
+                    onChange={(e) => setTopupForm({ ...topupForm, addedQuota: e.target.value })}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span>外部充值单号 / 合同号（可选）</span>
+                  <input
+                    type="text"
+                    placeholder="如官网订单流水号"
+                    value={topupForm.externalRef}
+                    onChange={(e) => setTopupForm({ ...topupForm, externalRef: e.target.value })}
+                  />
+                </label>
+              </div>
+            ) : (
+              <div className="sup-form-grid">
+                <label className="admin-field">
+                  <span>线下登记类型</span>
+                  <select
+                    className="sup-select"
+                    value={topupForm.actionType}
+                    onChange={(e) => setTopupForm({ ...topupForm, actionType: e.target.value })}
+                  >
+                    <option value="topup">已在官网充值（在现有锚点上累加）</option>
+                    <option value="pack_purchase">已在官网新购资源包（在现有锚点上累加）</option>
+                    <option value="calibrate">核对官网当前实际余量（重置锚点）</option>
+                  </select>
+                </label>
+                <label className="admin-field">
+                  <span>{topupForm.actionType === 'calibrate' ? `官网当前实际可用余量 (${topupModal.unit})` : `官网本次到账新增额度 (${topupModal.unit})`}</span>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    required
+                    placeholder={topupForm.actionType === 'calibrate' ? `请输入官网实测剩余 ${topupModal.unit}` : `请输入官网实际购买 ${topupModal.unit}`}
+                    value={topupForm.addedQuota}
+                    onChange={(e) => setTopupForm({ ...topupForm, addedQuota: e.target.value })}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span>本次官网实付现金（{currency} 元）</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="盘点校准填 0，新购填实付金额"
+                    value={topupForm.paidMajor}
+                    onChange={(e) => setTopupForm({ ...topupForm, paidMajor: e.target.value })}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span>进项发票状态</span>
+                  <select
+                    className="sup-select"
+                    value={topupForm.invoiceStatus}
+                    onChange={(e) => setTopupForm({ ...topupForm, invoiceStatus: e.target.value })}
+                  >
+                    <option value="pending">待收进项发票（跟进催票）</option>
+                    <option value="received">已收到进项发票</option>
+                    <option value="na">无需开票</option>
+                  </select>
+                </label>
+                <label className="admin-field">
+                  <span>付款方式</span>
+                  <input
+                    type="text"
+                    value={topupForm.paymentMethod}
+                    onChange={(e) => setTopupForm({ ...topupForm, paymentMethod: e.target.value })}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span>资源包 / 套餐新到期日（可选）</span>
+                  <input
+                    type="date"
+                    value={topupForm.newExpiresAt}
+                    onChange={(e) => setTopupForm({ ...topupForm, newExpiresAt: e.target.value })}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span>外部充值单号 / 合同号（可选）</span>
+                  <input
+                    type="text"
+                    placeholder="如官网订单流水号"
+                    value={topupForm.externalRef}
+                    onChange={(e) => setTopupForm({ ...topupForm, externalRef: e.target.value })}
+                  />
+                </label>
+              </div>
+            )}
             <label className="admin-field">
               <span>采购 / 盘点备注（可选，记入台账）</span>
               <input
@@ -1660,7 +1856,11 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               <div className="sup-modal-foot-group">
                 <button type="button" className="admin-action" onClick={() => setTopupModal(null)}>取消</button>
                 <button type="submit" className="admin-action primary" disabled={modalBusy}>
-                  {modalBusy ? '正在入账…' : '确认入账并重算水位'}
+                  {modalBusy
+                    ? '正在处理…'
+                    : topupModal.autoCalibrateReady
+                      ? '同步官网余量并登记财务台账'
+                      : '确认已在官网到账 · 入账并重算水位'}
                 </button>
               </div>
             </div>
@@ -2186,7 +2386,7 @@ function AccountsSubpage({
                               </button>
                             )}
                             <button type="button" className="admin-action primary sup-btn-sm" onClick={() => onOpenTopup(s)}>
-                              登记充值 / 校准
+                              {s.autoCalibrateReady ? '充值指引 / 记台账' : '线下充值登记 / 校准'}
                             </button>
                             <button type="button" className="admin-action sup-btn-sm" onClick={() => onOpenConfig(s)}>
                               配置与趋势
@@ -2517,7 +2717,7 @@ function SupplierCard({
             </a>
           )}
           <button type="button" className="admin-action primary sup-btn-sm" onClick={onOpenTopup}>
-            登记充值 / 校准
+            {supplier.autoCalibrateReady ? '充值指引 / 记台账' : '线下充值登记 / 校准'}
           </button>
         </div>
       </div>
@@ -2913,7 +3113,7 @@ function ReplenishmentSubpage({
                               targetBufferDays,
                             })}
                           >
-                            {p.recommendedTopupQuota > 0 ? '按建议补货' : '登记充值'}
+                            {p.recommendedTopupQuota > 0 ? '去官网补货 & 记账' : '记采购发票台账'}
                           </button>
                         )}
                       </>
@@ -2946,10 +3146,10 @@ function ReplenishmentSubpage({
                           })}
                         >
                           {sup.latestBalance === null
-                            ? '手工首校'
+                            ? '手工盘点首校'
                             : p.recommendedTopupQuota > 0
-                              ? '按建议补货'
-                              : '登记充值'}
+                              ? '去官网补货 & 记账'
+                              : '线下充值登记'}
                         </button>
                       </>
                     )}
@@ -3438,7 +3638,7 @@ function LedgerSubpage({
         action={
           <button type="button" className="admin-action primary sup-btn-sm" onClick={onOpenRecordTopup}>
             <Plus size={14} aria-hidden="true" />
-            <span>登记充值 / 盘点校准</span>
+            <span>线下充值登记 / 盘点校准</span>
           </button>
         }
       >
@@ -3543,7 +3743,13 @@ function LedgerSubpage({
                         <td><strong>{r.supplierName}</strong></td>
                         <td>{r.actionType === 'calibrate' ? '盘点校准锚点' : r.actionType === 'pack_purchase' ? '增购资源包' : '账户充值'}</td>
                         <td><strong>{formatMoney(r.paidAmountMinor, r.paidCurrency)}</strong></td>
-                        <td>{r.actionType === 'calibrate' ? '校准为 ' : '+ '}{formatQuotaValue(r.addedQuota, r.unit)}</td>
+                        <td>
+                          {r.actionType === 'calibrate'
+                            ? `校准为 ${formatQuotaValue(r.addedQuota, r.unit)}`
+                            : r.addedQuota > 0
+                              ? `+ ${formatQuotaValue(r.addedQuota, r.unit)}`
+                              : '按官方接口实时余量'}
+                        </td>
                         <td>{formatQuotaValue(r.balanceAfter, r.unit)}</td>
                         <td>
                           <div className="sup-tbl-primary">

@@ -1436,8 +1436,32 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
     payload: { purgeZeroPaidCalibrations: true },
   });
   assert.equal(resetAliRes.statusCode, 200);
-  assert.equal(resetAliRes.json().supplier.latestBalance, null);
+  assert.equal( resetAliRes.json().supplier.latestBalance, null);
   assert.equal(resetAliRes.json().supplier.healthStatus, 'unconfigured');
+
+  // 6g. Shibo default thresholds (1,000 / 300) + Two-Step API-connected ledger recording preserves live API balance without fake inflation
+  assert.equal(shiboSupplier.warnThreshold, 1000);
+  assert.equal(shiboSupplier.criticalThreshold, 300);
+  const shiboLedgerOnlyRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${shiboSupplier.id}/topups`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {
+      actionType: 'pack_purchase',
+      paidAmountMinor: 20000,
+      addedQuota: 5600,
+      paymentMethod: '企业支付宝',
+      externalRef: 'SHIBO-INV-001',
+      invoiceStatus: 'pending',
+      syncLiveBalance: true,
+      preserveLiveBalance: true,
+    },
+  });
+  assert.equal(shiboLedgerOnlyRes.statusCode, 201);
+  assert.equal(shiboLedgerOnlyRes.json().supplier.latestBalance, 46820);
+  assert.equal(shiboLedgerOnlyRes.json().topup.paidAmountMinor, 20000);
+  assert.equal(shiboLedgerOnlyRes.json().topup.balanceAfter, 46820);
+  assert.equal(shiboLedgerOnlyRes.json().topup.invoiceStatus, 'pending');
 
   // 7. SSR rendering of /admin/suppliers and all ?tab= subpages must contain zero inline style="..." attributes (strict CSP style-src 'self')
   const ssrPageData = {
@@ -1670,10 +1694,22 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   await page.locator('section[aria-label="供货商紧凑列表视图"]').waitFor({ state: 'visible' });
   await page.locator('div[aria-label="展示布局切换"]').getByRole('button', { name: '卡片' }).click();
 
-  // Click One-Click Auto-Calibrate button and verify Shibo auto-calibrates to live 5,487 次 without opening manual input dialog!
+  // Click One-Click Auto-Calibrate button and verify Shibo auto-calibrates to live 5,487 次 and is HEALTHY (above 1,000 warnThreshold)!
   await page.getByRole('button', { name: '一键自动校准' }).click();
   await page.locator('[role="status"]', { hasText: '一键自动校准完成' }).waitFor({ state: 'visible' });
   const shiboCard = page.locator('article.sup-card', { hasText: '世舶科技' });
+  assert.match(await shiboCard.textContent(), /5,487 次/);
+  assert.match(await shiboCard.textContent(), /水位充足/);
+
+  // Verify Two-Step Official Recharge & Invoice Bookkeeping Modal on API-connected Shibo preserves live 5,487 次 without fake inflation!
+  await shiboCard.getByRole('button', { name: '充值指引 / 记台账' }).click();
+  const shiboDialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
+  await shiboDialog.waitFor({ state: 'visible' });
+  assert.match(await shiboDialog.textContent(), /第一步 · 官网实付/);
+  assert.match(await shiboDialog.textContent(), /第二步 · 同步与记票/);
+  await shiboDialog.locator('input[type="number"]').first().fill('200');
+  await shiboDialog.getByRole('button', { name: '同步官网余量并登记财务台账' }).click();
+  await page.locator('[role="status"]', { hasText: '已从官方接口同步' }).waitFor({ state: 'visible' });
   assert.match(await shiboCard.textContent(), /5,487 次/);
 
   // Filter to API / MCP section only, then switch back to All
@@ -1682,12 +1718,15 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   assert.equal(await page.locator('section[aria-label="API 与 MCP 供应商分区"]').count(), 1);
   await page.locator('div[aria-label="按供应商类别切换"]').getByRole('tab', { name: /全部分区视图/ }).click();
 
-  // Calibrate/Topup Baidu OCR via modal and verify live update + trend chart modal
-  await ocrCard.getByRole('button', { name: '登记充值 / 校准' }).click();
+  // Calibrate/Topup manual-anchor Baidu OCR via Two-Step modal (requires explicit input, zero fake auto-prefill)
+  await ocrCard.getByRole('button', { name: '线下充值登记 / 校准' }).click();
   const dialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
   await dialog.waitFor({ state: 'visible' });
-  await dialog.getByRole('button', { name: '确认入账并重算水位' }).click();
-  await page.locator('[role="status"]', { hasText: '已入账并更新' }).waitFor({ state: 'visible' });
+  assert.match(await dialog.textContent(), /第二步 · 到账回填/);
+  assert.equal(await dialog.locator('input[type="number"]').first().inputValue(), '');
+  await dialog.locator('input[type="number"]').first().fill('20000');
+  await dialog.getByRole('button', { name: '确认已在官网到账 · 入账并重算水位' }).click();
+  await page.locator('[role="status"]', { hasText: '已登记' }).waitFor({ state: 'visible' });
   assert.match(await ocrCard.textContent(), /20,000 页/);
 
   // Trigger sync-all so Baidu OCR burn24h (2,500 pages/day) populates and activates dynamic forecast curve!
@@ -1697,21 +1736,22 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   // Verify unconfigured card shows context-aware '待配密钥取数', long runway caps at '> 365 天' (never '15000 天'), and '重置为待校准' restores clean state!
   const volcCard = page.locator('article.sup-card', { hasText: '火山引擎' });
   assert.match(await volcCard.textContent(), /待配密钥取数/);
-  await volcCard.getByRole('button', { name: '登记充值 / 校准' }).click();
+  await volcCard.getByRole('button', { name: '线下充值登记 / 校准' }).click();
   const volcDialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
   await volcDialog.waitFor({ state: 'visible' });
-  await volcDialog.getByRole('button', { name: '确认入账并重算水位' }).click();
-  await page.locator('[role="status"]', { hasText: '已入账并更新' }).waitFor({ state: 'visible' });
+  await volcDialog.locator('input[type="number"]').first().fill('3000');
+  await volcDialog.getByRole('button', { name: '确认已在官网到账 · 入账并重算水位' }).click();
+  await page.locator('[role="status"]', { hasText: '已登记' }).waitFor({ state: 'visible' });
   assert.match(await volcCard.textContent(), /> 365 天/);
   assert.doesNotMatch(await volcCard.textContent(), /15000 天/);
 
-  await volcCard.getByRole('button', { name: '登记充值 / 校准' }).click();
+  await volcCard.getByRole('button', { name: '线下充值登记 / 校准' }).click();
   await volcDialog.waitFor({ state: 'visible' });
   await volcDialog.getByRole('button', { name: '重置为待校准' }).click();
   await page.locator('[role="status"]', { hasText: '已清空' }).waitFor({ state: 'visible' });
   assert.match(await volcCard.textContent(), /待配密钥取数/);
 
-  // Switch to Subpage 2: Replenishment Schedule (?tab=replenish), simulate 2.0x growth, test 1-click recommended replenishment, then jump to Forecast curve
+  // Switch to Subpage 2: Replenishment Schedule (?tab=replenish), simulate 2.0x growth, test 1-click recommended replenishment guide, then jump to Forecast curve
   const subnav = page.locator('nav[aria-label="供货商管理功能分页"]');
   await subnav.getByRole('tab', { name: /补货排期与建议/ }).click();
   assert.match(page.url(), /\?tab=replenish/);
@@ -1721,9 +1761,10 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   assert.match(await replenishPanel.textContent(), /2\.0x \(\+100%\)/);
 
   const ocrPlanRow = replenishPanel.locator('.sup-fc-plan-row', { hasText: '百度飞桨 AI Studio' });
-  await ocrPlanRow.getByRole('button', { name: '按建议补货' }).click();
+  await ocrPlanRow.getByRole('button', { name: '去官网补货 & 记账' }).click();
   const prefilledDialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
   await prefilledDialog.waitFor({ state: 'visible' });
+  assert.match(await prefilledDialog.textContent(), /建议官网采购量：/);
   const prefilledVal = await prefilledDialog.locator('input[type="number"]').first().inputValue();
   assert.ok(Number(prefilledVal) > 50000, `Expected prefilled recommended quota > 50000, got ${prefilledVal}`);
   await prefilledDialog.getByRole('button', { name: '取消' }).click();
