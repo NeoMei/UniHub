@@ -171,7 +171,60 @@ async function exchange(pool, credentials, body) {
   });
 }
 
-export function registerAppRoutes(app, pool, auth, write, isPlatformOperator) {
+export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { protectedAppIds = [] } = {}) {
+  const protectedIds = new Set([...protectedAppIds].map((id) => String(id).toLowerCase()));
+
+  async function readAppBlockingReasons(db, appId) {
+    const reasons = [];
+    if (protectedIds.has(appId.toLowerCase())) reasons.push('configured_device_app');
+    const { rows: [flags] } = await db.query(`
+      SELECT
+        EXISTS (SELECT 1 FROM commerce_versions WHERE app_id = $1) AS "commerceVersions",
+        EXISTS (SELECT 1 FROM route_pricing_versions WHERE app_id = $1) AS "routePricing",
+        EXISTS (SELECT 1 FROM product_card_drafts WHERE app_id = $1) AS "productDrafts",
+        (
+          EXISTS (SELECT 1 FROM commerce_orders WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM payment_orders WHERE device_app_id = $1)
+          OR EXISTS (SELECT 1 FROM app_subscriptions WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM subscription_upgrades WHERE app_id = $1)
+        ) AS "ordersOrSubscriptions",
+        (
+          EXISTS (SELECT 1 FROM credit_batches WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM credit_holds WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM credit_ledger_entries WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM platform_cost_differences WHERE app_id = $1)
+        ) AS "billingLedger",
+        (
+          EXISTS (SELECT 1 FROM enterprise_app_seat_contracts WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM enterprise_app_seats WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM enterprise_member_cycle_usage WHERE app_id = $1)
+        ) AS "enterpriseSeats",
+        EXISTS (SELECT 1 FROM model_api_keys WHERE app_id = $1) AS "modelApiKeys",
+        (
+          EXISTS (SELECT 1 FROM user_app_authorizations WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM agentwiki_login_bindings WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM device_authorizations WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM device_profile_grants WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM native_device_authorizations WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM native_device_registrations WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM app_login_codes WHERE app_id = $1 AND used_at IS NOT NULL)
+        ) AS "userAuthorizations"`, [appId]);
+    if (flags?.commerceVersions) reasons.push('published_commerce_versions');
+    if (flags?.routePricing) reasons.push('published_route_pricing');
+    if (flags?.productDrafts) reasons.push('product_drafts');
+    if (flags?.ordersOrSubscriptions) reasons.push('orders_or_subscriptions');
+    if (flags?.billingLedger) reasons.push('billing_ledger');
+    if (flags?.enterpriseSeats) reasons.push('enterprise_seats');
+    if (flags?.modelApiKeys) reasons.push('model_api_keys');
+    if (flags?.userAuthorizations) reasons.push('user_authorizations');
+    return reasons;
+  }
+
+  async function attachDeleteStatus(db, registered, platform) {
+    if (!platform) return registered;
+    const reasons = await readAppBlockingReasons(db, registered.id);
+    return { ...registered, canDelete: reasons.length === 0, deleteBlockReasons: reasons };
+  }
   app.get('/api/handoff', async (request, reply) => {
     const handoff = await readAppHandoff(pool, request.query);
     if (!handoff) return reply.code(400).send(invalidHandoff);
@@ -206,11 +259,13 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator) {
   app.get(appPath, auth, async (request, reply) => {
     const { appId } = request.params;
     if (!isUuid(appId)) return reply.code(400).send(appError);
+    const platform = isPlatformOperator(request.auth);
     const { rows: [registered] } = await pool.query(`
       SELECT ${appFields} FROM apps
       WHERE id = $1 AND ($2 OR EXISTS (SELECT 1 FROM app_operators WHERE app_id = $1 AND user_id = $3))`,
-    [appId, isPlatformOperator(request.auth), request.auth.userId]);
-    return registered ? { app: registered } : reply.code(403).send(forbidden);
+    [appId, platform, request.auth.userId]);
+    if (!registered) return reply.code(403).send(forbidden);
+    return { app: await attachDeleteStatus(pool, registered, platform) };
   });
 
   app.put(appPath, { ...write, bodyLimit: 32_768 }, async (request, reply) => {
@@ -228,9 +283,40 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator) {
         DELETE FROM app_login_codes
         WHERE app_id = $1 AND used_at IS NULL AND (NOT $2 OR NOT redirect_uri = ANY($3::text[]))`,
       [appId, registered.enabled, registered.redirectUris]);
-      return registered;
+      return attachDeleteStatus(connection, registered, true);
     });
     return updated ? { app: updated } : reply.code(404).send({ error: 'app_not_found' });
+  });
+
+  app.delete(appPath, write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send(forbidden);
+    const { appId } = request.params;
+    if (!isUuid(appId)) return reply.code(400).send(appError);
+    const outcome = await transaction(pool, async (connection) => {
+      const { rows: [registered] } = await connection.query(
+        'SELECT id FROM apps WHERE id = $1 FOR UPDATE',
+        [appId],
+      );
+      if (!registered) return { status: 404 };
+      const reasons = await readAppBlockingReasons(connection, appId);
+      if (reasons.length > 0) return { status: 409, reasons };
+      await connection.query('SAVEPOINT before_app_delete');
+      try {
+        await connection.query('DELETE FROM app_login_codes WHERE app_id = $1 AND used_at IS NULL', [appId]);
+        await connection.query('DELETE FROM app_operators WHERE app_id = $1', [appId]);
+        await connection.query('DELETE FROM apps WHERE id = $1', [appId]);
+      } catch (err) {
+        if (err?.code === '23503') {
+          await connection.query('ROLLBACK TO SAVEPOINT before_app_delete');
+          return { status: 409, reasons: ['referenced_records'] };
+        }
+        throw err;
+      }
+      return { status: 204 };
+    });
+    if (outcome.status === 404) return reply.code(404).send({ error: 'app_not_found' });
+    if (outcome.status === 409) return reply.code(409).send({ error: 'app_in_use', reasons: outcome.reasons });
+    return reply.code(204).send();
   });
 
   app.post(`${appPath}/rotate-secret`, write, async (request, reply) => {

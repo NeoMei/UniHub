@@ -216,8 +216,9 @@
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/apps` | `App Op` | 列出有权限管理的应用 |
 | `POST` | `/api/admin/apps` | `Platform Op` | 登记新应用（返回一次性 `clientSecret`） |
-| `GET` | `/api/admin/apps/:appId` | `App Op` | 读取应用详情 |
+| `GET` | `/api/admin/apps/:appId` | `App Op` | 读取应用详情（平台管理员额外返回 `canDelete` 与 `deleteBlockReasons`） |
 | `PUT` | `/api/admin/apps/:appId` | `Platform Op` | 更新应用名称、描述、回调白名单与启用状态 |
+| `DELETE` | `/api/admin/apps/:appId` | `Platform Op` | 删除无商品草稿、发布版本、订单账本、API Key 及用户授权引用的测试应用（有引用返回 `409 app_in_use`） |
 | `POST` | `/api/admin/apps/:appId/rotate-secret` | `Platform Op` | 轮换应用 `clientSecret` |
 | `GET` / `POST` | `/api/admin/apps/:appId/operators` | `Platform Op` | 列出或按邮箱添加应用运营人员 |
 | `PUT` / `DELETE` | `/api/admin/apps/:appId/operators/:userId` | `Platform Op` | 按 `userId` 授予或移除应用运营权限 |
