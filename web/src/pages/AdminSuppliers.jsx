@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Mail, Plus, RefreshCw, X } from 'lucide-react';
+import { Mail, Plus, RefreshCw, X, Zap } from 'lucide-react';
 import { apiRequest, formatDateTime, formatMoney } from '../lib/api.js';
 import { Header, Panel, PlatformPage } from './AdminOperations.jsx';
 import './AdminSuppliers.css';
@@ -79,7 +79,9 @@ function SuppliersAdminView({ session }) {
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [calibratingAll, setCalibratingAll] = useState(false);
   const [syncingId, setSyncingId] = useState('');
+  const [calibratingId, setCalibratingId] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -301,6 +303,68 @@ function SuppliersAdminView({ session }) {
     }
   }
 
+  async function handleAutoCalibrateAll() {
+    setCalibratingAll(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiRequest('/api/admin/suppliers/auto-calibrate', {
+        method: 'POST',
+        csrf: session.csrf,
+        body: {},
+      });
+      await loadAll(true);
+      const rep = res.data?.calibrationReport ?? {};
+      const calList = rep.calibrated ?? [];
+      const needList = rep.needsCredentials ?? [];
+      const manualList = rep.manualOnly ?? [];
+      const failList = rep.failed ?? [];
+      const calPreview = calList
+        .slice(0, 3)
+        .map((c) => `${c.name} ${formatQuotaValue(c.latestBalance, c.unit)}`)
+        .join('、');
+      const parts = [
+        calList.length > 0
+          ? `已从上游接口自动校准 ${calList.length} 家（${calPreview}${calList.length > 3 ? ' 等' : ''}）`
+          : '当前暂无已就绪的余额查询接口返回新余量',
+      ];
+      if (needList.length > 0) parts.push(`${needList.length} 家配一次只读密钥后即可自动校准`);
+      if (manualList.length > 0) parts.push(`${manualList.length} 家无余额 API 按实耗自动扣减`);
+      if (failList.length > 0) parts.push(`${failList.length} 家接口请求异常`);
+      setNotice(`一键自动校准完成：${parts.join('；')}。`);
+    } catch (err) {
+      setError(ERROR_MESSAGES[err?.code] || '执行一键自动校准失败，请稍后重试。');
+    } finally {
+      setCalibratingAll(false);
+    }
+  }
+
+  async function handleAutoCalibrateOne(supplier) {
+    setCalibratingId(supplier.id);
+    setError('');
+    try {
+      const res = await apiRequest(`/api/admin/suppliers/${supplier.id}/auto-calibrate`, {
+        method: 'POST',
+        csrf: session.csrf,
+        body: {},
+      });
+      await loadAll(true);
+      const calItem = res.data?.calibrationReport?.calibrated?.[0];
+      const failItem = res.data?.calibrationReport?.failed?.[0];
+      if (calItem) {
+        setNotice(`已通过接口一键校准「${supplier.name}」真实余量：${formatQuotaValue(calItem.latestBalance, calItem.unit)}。`);
+      } else if (failItem) {
+        setError(`「${supplier.name}」接口校准失败：${failItem.error}`);
+      } else {
+        setNotice(`已刷新「${supplier.name}」状态；若需接口自动查余量请先配置只读凭证。`);
+      }
+    } catch (err) {
+      setError(ERROR_MESSAGES[err?.code] || `校准「${supplier.name}」失败。`);
+    } finally {
+      setCalibratingId('');
+    }
+  }
+
   function openTopup(supplier, prefill = null) {
     const defaultQuota = supplier.unit === '页' ? '20000' : supplier.unit === '次' ? '50000' : supplier.unit === 'Credits' ? '30000' : '3000';
     setTopupModal(supplier);
@@ -406,7 +470,10 @@ function SuppliersAdminView({ session }) {
         collectorConfig.providerId = configForm.providerId.trim();
       }
 
-      await apiRequest(`/api/admin/suppliers/${configModal.id}`, {
+      const shouldAutoCalibrate = !['ledger_deduction', 'subscription_watch'].includes(configForm.collectorType)
+        && (Object.keys(credentials).length > 0 || configModal.credentialsMounted || configForm.collectorType === 'apirouter_admin' || Boolean(collectorConfig.url));
+
+      const patchRes = await apiRequest(`/api/admin/suppliers/${configModal.id}`, {
         method: 'PATCH',
         csrf: session.csrf,
         body: {
@@ -421,20 +488,19 @@ function SuppliersAdminView({ session }) {
           expiresAt: configForm.expiresAt || null,
           rechargeUrl: configForm.rechargeUrl,
           subjectNote: configForm.subjectNote,
+          autoCalibrate: shouldAutoCalibrate,
           ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
         },
       });
-      if (Object.keys(credentials).length > 0) {
-        await apiRequest(`/api/admin/suppliers/${configModal.id}/sync`, {
-          method: 'POST',
-          csrf: session.csrf,
-          body: {},
-        }).catch(() => {});
-      }
+      const calItem = patchRes.data?.calibrationReport?.calibrated?.[0];
       const targetName = configForm.name;
       setConfigModal(null);
       await loadAll(true);
-      setNotice(`已保存「${targetName}」的采集配置与预警水位线。`);
+      if (calItem) {
+        setNotice(`已保存配置并通过接口自动校准「${targetName}」真实余量：${formatQuotaValue(calItem.latestBalance, calItem.unit)}。`);
+      } else {
+        setNotice(`已保存「${targetName}」的采集配置与预警水位线。`);
+      }
     } catch (err) {
       setError(ERROR_MESSAGES[err?.code] || '保存供货商配置失败。');
     } finally {
@@ -636,6 +702,10 @@ function SuppliersAdminView({ session }) {
           <Mail size={15} aria-hidden="true" />
           <span>邮件预警：{dashboard?.alertSettings?.recipients || 'ffdeml@gmail.com'}</span>
         </button>
+        <button type="button" className="admin-action" disabled={calibratingAll} onClick={handleAutoCalibrateAll}>
+          <Zap size={15} aria-hidden="true" />
+          <span>{calibratingAll ? '正在校准…' : '一键自动校准'}</span>
+        </button>
         <button type="button" className="admin-action" disabled={syncingAll} onClick={handleSyncAll}>
           <RefreshCw size={15} aria-hidden="true" />
           <span>{syncingAll ? '正在巡检…' : '立即全量巡检'}</span>
@@ -712,6 +782,17 @@ function SuppliersAdminView({ session }) {
         suppliers={suppliers}
         currency={currency}
         categoryTab={categoryTab}
+        calibratingAll={calibratingAll}
+        calibratingId={calibratingId}
+        onAutoCalibrateAll={handleAutoCalibrateAll}
+        onAutoCalibrateOne={(supBase) => {
+          const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
+          handleAutoCalibrateOne(fullSup);
+        }}
+        onOpenConfig={(supBase) => {
+          const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
+          openConfig(fullSup);
+        }}
         onQuickReplenish={(supBase, rec) => {
           const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
           if (fullSup.latestBalance == null) {
@@ -818,7 +899,9 @@ function SuppliersAdminView({ session }) {
                   key={s.id}
                   supplier={s}
                   syncing={syncingId === s.id}
+                  calibrating={calibratingId === s.id}
                   onSync={() => handleSyncOne(s)}
+                  onAutoCalibrate={() => handleAutoCalibrateOne(s)}
                   onOpenTopup={() => openTopup(s)}
                   onOpenConfig={() => openConfig(s)}
                 />
@@ -848,7 +931,9 @@ function SuppliersAdminView({ session }) {
                   key={s.id}
                   supplier={s}
                   syncing={syncingId === s.id}
+                  calibrating={calibratingId === s.id}
                   onSync={() => handleSyncOne(s)}
+                  onAutoCalibrate={() => handleAutoCalibrateOne(s)}
                   onOpenTopup={() => openTopup(s)}
                   onOpenConfig={() => openConfig(s)}
                 />
@@ -1178,7 +1263,11 @@ function SuppliersAdminView({ session }) {
             <div className="sup-modal-foot">
               <button type="button" className="admin-action" onClick={() => setConfigModal(null)}>关闭</button>
               <button type="submit" className="admin-action primary" disabled={modalBusy}>
-                {modalBusy ? '正在保存…' : '保存配置'}
+                {modalBusy
+                  ? '正在保存并校准…'
+                  : !['ledger_deduction', 'subscription_watch'].includes(configForm.collectorType)
+                    ? '保存并自动校准'
+                    : '保存配置'}
               </button>
             </div>
           </form>
@@ -1360,7 +1449,7 @@ function SuppliersAdminView({ session }) {
   );
 }
 
-function SupplierCard({ supplier, syncing, onSync, onOpenTopup, onOpenConfig }) {
+function SupplierCard({ supplier, syncing, calibrating, onSync, onAutoCalibrate, onOpenTopup, onOpenConfig }) {
   const exclusiveRoutes = Array.isArray(supplier.collectorConfig?.exclusiveRoutes)
     ? supplier.collectorConfig.exclusiveRoutes
     : [];
@@ -1466,9 +1555,15 @@ function SupplierCard({ supplier, syncing, onSync, onOpenTopup, onOpenConfig }) 
           {supplier.lastSyncedAt ? `同步于 ${formatDateTime(supplier.lastSyncedAt)}` : supplier.subjectNote}
         </span>
         <div className="ops-actions">
-          <button type="button" className="admin-action sup-btn-sm" disabled={syncing} onClick={onSync}>
-            {syncing ? '同步中…' : '刷新'}
-          </button>
+          {supplier.autoCalibrateReady ? (
+            <button type="button" className="admin-action sup-btn-sm" disabled={calibrating || syncing} onClick={onAutoCalibrate}>
+              {calibrating ? '校准中…' : '一键校准'}
+            </button>
+          ) : (
+            <button type="button" className="admin-action sup-btn-sm" disabled={syncing} onClick={onSync}>
+              {syncing ? '同步中…' : '刷新'}
+            </button>
+          )}
           <button type="button" className="admin-action sup-btn-sm" onClick={onOpenConfig}>
             配置与趋势
           </button>
@@ -1684,6 +1779,11 @@ function SupplyDemandForecastSection({
   suppliers,
   currency,
   categoryTab,
+  calibratingAll,
+  calibratingId,
+  onAutoCalibrateAll,
+  onAutoCalibrateOne,
+  onOpenConfig,
   onQuickReplenish,
 }) {
   const [expanded, setExpanded] = useState(true);
@@ -2150,8 +2250,19 @@ function SupplyDemandForecastSection({
 
             <div className="sup-fc-subcard">
               <div className="sup-fc-subcard-head">
-                <h3>后端货源补货时机排期表（按最晚下单日排序）</h3>
-                <small>点击供货商名称可切换上方原生单位推演曲线；点击右侧按钮一键带入建议补货量</small>
+                <div>
+                  <h3>后端货源补货时机排期表（按最晚下单日排序）</h3>
+                  <small>支持余额接口的供货商可直接一键自动校准（后台每 15 分钟亦自动同步）</small>
+                </div>
+                <button
+                  type="button"
+                  className="admin-action sup-btn-sm"
+                  disabled={calibratingAll}
+                  onClick={onAutoCalibrateAll}
+                >
+                  <Zap size={13} aria-hidden="true" />
+                  <span>{calibratingAll ? '校准中…' : '一键校准接口货源'}</span>
+                </button>
               </div>
               {evaluatedSuppliers.length === 0 ? (
                 <p className="ops-state">当前分类下暂无启用的供货商账户。</p>
@@ -2160,6 +2271,7 @@ function SupplyDemandForecastSection({
                   {evaluatedSuppliers.map((sup) => {
                     const p = sup.liveProj;
                     const isFocused = focusedSupplier?.id === sup.id;
+                    const isCalibratingThis = calibratingId === sup.id;
                     return (
                       <div
                         key={sup.id}
@@ -2184,13 +2296,26 @@ function SupplyDemandForecastSection({
                               {sup.name}
                             </button>
                           </div>
-                          <span className="sup-fc-urgency-badge" data-urgency={p.urgency}>
-                            {p.urgency === 'immediate' && p.recommendedOrderDate
-                              ? `立即补货（已进 ${leadTimeDays}d 提前期）`
-                              : p.recommendedOrderDate && p.recommendedOrderInDays !== null && p.recommendedOrderInDays <= 14
-                                ? `${p.recommendedOrderDate} 前下单（剩 ${p.recommendedOrderInDays}d）`
-                                : URGENCY_LABELS[p.urgency]}
-                          </span>
+                          <div className="sup-fc-badge-row">
+                            <span className="sup-fc-urgency-badge" data-urgency={p.urgency}>
+                              {p.urgency === 'immediate' && p.recommendedOrderDate
+                                ? `立即补货（已进 ${leadTimeDays}d 提前期）`
+                                : p.recommendedOrderDate && p.recommendedOrderInDays !== null && p.recommendedOrderInDays <= 14
+                                  ? `${p.recommendedOrderDate} 前下单（剩 ${p.recommendedOrderInDays}d）`
+                                  : URGENCY_LABELS[p.urgency]}
+                            </span>
+                            <span
+                              className="sup-auto-tag"
+                              data-mode={sup.autoCalibrateReady ? 'ready' : sup.supportsApiCalibration ? 'pending' : 'manual'}
+                              title={sup.autoCalibrateHint}
+                            >
+                              {sup.autoCalibrateReady
+                                ? '⚡ 接口自动校准'
+                                : sup.supportsApiCalibration
+                                  ? '待配接口密钥'
+                                  : '锚点自动核减'}
+                            </span>
+                          </div>
                         </div>
 
                         <ReplenishmentMiniGantt
@@ -2203,8 +2328,8 @@ function SupplyDemandForecastSection({
                         <div className="sup-fc-plan-rec">
                           {sup.latestBalance === null ? (
                             <>
-                              <strong>待首次同步或盘点</strong>
-                              <small>完成首校后自动预测补货日</small>
+                              <strong>{sup.autoCalibrateReady ? '接口已就绪 · 待校准' : '待首次同步或盘点'}</strong>
+                              <small>{sup.autoCalibrateHint || '完成首校后自动预测补货日'}</small>
                             </>
                           ) : p.recommendedTopupQuota > 0 ? (
                             <>
@@ -2224,22 +2349,70 @@ function SupplyDemandForecastSection({
                           )}
                         </div>
 
-                        <div>
-                          <button
-                            type="button"
-                            className={`admin-action sup-btn-sm ${['immediate', 'soon'].includes(p.urgency) ? 'primary' : ''}`}
-                            onClick={() => onQuickReplenish(sup, {
-                              ...p,
-                              growthMultiplier,
-                              targetBufferDays,
-                            })}
-                          >
-                            {sup.latestBalance === null
-                              ? '去首次校准'
-                              : p.recommendedTopupQuota > 0
-                                ? '按建议补货'
-                                : '登记充值'}
-                          </button>
+                        <div className="sup-fc-row-actions">
+                          {sup.autoCalibrateReady ? (
+                            <>
+                              <button
+                                type="button"
+                                className={`admin-action sup-btn-sm ${sup.latestBalance === null ? 'primary' : ''}`}
+                                disabled={isCalibratingThis || calibratingAll}
+                                title="直接调用上游/网关接口拉取真实余量并校准"
+                                onClick={() => onAutoCalibrateOne(sup)}
+                              >
+                                {isCalibratingThis ? '校准中…' : '一键校准'}
+                              </button>
+                              {sup.latestBalance !== null && (
+                                <button
+                                  type="button"
+                                  className={`admin-action sup-btn-sm ${['immediate', 'soon'].includes(p.urgency) ? 'primary' : ''}`}
+                                  onClick={() => onQuickReplenish(sup, {
+                                    ...p,
+                                    growthMultiplier,
+                                    targetBufferDays,
+                                  })}
+                                >
+                                  {p.recommendedTopupQuota > 0 ? '按建议补货' : '登记充值'}
+                                </button>
+                              )}
+                            </>
+                          ) : sup.supportsApiCalibration && sup.latestBalance === null ? (
+                            <button
+                              type="button"
+                              className="admin-action sup-btn-sm primary"
+                              title="配置一次只读查询凭证，保存后立即自动拉取真实余额"
+                              onClick={() => onOpenConfig(sup)}
+                            >
+                              配接口自动校准
+                            </button>
+                          ) : (
+                            <>
+                              {sup.supportsApiCalibration && (
+                                <button
+                                  type="button"
+                                  className="admin-action sup-btn-sm"
+                                  title="配置只读接口密钥以开启自动校准"
+                                  onClick={() => onOpenConfig(sup)}
+                                >
+                                  配接口
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={`admin-action sup-btn-sm ${['immediate', 'soon'].includes(p.urgency) ? 'primary' : ''}`}
+                                onClick={() => onQuickReplenish(sup, {
+                                  ...p,
+                                  growthMultiplier,
+                                  targetBufferDays,
+                                })}
+                              >
+                                {sup.latestBalance === null
+                                  ? '手工首校'
+                                  : p.recommendedTopupQuota > 0
+                                    ? '按建议补货'
+                                    : '登记充值'}
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );

@@ -2,6 +2,7 @@ import { sendBillingError } from '../billing/errors.js';
 import { isUuid } from '../database.js';
 import {
   ackSupplierAlertEvent,
+  autoCalibrateSuppliers,
   createSupplierAccount,
   getSupplierAlertSettings,
   listSupplierAlertEvents,
@@ -36,7 +37,12 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     reply.header('cache-control', 'no-store');
     try {
-      return await readSuppliersDashboard(pool, { region, currency });
+      return await readSuppliersDashboard(pool, {
+        region,
+        currency,
+        routerAdminConfig,
+        apiRouterAdminConfig,
+      });
     } catch (error) {
       return sendBillingError(reply, error);
     }
@@ -51,6 +57,8 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
         currency,
         days: request.query?.days,
         fxRates,
+        routerAdminConfig,
+        apiRouterAdminConfig,
       });
     } catch (error) {
       return sendBillingError(reply, error);
@@ -62,11 +70,32 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
   app.post('/api/admin/suppliers', jsonWrite, async (request, reply) => {
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     try {
-      const supplier = await createSupplierAccount(pool, {
+      let supplier = await createSupplierAccount(pool, {
         sessionKey,
         input: request.body ?? {},
       });
-      return reply.code(201).send({ supplier });
+      let calibrationReport = null;
+      if (request.body?.autoCalibrate === true) {
+        const calRes = await autoCalibrateSuppliers(pool, {
+          region,
+          currency,
+          sessionKey,
+          origin,
+          routerAdminConfig,
+          apiRouterAdminConfig,
+          fxRates,
+          envMailConfig: supplierMailConfig,
+          supplierId: supplier.id,
+          operatorUserId: request.auth.userId,
+          operatorSubject: request.auth.subject,
+          allowLoopbackProbes,
+          sendMailTransport,
+          fetchImpl: supplierFetchImpl,
+        });
+        supplier = calRes.suppliers[0] ?? supplier;
+        calibrationReport = calRes.calibrationReport;
+      }
+      return reply.code(201).send({ supplier, ...(calibrationReport ? { calibrationReport } : {}) });
     } catch (error) {
       return sendBillingError(reply, error);
     }
@@ -75,12 +104,87 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
   app.patch('/api/admin/suppliers/:supplierId', jsonWrite, async (request, reply) => {
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     try {
-      const supplier = await updateSupplierAccount(pool, {
+      let supplier = await updateSupplierAccount(pool, {
         supplierId: request.params.supplierId,
         sessionKey,
         input: request.body ?? {},
       });
-      return { supplier };
+      let calibrationReport = null;
+      if (request.body?.autoCalibrate === true) {
+        const calRes = await autoCalibrateSuppliers(pool, {
+          region,
+          currency,
+          sessionKey,
+          origin,
+          routerAdminConfig,
+          apiRouterAdminConfig,
+          fxRates,
+          envMailConfig: supplierMailConfig,
+          supplierId: supplier.id,
+          operatorUserId: request.auth.userId,
+          operatorSubject: request.auth.subject,
+          allowLoopbackProbes,
+          sendMailTransport,
+          fetchImpl: supplierFetchImpl,
+        });
+        supplier = calRes.suppliers[0] ?? supplier;
+        calibrationReport = calRes.calibrationReport;
+      }
+      return { supplier, ...(calibrationReport ? { calibrationReport } : {}) };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/auto-calibrate', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      return await autoCalibrateSuppliers(pool, {
+        region,
+        currency,
+        sessionKey,
+        origin,
+        routerAdminConfig,
+        apiRouterAdminConfig,
+        fxRates,
+        envMailConfig: supplierMailConfig,
+        operatorUserId: request.auth.userId,
+        operatorSubject: request.auth.subject,
+        allowLoopbackProbes,
+        sendMailTransport,
+        fetchImpl: supplierFetchImpl,
+      });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/:supplierId/auto-calibrate', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    const { supplierId } = request.params;
+    if (!isUuid(supplierId)) return reply.code(400).send({ error: 'invalid_supplier_id' });
+    try {
+      const res = await autoCalibrateSuppliers(pool, {
+        region,
+        currency,
+        sessionKey,
+        origin,
+        routerAdminConfig,
+        apiRouterAdminConfig,
+        fxRates,
+        envMailConfig: supplierMailConfig,
+        supplierId,
+        operatorUserId: request.auth.userId,
+        operatorSubject: request.auth.subject,
+        allowLoopbackProbes,
+        sendMailTransport,
+        fetchImpl: supplierFetchImpl,
+      });
+      return {
+        supplier: res.suppliers[0] ?? null,
+        checkedAt: res.checkedAt,
+        calibrationReport: res.calibrationReport,
+      };
     } catch (error) {
       return sendBillingError(reply, error);
     }
@@ -99,6 +203,8 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
         fxRates,
         envMailConfig: supplierMailConfig,
         refreshGatewayBalances: request.body?.refreshGatewayBalances !== false,
+        operatorUserId: request.auth.userId,
+        operatorSubject: request.auth.subject,
         allowLoopbackProbes,
         sendMailTransport,
         fetchImpl: supplierFetchImpl,
@@ -124,6 +230,8 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
         envMailConfig: supplierMailConfig,
         supplierId,
         refreshGatewayBalances: true,
+        operatorUserId: request.auth.userId,
+        operatorSubject: request.auth.subject,
         allowLoopbackProbes,
         sendMailTransport,
         fetchImpl: supplierFetchImpl,

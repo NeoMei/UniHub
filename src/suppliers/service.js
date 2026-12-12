@@ -72,12 +72,91 @@ function validateCategoryAndSubtype(category, subtype) {
   }
 }
 
-export function mapSupplierRow(row, now = new Date()) {
+export function resolveAutoCalibrateCapability(row, {
+  routerAdminConfig = {},
+  apiRouterAdminConfig = {},
+} = {}) {
+  const type = row.collector_type;
+  const cfg = row.collector_config_json ?? {};
+  const hasCreds = Boolean(row.encrypted_credentials);
+  const hasLlmPat = Boolean((routerAdminConfig?.statusBaseUrl || routerAdminConfig?.baseUrl) && routerAdminConfig?.monitorPat);
+  const hasApir = Boolean(cfg.baseUrl || apiRouterAdminConfig?.baseUrl || apiRouterAdminConfig?.statusBaseUrl);
+
+  switch (type) {
+    case 'aliyun_bss':
+    case 'volcengine_billing':
+    case 'baidu_bce_billing':
+    case 'tencent_billing':
+      return {
+        supportsApiCalibration: true,
+        autoCalibrateReady: hasCreds,
+        autoCalibrateHint: hasCreds
+          ? '已配云厂商只读财务密钥，支持一键与定时自动校准'
+          : '配一次云厂商只读财务 AK/SK 即可开启一键与定时自动校准',
+      };
+    case 'deepseek_official':
+    case 'moonshot_official':
+    case 'openrouter_official': {
+      const ready = hasCreds || hasLlmPat;
+      return {
+        supportsApiCalibration: true,
+        autoCalibrateReady: ready,
+        autoCalibrateHint: ready
+          ? '官方余额查询接口已就绪，支持一键与定时自动校准'
+          : '配入官方 API Key 或连接网关监控 PAT 即可开启自动校准',
+      };
+    }
+    case 'llmrouter_pat': {
+      const ready = Boolean((cfg.baseUrl || routerAdminConfig?.statusBaseUrl || routerAdminConfig?.baseUrl) && (hasCreds || routerAdminConfig?.monitorPat));
+      return {
+        supportsApiCalibration: true,
+        autoCalibrateReady: ready,
+        autoCalibrateHint: ready
+          ? 'LLMRouter 渠道同步已就绪，支持自动校准'
+          : '配置 LLMRouter 只读监控 PAT 后即可自动校准',
+      };
+    }
+    case 'apirouter_admin':
+      return {
+        supportsApiCalibration: true,
+        autoCalibrateReady: Boolean(hasCreds || hasApir),
+        autoCalibrateHint: (hasCreds || hasApir)
+          ? 'APIRouter 原生配额探针已就绪，支持一键与定时自动校准'
+          : '连接 APIRouter 管理端点后即可自动校准',
+      };
+    case 'custom_http_probe': {
+      const ready = Boolean(cfg.url && (hasCreds || !cfg.requireAuth));
+      return {
+        supportsApiCalibration: true,
+        autoCalibrateReady: ready,
+        autoCalibrateHint: ready
+          ? '自定义 HTTPS 余额探针已就绪，支持一键与定时自动校准'
+          : '填写供应商余额接口 URL 与密钥即可开启自动校准',
+      };
+    }
+    case 'subscription_watch':
+      return {
+        supportsApiCalibration: false,
+        autoCalibrateReady: false,
+        autoCalibrateHint: '固定周期订阅通道（自动监控到期日与网关存活）',
+      };
+    case 'ledger_deduction':
+    default:
+      return {
+        supportsApiCalibration: false,
+        autoCalibrateReady: false,
+        autoCalibrateHint: '上游无查余量接口（首校锚点后按实耗 1:1 自动核减）',
+      };
+  }
+}
+
+export function mapSupplierRow(row, now = new Date(), gatewayCtx = {}) {
   const latestBalance = row.latest_balance == null ? null : toNum(row.latest_balance, null);
   const expiresAt = row.expires_at ? new Date(row.expires_at).toISOString() : null;
   const daysToExpiry = expiresAt
     ? round2((new Date(expiresAt).getTime() - now.getTime()) / 86_400_000)
     : null;
+  const cap = resolveAutoCalibrateCapability(row, gatewayCtx);
 
   return {
     id: row.id,
@@ -93,6 +172,9 @@ export function mapSupplierRow(row, now = new Date()) {
     collectorConfig: row.collector_config_json ?? {},
     credentialsMounted: Boolean(row.encrypted_credentials),
     credentialsHint: row.credentials_hint || null,
+    supportsApiCalibration: cap.supportsApiCalibration,
+    autoCalibrateReady: cap.autoCalibrateReady,
+    autoCalibrateHint: cap.autoCalibrateHint,
     subjectNote: row.subject_note || '',
     rechargeUrl: row.recharge_url || '',
     warnThreshold: toNum(row.warn_threshold, 0),
@@ -715,12 +797,16 @@ export async function runSupplierMonitoringCycle(pool, {
   envMailConfig = {},
   supplierId = null,
   refreshGatewayBalances = false,
+  calibrateMode = false,
+  operatorUserId = null,
+  operatorSubject = '',
   allowLoopbackProbes = false,
   sendMailTransport = null,
   fetchImpl = fetch,
   now = new Date(),
 } = {}) {
   await ensureDefaultSuppliersSeeded(pool, { region });
+  const gatewayCtx = { routerAdminConfig, apiRouterAdminConfig };
 
   const whereSql = supplierId ? 'WHERE id = $1' : 'WHERE enabled = true';
   const params = supplierId ? [supplierId] : [];
@@ -730,7 +816,11 @@ export async function runSupplierMonitoringCycle(pool, {
   );
   if (suppliers.length === 0) {
     if (supplierId) throw new BillingError('supplier_not_found', 404);
-    return { syncedCount: 0, suppliers: [] };
+    return {
+      syncedCount: 0,
+      suppliers: [],
+      calibrationReport: { calibrated: [], needsCredentials: [], manualOnly: [], failed: [] },
+    };
   }
 
   // 1. Pre-fetch shared LLMRouter & APIRouter snapshots once per cycle if configured
@@ -750,6 +840,7 @@ export async function runSupplierMonitoringCycle(pool, {
         baseUrl: llmBaseUrl,
         pat: globalPat,
         userId: routerAdminConfig?.monitorUserId,
+        refreshBalances: refreshGatewayBalances,
         refreshChannelIds: refreshIds,
         fetchImpl,
       });
@@ -761,11 +852,12 @@ export async function runSupplierMonitoringCycle(pool, {
   let apiRouterSnapshot = null;
   const apirBaseUrl = apiRouterAdminConfig?.baseUrl || apiRouterAdminConfig?.statusBaseUrl || '';
   const apirToken = apiRouterAdminConfig?.token || '';
-  if (apirBaseUrl && apirToken && suppliers.some((s) => s.gateway_scope === 'apirouter' || s.collector_type === 'apirouter_admin')) {
+  if (apirBaseUrl && suppliers.some((s) => s.gateway_scope === 'apirouter' || s.collector_type === 'apirouter_admin')) {
     try {
       apiRouterSnapshot = await fetchApiRouterProvidersSnapshot({
         baseUrl: apirBaseUrl,
         adminToken: apirToken,
+        operatorSubject: operatorSubject || 'unihub-monitor',
         refreshQuotas: refreshGatewayBalances,
         fetchImpl,
       });
@@ -794,6 +886,12 @@ export async function runSupplierMonitoringCycle(pool, {
 
   const usdToCny = toNum(fxRates?.USD, 7.2);
   const updatedSuppliers = [];
+  const calibrationReport = {
+    calibrated: [],
+    needsCredentials: [],
+    manualOnly: [],
+    failed: [],
+  };
 
   for (const row of suppliers) {
     const cfg = row.collector_config_json ?? {};
@@ -855,10 +953,13 @@ export async function runSupplierMonitoringCycle(pool, {
     }
 
     // Run collector for latest balance
-    let nextBalance = row.latest_balance == null ? null : toNum(row.latest_balance, null);
+    const prevBalance = row.latest_balance == null ? null : toNum(row.latest_balance, null);
+    const cap = resolveAutoCalibrateCapability(row, gatewayCtx);
+    let nextBalance = prevBalance;
     let nextExtra = { ...(row.extra_quota_json ?? {}) };
     let syncError = null;
     let didQueryRemote = false;
+    let didObtainRemoteBalance = false;
 
     try {
       switch (row.collector_type) {
@@ -873,6 +974,7 @@ export async function runSupplierMonitoringCycle(pool, {
               fetchImpl,
               now,
             });
+            didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
           } else if (toNum(row.anchor_balance, 0) > 0) {
@@ -892,6 +994,7 @@ export async function runSupplierMonitoringCycle(pool, {
               fetchImpl,
               now,
             });
+            didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
           } else if (toNum(row.anchor_balance, 0) > 0) {
@@ -909,6 +1012,7 @@ export async function runSupplierMonitoringCycle(pool, {
               fetchImpl,
               now,
             });
+            didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
           }
@@ -923,6 +1027,7 @@ export async function runSupplierMonitoringCycle(pool, {
               fetchImpl,
               now,
             });
+            didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
           }
@@ -937,12 +1042,14 @@ export async function runSupplierMonitoringCycle(pool, {
               preferredCurrency: row.unit || 'CNY',
               fetchImpl,
             });
+            didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
           } else if (matchedLlmChannels.length > 0 && llmSnapshot) {
             const sumUsd = matchedLlmChannels.reduce((acc, ch) => acc + (ch.balanceUsd || 0), 0);
             if (sumUsd > 0 || matchedLlmChannels.some((c) => c.balanceUpdatedTime > 0)) {
               didQueryRemote = true;
+              didObtainRemoteBalance = true;
               const rate = row.unit === 'CNY' ? llmSnapshot.usdExchangeRate : 1;
               nextBalance = round4(sumUsd * rate);
               nextExtra = { ...nextExtra, mode: 'llmrouter_pat' };
@@ -960,12 +1067,14 @@ export async function runSupplierMonitoringCycle(pool, {
               endpoint: cfg.endpoint || 'https://api.moonshot.cn/v1/users/me/balance',
               fetchImpl,
             });
+            didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
           } else if (matchedLlmChannels.length > 0 && llmSnapshot) {
             const moonChannels = matchedLlmChannels.filter((c) => c.type === 25);
             if (moonChannels.length > 0 && moonChannels.some((c) => c.balanceUpdatedTime > 0)) {
               didQueryRemote = true;
+              didObtainRemoteBalance = true;
               const sumUsd = moonChannels.reduce((acc, ch) => acc + (ch.balanceUsd || 0), 0);
               nextBalance = round4(sumUsd * (row.unit === 'CNY' ? llmSnapshot.usdExchangeRate : 1));
               nextExtra = { ...nextExtra, mode: 'llmrouter_pat' };
@@ -983,11 +1092,13 @@ export async function runSupplierMonitoringCycle(pool, {
               endpoint: cfg.endpoint || 'https://openrouter.ai/api/v1/credits',
               fetchImpl,
             });
+            didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'official_api' };
           } else if (matchedLlmChannels.length > 0 && llmSnapshot) {
             if (matchedLlmChannels.some((c) => c.balanceUpdatedTime > 0)) {
               didQueryRemote = true;
+              didObtainRemoteBalance = true;
               nextBalance = round4(matchedLlmChannels.reduce((acc, ch) => acc + (ch.balanceUsd || 0), 0));
             }
           }
@@ -1001,13 +1112,15 @@ export async function runSupplierMonitoringCycle(pool, {
               baseUrl: cfg.baseUrl || llmBaseUrl,
               pat: creds.pat,
               userId: cfg.userId,
+              refreshBalances: refreshGatewayBalances,
               refreshChannelIds: refreshGatewayBalances && Array.isArray(cfg.channelIds) ? cfg.channelIds.map(Number) : [],
               fetchImpl,
             });
           }
           const chs = matchLlmRouterChannels(row, snap);
-          if (chs.length > 0 && snap) {
+          if (chs.length > 0 && snap && chs.some((c) => c.balanceUpdatedTime > 0 || (c.balanceUsd || 0) > 0)) {
             didQueryRemote = true;
+            didObtainRemoteBalance = true;
             const sumUsd = chs.reduce((acc, ch) => acc + (ch.balanceUsd || 0), 0);
             nextBalance = round4(sumUsd * (row.unit === 'CNY' ? snap.usdExchangeRate : 1));
           }
@@ -1020,6 +1133,7 @@ export async function runSupplierMonitoringCycle(pool, {
             snap = await fetchApiRouterProvidersSnapshot({
               baseUrl: cfg.baseUrl || apirBaseUrl,
               adminToken: creds.adminToken,
+              operatorSubject: operatorSubject || 'unihub-monitor',
               refreshQuotas: refreshGatewayBalances,
               fetchImpl,
             });
@@ -1029,6 +1143,7 @@ export async function runSupplierMonitoringCycle(pool, {
             const targetProvId = String(cfg.providerId || 'shibo').toLowerCase();
             const provKeys = snap.keys.filter((k) => String(k.providerId || '').toLowerCase() === targetProvId);
             let quotaSum = 0;
+            let totalPkgSum = 0;
             let quotaFound = 0;
             for (const pk of provKeys) {
               const st = pk.status === 'active' ? 'online' : pk.status === 'cooldown' ? 'auto_disabled' : 'manual_disabled';
@@ -1042,11 +1157,19 @@ export async function runSupplierMonitoringCycle(pool, {
               if (extracted !== null && pk.status !== 'disabled') {
                 quotaSum += extracted;
                 quotaFound++;
+                const pkgTotal = toNum(pk.remainingQuota?.packageTotalQuota, 0);
+                if (pkgTotal > 0) totalPkgSum += pkgTotal;
               }
             }
             if (quotaFound > 0) {
+              didObtainRemoteBalance = true;
               nextBalance = round4(quotaSum);
-              nextExtra = { ...nextExtra, mode: 'apirouter_quota_probe', activeKeys: provKeys.length };
+              nextExtra = {
+                ...nextExtra,
+                mode: 'apirouter_quota_probe',
+                activeKeys: provKeys.length,
+                ...(totalPkgSum > 0 ? { packageTotalQuota: totalPkgSum } : {}),
+              };
             } else if (toNum(row.anchor_balance, 0) > 0) {
               nextBalance = round4(Math.max(0, toNum(row.anchor_balance, 0) - deductionSinceAnchor));
               nextExtra = { ...nextExtra, mode: 'anchor_fallback', activeKeys: provKeys.length };
@@ -1065,6 +1188,7 @@ export async function runSupplierMonitoringCycle(pool, {
               allowLoopback: allowLoopbackProbes,
               fetchImpl,
             });
+            didObtainRemoteBalance = true;
             nextBalance = round4(res.balance);
             nextExtra = { ...nextExtra, ...res.extra, mode: 'custom_http_probe' };
           } else if (toNum(row.anchor_balance, 0) > 0) {
@@ -1148,6 +1272,13 @@ export async function runSupplierMonitoringCycle(pool, {
     });
 
     const syncedTimestamp = (didQueryRemote || nextBalance !== null || syncError) ? now : row.last_synced_at;
+    const nextAnchorBalance = (didObtainRemoteBalance && !syncError && nextBalance !== null)
+      ? nextBalance
+      : toNum(row.anchor_balance, 0);
+    const nextAnchorAt = (didObtainRemoteBalance && !syncError && nextBalance !== null)
+      ? now
+      : row.anchor_at;
+
     const { rows: [updatedRow] } = await pool.query(
       `UPDATE supplier_accounts SET
          latest_balance = $2,
@@ -1161,7 +1292,9 @@ export async function runSupplierMonitoringCycle(pool, {
          consecutive_sync_failures = $10,
          last_synced_at = $11,
          last_sync_error = $12,
-         updated_at = $13
+         updated_at = $13,
+         anchor_balance = $14,
+         anchor_at = $15
        WHERE id = $1
        RETURNING *`,
       [
@@ -1178,6 +1311,8 @@ export async function runSupplierMonitoringCycle(pool, {
         syncedTimestamp,
         syncError,
         now,
+        nextAnchorBalance,
+        nextAnchorAt,
       ],
     );
 
@@ -1189,7 +1324,86 @@ export async function runSupplierMonitoringCycle(pool, {
       );
     }
 
-    const mapped = mapSupplierRow(updatedRow, now);
+    if (didObtainRemoteBalance && !syncError && nextBalance !== null) {
+      const balanceDelta = prevBalance === null ? nextBalance : round4(nextBalance - prevBalance);
+      const changed = prevBalance === null || Math.abs(balanceDelta) >= 0.01;
+      const autoDetectedTopup = !calibrateMode && prevBalance !== null && balanceDelta >= Math.max(1, Math.abs(prevBalance) * 0.02);
+
+      if ((calibrateMode && changed) || autoDetectedTopup) {
+        const autoNote = autoDetectedTopup
+          ? `检测到上游充值到账，接口自动校准上调水位（${prevBalance} → ${nextBalance} ${row.unit}）`
+          : prevBalance === null
+            ? `接口一键校准写入首次真实余量（${nextBalance} ${row.unit}）`
+            : `接口一键校准同步远端真实余量（${prevBalance} → ${nextBalance} ${row.unit}）`;
+        await pool.query(
+          `INSERT INTO supplier_topup_records (
+            id, supplier_id, action_type, paid_amount_minor, paid_currency,
+            added_quota, balance_after, new_expires_at, payment_method,
+            external_ref, invoice_status, note, created_by, created_at, updated_at
+          ) VALUES (
+            $1, $2, $3, $4, $5,
+            $6, $7, $8, $9,
+            $10, $11, $12, $13, $14, $14
+          )`,
+          [
+            randomUUID(),
+            row.id,
+            'calibrate',
+            0,
+            currency,
+            nextBalance,
+            nextBalance,
+            null,
+            autoDetectedTopup ? '接口自动感知到账' : '接口一键校准',
+            '',
+            'na',
+            autoNote,
+            operatorUserId || null,
+            now,
+          ],
+        );
+      }
+
+      calibrationReport.calibrated.push({
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        category: row.category,
+        unit: row.unit,
+        previousBalance: prevBalance,
+        latestBalance: nextBalance,
+        delta: balanceDelta,
+        changed,
+      });
+    } else if (syncError) {
+      calibrationReport.failed.push({
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        category: row.category,
+        error: syncError,
+      });
+    } else if (cap.supportsApiCalibration) {
+      calibrationReport.needsCredentials.push({
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        category: row.category,
+        collectorType: row.collector_type,
+        hint: cap.autoCalibrateHint,
+      });
+    } else {
+      calibrationReport.manualOnly.push({
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        category: row.category,
+        collectorType: row.collector_type,
+        hint: cap.autoCalibrateHint,
+      });
+    }
+
+    const mapped = mapSupplierRow(updatedRow, now, gatewayCtx);
     await processAlertTransitionForSupplier(pool, {
       supplierRow: updatedRow,
       mappedSupplier: mapped,
@@ -1210,15 +1424,27 @@ export async function runSupplierMonitoringCycle(pool, {
     syncedCount: updatedSuppliers.length,
     checkedAt: now.toISOString(),
     suppliers: updatedSuppliers,
+    calibrationReport,
   };
+}
+
+export async function autoCalibrateSuppliers(pool, options = {}) {
+  return runSupplierMonitoringCycle(pool, {
+    ...options,
+    calibrateMode: true,
+    refreshGatewayBalances: true,
+  });
 }
 
 export async function readSuppliersDashboard(pool, {
   region = 'cn',
   currency = 'CNY',
+  routerAdminConfig = {},
+  apiRouterAdminConfig = {},
   now = new Date(),
 } = {}) {
   await ensureDefaultSuppliersSeeded(pool, { region });
+  const gatewayCtx = { routerAdminConfig, apiRouterAdminConfig };
   const [{ rows: supplierRows }, alertSettings, { rows: topupAggRows }, { rows: activeAlertsRows }] = await Promise.all([
     pool.query('SELECT * FROM supplier_accounts ORDER BY created_at ASC'),
     getSupplierAlertSettings(pool),
@@ -1237,7 +1463,7 @@ export async function readSuppliersDashboard(pool, {
     ),
   ]);
 
-  const suppliers = supplierRows.map((r) => mapSupplierRow(r, now));
+  const suppliers = supplierRows.map((r) => mapSupplierRow(r, now, gatewayCtx));
   const llmSuppliers = suppliers.filter((s) => s.category === 'llm');
   const apiMcpSuppliers = suppliers.filter((s) => s.category === 'api_mcp');
 
@@ -2085,9 +2311,12 @@ export async function readSupplyDemandForecast(pool, {
   currency = 'CNY',
   days = 14,
   fxRates = null,
+  routerAdminConfig = {},
+  apiRouterAdminConfig = {},
   now = new Date(),
 } = {}) {
   await ensureDefaultSuppliersSeeded(pool, { region });
+  const gatewayCtx = { routerAdminConfig, apiRouterAdminConfig };
   const safeDays = Math.min(30, Math.max(7, Math.trunc(toNum(days, 14))));
   const usdToCny = toNum(fxRates?.USD, 7.2);
 
@@ -2162,7 +2391,7 @@ export async function readSupplyDemandForecast(pool, {
   ]);
 
   const supplierRows = suppliersRes.rows;
-  const mappedSuppliers = supplierRows.map((r) => mapSupplierRow(r, now));
+  const mappedSuppliers = supplierRows.map((r) => mapSupplierRow(r, now, gatewayCtx));
 
   const supplierUnitCost = new Map();
   for (const row of supplierRows) {
@@ -2497,6 +2726,10 @@ export async function readSupplyDemandForecast(pool, {
       unit: sup.unit,
       rechargeUrl: sup.rechargeUrl,
       healthStatus: sup.healthStatus,
+      collectorType: sup.collectorType,
+      supportsApiCalibration: sup.supportsApiCalibration,
+      autoCalibrateReady: sup.autoCalibrateReady,
+      autoCalibrateHint: sup.autoCalibrateHint,
       latestBalance: sup.latestBalance,
       expiresAt: sup.expiresAt,
       daysToExpiry: sup.daysToExpiry,
