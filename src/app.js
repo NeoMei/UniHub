@@ -28,6 +28,15 @@ import {
 import { registerDeviceCommerce } from './device-commerce.js';
 import { registerNativeDeviceAuth } from './native-device-auth.js';
 import { registerCommerceRoutes } from './commerce/index.js';
+import {
+  buildClearReferralCookie,
+  buildReferralSetCookie,
+  partnerReturnTo,
+  readReferralCookie,
+  registerAffiliateRoutes,
+} from './affiliates/index.js';
+import { assertValidReferralCodeIfPresent, findActivePartnerByCode } from './affiliates/ledger.js';
+import { BillingError } from './billing/errors.js';
 import { registerBillingRoutes } from './billing/index.js';
 import { inviteReturnTo, resolveInvitePagePreview } from './billing/seats.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
@@ -38,7 +47,7 @@ import { registerChannelPolicy } from './payments/channel-policy.js';
 import { registerAdminIntegrationRoutes } from './integrations/admin.js';
 import { registerPaymentRoutes } from './payments/index.js';
 import { defaultDeviceAppId } from './config.js';
-import { migrateDatabase } from './database.js';
+import { isUuid, migrateDatabase } from './database.js';
 import { createSession, maskPhoneDisplay, readSession, revokeSession, sealSessionOidcTokens } from './identity.js';
 import {
   authenticateWithLogto,
@@ -219,6 +228,7 @@ export async function buildApp({
   });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });
   registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, paymentConfig });
+  registerAffiliateRoutes(app, pool, auth, write, isPlatformOperator, { origin, sessionKey, region, currency });
   registerGatewayKeyRoutes(app, pool, auth, write, { region, currency, routerAdminConfig });
   registerGatewayBillingRoutes(app, pool, {
     region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates,
@@ -294,7 +304,7 @@ export async function buildApp({
   });
 
   app.get('/', serveSpaOrPortal);
-  for (const spaPath of ['/docs', '/about', '/brand', '/invite/:token', '/console', '/console/*', '/admin', '/admin/*']) {
+  for (const spaPath of ['/docs', '/about', '/brand', '/partner', '/invite/:token', '/console', '/console/*', '/admin', '/admin/*']) {
     app.get(spaPath, serveSpaOrPortal);
   }
   app.get('/handoff', async (request, reply) => {
@@ -338,6 +348,7 @@ export async function buildApp({
     const returnTo = hasReturnTo
       ? deviceVerificationReturnTo(request.query.return_to)
         ?? inviteReturnTo(request.query.return_to)
+        ?? partnerReturnTo(request.query.return_to)
         ?? await readAppHandoffReturnTo(pool, request.query.return_to)
       : portalDestination(request.query.portal);
     if (hasReturnTo && !returnTo) {
@@ -456,6 +467,30 @@ export async function buildApp({
 
     const capabilities = await fetchSignInExperience(issuer);
     const { identifierType, authMode } = pickAuthSelection({ registering, capabilities, query: request.query });
+    let cookieReferralCode = readReferralCookie(request, sessionKey);
+    let initialReferralCode = cookieReferralCode;
+    if (typeof request.query?.ref === 'string' && request.query.ref.trim()) {
+      const rawRef = request.query.ref.trim().slice(0, 16).toUpperCase();
+      const activePartner = await findActivePartnerByCode(pool, rawRef);
+      if (activePartner) {
+        cookieReferralCode = activePartner.referral_code;
+        initialReferralCode = activePartner.referral_code;
+        const setCookie = buildReferralSetCookie(sessionKey, activePartner.referral_code, origin.protocol === 'https:');
+        if (setCookie) reply.header('set-cookie', setCookie);
+      } else if (registering) {
+        initialReferralCode = rawRef;
+      }
+    }
+    let productAppId = '';
+    let productAppName = '';
+    if (typeof request.query?.product === 'string' && isUuid(request.query.product)) {
+      const normalizedProdId = request.query.product.toLowerCase();
+      const { rows: [prodApp] } = await pool.query('SELECT id, name FROM apps WHERE id = $1 AND enabled', [normalizedProdId]);
+      if (prodApp) {
+        productAppId = prodApp.id;
+        productAppName = prodApp.name;
+      }
+    }
     const form = {
       registering,
       intent: registering ? 'register' : 'login',
@@ -464,6 +499,10 @@ export async function buildApp({
       returnTo,
       identifierType,
       authMode,
+      referralCode: initialReferralCode,
+      cookieReferralCode,
+      productAppId,
+      productAppName,
       expiresAt: Date.now() + loginLifetime,
     };
     request.session.regenerate(deviceReturn ? ['sessionId'] : []);
@@ -532,9 +571,21 @@ export async function buildApp({
       : (form.identifierType ?? 'username');
     const rawIdentifier = request.body?.identifier ?? request.body?.username;
     const password = request.body?.password;
+    const hasReferralField = registering && Object.hasOwn(request.body ?? {}, 'referralCode');
+    const submittedReferralRaw = hasReferralField && typeof request.body.referralCode === 'string'
+      ? request.body.referralCode.trim()
+      : '';
+    const referralCodeDisplay = registering
+      ? (hasReferralField ? submittedReferralRaw.toUpperCase() : (form.referralCode ?? ''))
+      : '';
     const viewModel = { ...form, brand, capabilities, identifierType: requestedType, authMode: 'password', region };
     const renderError = (status, message, field = '', invalidCredentials = false) => reply.code(status).type('text/html; charset=utf-8')
-      .send(renderLoginForm(viewModel, message, { field, invalidCredentials, identifierValue: typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '' }));
+      .send(renderLoginForm(viewModel, message, {
+        field,
+        invalidCredentials,
+        identifierValue: typeof rawIdentifier === 'string' ? rawIdentifier.trim() : '',
+        referralCodeValue: referralCodeDisplay,
+      }));
 
     if (registering && !capabilities.registrationEnabled) {
       return renderError(403, '当前站点暂未开放自助注册。');
@@ -567,6 +618,30 @@ export async function buildApp({
     }
     if (registering && Object.hasOwn(request.body, 'confirmPassword') && request.body.confirmPassword !== password) {
       return renderError(422, '两次输入的密码不一致，请重新输入。', 'password');
+    }
+
+    let referralCode = '';
+    let referralSource = 'web_register';
+    if (registering) {
+      if (hasReferralField) {
+        if (submittedReferralRaw) {
+          try {
+            referralCode = await assertValidReferralCodeIfPresent(pool, submittedReferralRaw);
+            referralSource = referralCode === form.cookieReferralCode ? 'link_cookie' : 'web_register';
+          } catch (error) {
+            if (error instanceof BillingError && error.code === 'invalid_referral_code') {
+              return renderError(422, '分销码无效或已停用，请核对后重试（若无分销码请留空）。');
+            }
+            throw error;
+          }
+        }
+      } else {
+        const cookieRef = readReferralCookie(request, sessionKey);
+        if (cookieRef) {
+          referralCode = cookieRef;
+          referralSource = 'link_cookie';
+        }
+      }
     }
 
     const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities, brand);
@@ -618,6 +693,7 @@ export async function buildApp({
     request.session.regenerate();
     request.session.set('login', {
       verifier, state, nonce, handoff: form.handoff, returnTo: form.returnTo,
+      ...(referralCode ? { referralCode, referralSource } : {}),
       expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
@@ -651,11 +727,18 @@ export async function buildApp({
     const capabilities = await fetchSignInExperience(issuer);
     const identifierType = typeof request.body?.identifierType === 'string' ? request.body.identifierType : form.identifierType;
     const rawIdentifier = typeof request.body?.identifier === 'string' ? request.body.identifier.trim() : '';
+    const hasReferralField = intent === 'register' && Object.hasOwn(request.body ?? {}, 'referralCode');
+    const submittedReferralRaw = hasReferralField && typeof request.body.referralCode === 'string'
+      ? request.body.referralCode.trim()
+      : '';
+    const referralCodeDisplay = intent === 'register'
+      ? (hasReferralField ? submittedReferralRaw.toUpperCase() : (form.referralCode ?? ''))
+      : '';
     const renderSourceError = (status, message) => {
       const view = { ...form, brand, capabilities, identifierType, authMode: 'code', region };
       const html = intent === 'forgot_password'
         ? renderForgotPasswordForm(view, message, { identifierValue: rawIdentifier })
-        : renderLoginForm(view, message, { identifierValue: rawIdentifier });
+        : renderLoginForm(view, message, { identifierValue: rawIdentifier, referralCodeValue: referralCodeDisplay });
       return reply.code(status).type('text/html; charset=utf-8').send(html);
     };
 
@@ -673,12 +756,40 @@ export async function buildApp({
       return renderSourceError(422, normalized.message);
     }
 
+    let referralCode = '';
+    let referralSource = 'web_register';
+    if (intent === 'register') {
+      if (hasReferralField) {
+        if (submittedReferralRaw) {
+          try {
+            referralCode = await assertValidReferralCodeIfPresent(pool, submittedReferralRaw);
+            referralSource = referralCode === form.cookieReferralCode ? 'link_cookie' : 'web_register';
+          } catch (error) {
+            if (error instanceof BillingError && error.code === 'invalid_referral_code') {
+              return renderSourceError(422, '分销码无效或已停用，请核对后重试（若无分销码请留空）。');
+            }
+            throw error;
+          }
+        }
+      } else {
+        const cookieRef = readReferralCookie(request, sessionKey);
+        if (cookieRef) {
+          referralCode = cookieRef;
+          referralSource = 'link_cookie';
+        }
+      }
+    }
+
     return sendVerification(request, reply, {
-      form, brand, capabilities, intent, identifierType, value: normalized.value, display: rawIdentifier, renderError: renderSourceError,
+      form, brand, capabilities, intent, identifierType, value: normalized.value, display: rawIdentifier,
+      referralCode, referralSource, renderError: renderSourceError,
     });
   });
 
-  async function sendVerification(request, reply, { form, brand, capabilities, intent, identifierType, value, display, wikiProof, registrationPassword, passwordNotice, renderError }) {
+  async function sendVerification(request, reply, {
+    form, brand, capabilities, intent, identifierType, value, display, wikiProof, registrationPassword, passwordNotice,
+    referralCode = '', referralSource = 'web_register', renderError,
+  }) {
     const interactionEvent = intentToEvent.get(intent);
     const { verifier, state, nonce, authorization } = await buildOidcAttempt(capabilities, brand);
     let flow;
@@ -728,6 +839,8 @@ export async function buildApp({
       handoff: form.handoff,
       returnTo: form.returnTo,
       returnPath,
+      referralCode,
+      referralSource,
       expiresAt,
       sentAt: Date.now(),
     });
@@ -911,7 +1024,9 @@ export async function buildApp({
       const mfaId = saveBoundedEntry(pendingMfa, {
         jar: result.mfaRequired.jar, authorization: pending.authorization, wikiRegistrationEmail, wikiProof: pending.wikiProof,
         verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
-        handoff: pending.handoff, returnTo: pending.returnTo, factors, expiresAt,
+        handoff: pending.handoff, returnTo: pending.returnTo,
+        referralCode: pending.referralCode, referralSource: pending.referralSource,
+        factors, expiresAt,
       });
       request.session.regenerate();
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt, returnTo: deviceVerificationReturnTo(pending.returnTo) ?? inviteReturnTo(pending.returnTo) });
@@ -920,7 +1035,9 @@ export async function buildApp({
     request.session.regenerate();
     request.session.set('login', {
       verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
-      wikiRegistrationEmail, wikiProof: pending.wikiProof, handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
+      wikiRegistrationEmail, wikiProof: pending.wikiProof, handoff: pending.handoff, returnTo: pending.returnTo,
+      ...(pending.referralCode ? { referralCode: pending.referralCode, referralSource: pending.referralSource } : {}),
+      expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
   });
@@ -963,7 +1080,9 @@ export async function buildApp({
     request.session.set('login', {
       verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
       wikiRegistrationEmail: pending.wikiRegistrationEmail, wikiProof: pending.wikiProof,
-      handoff: pending.handoff, returnTo: pending.returnTo, expiresAt: Date.now() + loginLifetime,
+      handoff: pending.handoff, returnTo: pending.returnTo,
+      ...(pending.referralCode ? { referralCode: pending.referralCode, referralSource: pending.referralSource } : {}),
+      expiresAt: Date.now() + loginLifetime,
     });
     return reply.redirect(result.target, 303);
   });
@@ -1028,7 +1147,12 @@ export async function buildApp({
       issuer: claims.iss, subject: claims.sub, name: rawName ?? '', email: verifiedEmail ?? claims.email ?? '', phone,
       fallbackName: verifiedEmail || claims.email || maskPhoneDisplay(phone) || '', wikiProof: proof && { ...proof, appId: wikiLogin.appId },
       csrf: oidc.randomState(), lifetime: sessionLifetime, encryptedOidcTokens,
+      referralCode: attempt.referralCode ?? '',
+      referralSource: attempt.referralSource ?? 'web_register',
     });
+    if (attempt.referralCode || readReferralCookie(request, sessionKey)) {
+      reply.header('set-cookie', buildClearReferralCookie(origin.protocol === 'https:'));
+    }
     request.session.set('sessionId', sessionId);
     if (wikiLogin && attempt.handoff?.appId === wikiLogin.appId) {
       // A browser refresh after the OIDC callback may only restart navigation.

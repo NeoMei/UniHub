@@ -1,0 +1,1040 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Gift,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import { NavLink } from '../components/Layout.jsx';
+import { apiRequest, formatDateTime, formatMoney } from '../lib/api.js';
+
+const CHANNEL_LABELS = {
+  wechat: '微信收款',
+  alipay: '支付宝收款',
+};
+
+const COMMISSION_STATUS_META = {
+  pending: { label: '待结算（7天保护期）', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
+  settled: { label: '已结算入账', badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  partially_reversed: { label: '部分退费冲销', badgeClass: 'bg-orange-50 text-orange-800 border-orange-200' },
+  reversed: { label: '已全额退费关闭', badgeClass: 'bg-slate-100 text-slate-600 border-slate-200' },
+};
+
+const WITHDRAWAL_STATUS_META = {
+  pending: { label: '待管理员打款', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
+  paid: { label: '已打款', badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  rejected: { label: '已驳回', badgeClass: 'bg-red-50 text-red-700 border-red-200' },
+};
+
+const ERROR_MESSAGES = {
+  wechat_qr_required: '微信收款方式必须上传清晰的原图收款二维码（PNG 或 JPG，不超过 1MB）。',
+  invalid_qr_image: '收款二维码图片格式无效或超过 1MB，请上传清晰的 PNG 或 JPG 图片。',
+  invalid_recipient_name: '请填写有效的收款人真实姓名（1~80 字）。',
+  invalid_account_identifier: '请填写有效的微信或支付宝账号。',
+  invalid_payout_channel: '请选择微信或支付宝作为收款方式。',
+  invalid_withdrawal_amount: '请输入有效的提现金额（精确到分）。',
+  withdrawal_below_minimum: '单次提现金额需不少于 ¥50.00。',
+  insufficient_available_commission: '输入金额超过当前可提现余额。',
+  withdrawal_already_pending: '你有一笔提现申请正在等待管理员打款，处理完成后可再次申请。',
+  partner_has_clawback_arrears: '当前账户存在因用户退费产生的待抵扣佣金，待后续结算收益自动抵扣清零后可申请提现。',
+  partner_suspended: '当前分销合伙人资格已被暂停，如有疑问请联系平台管理员。',
+  payout_method_not_configured: '所选收款方式尚未完成配置，请先保存收款信息。',
+};
+
+function mapPartnerError(err) {
+  return ERROR_MESSAGES[err?.code] || '操作未完成，请检查输入或稍后重试。';
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) return reject(new Error('empty_file'));
+    if (!['image/png', 'image/jpeg'].includes(file.type)) {
+      const err = new Error('invalid_qr_image');
+      err.code = 'invalid_qr_image';
+      return reject(err);
+    }
+    if (file.size > 1024 * 1024) {
+      const err = new Error('invalid_qr_image');
+      err.code = 'invalid_qr_image';
+      return reject(err);
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const comma = result.indexOf(',');
+      if (comma < 0) {
+        const err = new Error('invalid_qr_image');
+        err.code = 'invalid_qr_image';
+        return reject(err);
+      }
+      resolve({
+        contentType: file.type,
+        dataBase64: result.slice(comma + 1),
+        previewUrl: result,
+      });
+    };
+    reader.onerror = () => {
+      const err = new Error('invalid_qr_image');
+      err.code = 'invalid_qr_image';
+      reject(err);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function parseYuanToMinorString(input) {
+  const trimmed = String(input ?? '').trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) return null;
+  const [whole, frac = ''] = trimmed.split('.');
+  const minor = BigInt(whole) * 100n + BigInt(frac.padEnd(2, '0'));
+  return minor > 0n ? minor.toString() : null;
+}
+
+function formatMinorToInputYuan(minorStr) {
+  const raw = BigInt(minorStr ?? '0');
+  if (raw <= 0n) return '';
+  const whole = raw / 100n;
+  const frac = (raw % 100n).toString().padStart(2, '0');
+  return `${whole}.${frac}`;
+}
+
+export function PartnerLandingPage({ session, publicApps = [], onNavigate }) {
+  const appNames = publicApps.map((a) => a.name).filter(Boolean);
+  return (
+    <div className="mx-auto max-w-5xl space-y-10 px-4 py-12 sm:px-6">
+      <section className="rounded-3xl border border-[#DEE8EC] bg-white p-8 shadow-xs sm:p-10">
+        <div className="inline-flex items-center gap-2 rounded-full bg-[#087F8C]/10 px-3.5 py-1 text-xs font-semibold text-[#087F8C]">
+          <Gift className="h-3.5 w-3.5" />
+          归一（UniHub）全生态分销合伙人计划
+        </div>
+        <h1 className="mt-4 text-3xl font-bold tracking-tight text-[#142B35] sm:text-4xl">
+          推荐新用户注册，全生态产品长期享 10% 现金充值返佣
+        </h1>
+        <p className="mt-3 max-w-3xl text-base leading-relaxed text-[#536D77]">
+          开通成为 UniHub 分销合伙人，获取你的专属分销码与推广注册链接。新用户在首次注册<strong>归一（UniHub）及已接入的全部生态产品</strong>时绑定你的分销码，后续无论在任何接入产品或共享钱包发起个人现金充值，均按实付净额的 10% 为你持续计佣。
+        </p>
+        {appNames.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-[#536D77]">已覆盖接入产品：</span>
+            {appNames.map((name) => (
+              <span
+                key={name}
+                className="rounded-full border border-[#DEE8EC] bg-[#F3F8FA] px-3 py-1 text-xs font-medium text-[#142B35]"
+              >
+                {name}
+              </span>
+            ))}
+            <span className="rounded-full border border-dashed border-[#B6CBD2] bg-white px-3 py-1 text-xs text-[#536D77]">
+              + 后续新增接入的全部产品自动生效
+            </span>
+          </div>
+        )}
+        <div className="mt-7 flex flex-wrap items-center gap-3.5">
+          {session?.user ? (
+            <NavLink
+              href="/console/partner"
+              onNavigate={onNavigate}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#087F8C] px-6 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-[#066973]"
+            >
+              进入分销合伙人后台
+            </NavLink>
+          ) : (
+            <>
+              <a
+                href="/register?return_to=%2Fconsole%2Fpartner"
+                className="inline-flex items-center gap-2 rounded-xl bg-[#087F8C] px-6 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-[#066973]"
+              >
+                立即注册成为合伙人
+              </a>
+              <a
+                href="/login?return_to=%2Fconsole%2Fpartner"
+                className="inline-flex items-center gap-2 rounded-xl border border-[#DEE8EC] bg-white px-6 py-3 text-sm font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+              >
+                已有账号，登录开通
+              </a>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="grid grid-cols-1 gap-5 md:grid-cols-3">
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+          <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#087F8C]/10 text-[#087F8C]">
+            <Users className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-base font-bold text-[#142B35]">1. 登记收款，获取专属码</h2>
+          <p className="mt-2 text-sm leading-relaxed text-[#536D77]">
+            注册登录 UniHub 后，登记你的微信（含微信收款码）或支付宝账号，即刻生成专属分销码与推广注册链接。
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+          <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#087F8C]/10 text-[#087F8C]">
+            <Wallet className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-base font-bold text-[#142B35]">2. 全系产品通用，10% 长期分账</h2>
+          <p className="mt-2 text-sm leading-relaxed text-[#536D77]">
+            新用户首次注册任意 UniHub 接入产品时通过推广链接或填写分销码完成永久绑定。此后其在全系接入产品与共享钱包的每笔个人现金充值均实时生成 10% 分销账单。
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+          <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#087F8C]/10 text-[#087F8C]">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-base font-bold text-[#142B35]">3. 满 50 元即可申请提现</h2>
+          <p className="mt-2 text-sm leading-relaxed text-[#536D77]">
+            每笔分账经 7 天退费保护期后自动转入可提现余额。可提现余额满 ¥50.00 即可随时提交微信或支付宝提现申请。
+          </p>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function PayoutMethodEditor({
+  csrf,
+  existingMethods = [],
+  defaultChannel = 'wechat',
+  isOnboarding = false,
+  onSaved,
+}) {
+  const [channel, setChannel] = useState(() => defaultChannel || existingMethods[0]?.channel || 'wechat');
+  const currentExisting = existingMethods.find((m) => m.channel === channel) || null;
+  const [recipientName, setRecipientName] = useState(currentExisting?.recipientName ?? '');
+  const [accountIdentifier, setAccountIdentifier] = useState(currentExisting?.accountIdentifier ?? '');
+  const [setAsDefault, setSetAsDefault] = useState(true);
+  const [qrUpload, setQrUpload] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  useEffect(() => {
+    const matched = existingMethods.find((m) => m.channel === channel) || null;
+    setRecipientName(matched?.recipientName ?? '');
+    setAccountIdentifier(matched?.accountIdentifier ?? '');
+    setQrUpload(null);
+    setError('');
+  }, [channel, existingMethods]);
+
+  async function handleFileChange(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    try {
+      const parsed = await readFileAsBase64(file);
+      setQrUpload(parsed);
+    } catch (err) {
+      setError(mapPartnerError(err));
+    }
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+    if (channel === 'wechat' && !qrUpload && !currentExisting?.hasQr) {
+      setError(ERROR_MESSAGES.wechat_qr_required);
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await apiRequest('/api/partner/payout-methods', {
+        method: 'POST',
+        csrf,
+        body: {
+          channel,
+          recipientName: recipientName.trim(),
+          accountIdentifier: accountIdentifier.trim(),
+          qrImage: qrUpload ? { contentType: qrUpload.contentType, dataBase64: qrUpload.dataBase64 } : null,
+          setAsDefault,
+        },
+      });
+      setQrUpload(null);
+      setSuccess(isOnboarding ? '分销合伙人已开通！' : '收款方式已保存更新。');
+      onSaved?.(res.data);
+    } catch (err) {
+      setError(mapPartnerError(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const previewSrc = qrUpload?.previewUrl || currentExisting?.qrUrl || null;
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <div className="flex flex-wrap gap-2.5">
+        {['wechat', 'alipay'].map((ch) => {
+          const configured = existingMethods.some((m) => m.channel === ch);
+          const active = channel === ch;
+          return (
+            <button
+              key={ch}
+              type="button"
+              onClick={() => setChannel(ch)}
+              className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition ${
+                active
+                  ? 'border-[#087F8C] bg-[#087F8C]/10 text-[#087F8C]'
+                  : 'border-[#DEE8EC] bg-white text-[#142B35]/80 hover:border-[#087F8C]/50'
+              }`}
+            >
+              <span>{CHANNEL_LABELS[ch]}</span>
+              {configured && (
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                  已配置
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {error && (
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+      {success && (
+        <div role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-800">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{success}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="partner-recipient-name" className="block text-xs font-semibold text-[#142B35]">
+            收款人真实姓名 <span className="text-red-600">*</span>
+          </label>
+          <input
+            id="partner-recipient-name"
+            type="text"
+            required
+            maxLength={80}
+            value={recipientName}
+            onChange={(e) => setRecipientName(e.target.value)}
+            placeholder="需与微信/支付宝实名一致"
+            className="mt-1.5 w-full rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm text-[#142B35] focus:border-[#087F8C] focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label htmlFor="partner-account-id" className="block text-xs font-semibold text-[#142B35]">
+            {channel === 'wechat' ? '微信号或绑定手机号' : '支付宝账号（手机号或邮箱）'} <span className="text-red-600">*</span>
+          </label>
+          <input
+            id="partner-account-id"
+            type="text"
+            required
+            maxLength={160}
+            value={accountIdentifier}
+            onChange={(e) => setAccountIdentifier(e.target.value)}
+            placeholder={channel === 'wechat' ? '用于核对及异常联系' : '如 13800138000 或 name@example.com'}
+            className="mt-1.5 w-full rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm text-[#142B35] focus:border-[#087F8C] focus:outline-none"
+          />
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-dashed border-[#B6CBD2] bg-[#F6FAFB] p-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-semibold text-[#142B35]">
+              {channel === 'wechat' ? '微信收款二维码图片' : '支付宝收款二维码图片'}{' '}
+              {channel === 'wechat' ? (
+                <span className="text-red-600">*（必填，用于管理员扫码打款）</span>
+              ) : (
+                <span className="text-[#536D77]">（选填，上传可加速扫码打款）</span>
+              )}
+            </p>
+            <p className="text-xs text-[#536D77]">
+              请上传微信「收付款 → 二维码收款 → 保存收款码」生成的 PNG 或 JPG 图片（最大 1MB）。
+            </p>
+            <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]">
+              <Upload className="h-3.5 w-3.5" />
+              <span>{previewSrc ? '更换收款码图片' : '选择收款码图片'}</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg"
+                onChange={handleFileChange}
+                className="sr-only"
+              />
+            </label>
+          </div>
+          {previewSrc && (
+            <div className="shrink-0 rounded-xl border border-[#DEE8EC] bg-white p-2 text-center">
+              <img
+                src={previewSrc}
+                alt="已配置的收款二维码预览"
+                className="h-28 w-28 rounded object-contain"
+              />
+              <span className="mt-1 block text-[11px] text-[#536D77]">
+                {qrUpload ? '待保存新收款码' : '当前已存收款码'}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="inline-flex items-center gap-2 text-xs font-medium text-[#142B35]/85">
+          <input
+            type="checkbox"
+            checked={setAsDefault}
+            onChange={(e) => setSetAsDefault(e.target.checked)}
+            className="rounded border-[#B6CBD2] text-[#087F8C]"
+          />
+          <span>设为默认提现收款方式</span>
+        </label>
+
+        <button
+          type="submit"
+          disabled={saving}
+          className="inline-flex items-center justify-center rounded-xl bg-[#087F8C] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#066973] disabled:opacity-50"
+        >
+          {saving ? '正在保存...' : isOnboarding ? '保存并立即开通分销合伙人' : '保存收款设置'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function PartnerConsolePage({ session, publicApps = [] }) {
+  const [overview, setOverview] = useState(null);
+  const [commissions, setCommissions] = useState([]);
+  const [withdrawals, setWithdrawals] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [activeTab, setActiveTab] = useState('commissions');
+  const [selectedTargetAppId, setSelectedTargetAppId] = useState('all');
+  const [showPayoutSettings, setShowPayoutSettings] = useState(false);
+  const [showWithdrawForm, setShowWithdrawForm] = useState(false);
+  const [withdrawChannel, setWithdrawChannel] = useState('');
+  const [withdrawAmountYuan, setWithdrawAmountYuan] = useState('');
+  const [withdrawBusy, setWithdrawBusy] = useState(false);
+  const [withdrawError, setWithdrawError] = useState('');
+  const [withdrawNotice, setWithdrawNotice] = useState('');
+  const [copiedKey, setCopiedKey] = useState('');
+
+  async function loadAll() {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const ovRes = await apiRequest('/api/partner/overview');
+      setOverview(ovRes.data);
+      if (ovRes.data?.isPartner) {
+        const [commRes, wdRes] = await Promise.all([
+          apiRequest('/api/partner/commissions'),
+          apiRequest('/api/partner/withdrawals'),
+        ]);
+        setCommissions(commRes.data?.commissions ?? []);
+        setWithdrawals(wdRes.data?.withdrawals ?? []);
+      }
+    } catch {
+      setLoadError('无法加载分销合伙人数据，请稍后重试。');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadAll();
+  }, []);
+
+  function copyText(key, text) {
+    if (!text || !navigator.clipboard) return;
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 2000);
+    }).catch(() => {});
+  }
+
+  function openWithdrawModal() {
+    if (!overview?.partner) return;
+    const configured = overview.payoutMethods ?? [];
+    const preferred = configured.find((m) => m.channel === overview.partner.defaultPayoutChannel)?.channel
+      || configured[0]?.channel
+      || 'wechat';
+    setWithdrawChannel(preferred);
+    setWithdrawAmountYuan(formatMinorToInputYuan(overview.partner.availableMinor));
+    setWithdrawError('');
+    setShowWithdrawForm(true);
+  }
+
+  async function submitWithdrawal(e) {
+    e.preventDefault();
+    setWithdrawError('');
+    setWithdrawNotice('');
+    const amountMinor = parseYuanToMinorString(withdrawAmountYuan);
+    if (!amountMinor) {
+      setWithdrawError(ERROR_MESSAGES.invalid_withdrawal_amount);
+      return;
+    }
+    setWithdrawBusy(true);
+    try {
+      await apiRequest('/api/partner/withdrawals', {
+        method: 'POST',
+        csrf: session.csrf,
+        body: {
+          channel: withdrawChannel,
+          amountMinor,
+        },
+      });
+      setShowWithdrawForm(false);
+      setActiveTab('withdrawals');
+      setWithdrawNotice('提现申请已提交，请等待管理员核对并打款。');
+      await loadAll();
+    } catch (err) {
+      setWithdrawError(mapPartnerError(err));
+    } finally {
+      setWithdrawBusy(false);
+    }
+  }
+
+  if (loading && !overview) {
+    return (
+      <div className="rounded-2xl border border-[#DEE8EC] bg-white p-8 text-center text-sm text-[#536D77]">
+        正在加载分销中心...
+      </div>
+    );
+  }
+
+  if (loadError && !overview) {
+    return (
+      <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-800">
+        <p>{loadError}</p>
+        <button
+          type="button"
+          onClick={loadAll}
+          className="mt-3 rounded-lg border border-red-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-red-800"
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+
+  if (!overview?.isPartner) {
+    return (
+      <div className="space-y-6">
+        <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6 sm:p-8">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#087F8C]/10 px-3 py-1 text-xs font-semibold text-[#087F8C]">
+            <Gift className="h-3.5 w-3.5" />
+            分销合伙人入驻
+          </div>
+          <h1 className="mt-3 text-2xl font-bold text-[#142B35]">开通 UniHub 分销合伙人</h1>
+          <p className="mt-2 text-sm leading-relaxed text-[#536D77]">
+            登记你的微信（需附微信收款码）或支付宝收款信息，即可立即生成专属分销码与推广链接。新用户在首次注册时绑定你的分销码后，其在<strong>归一（UniHub）接入的全部产品与共享钱包</strong>中的个人现金充值长期按 <strong>10%</strong> 计入你的分销收益，可提现余额满 <strong>¥50.00</strong> 即可申请提现。
+          </p>
+          <div className="mt-6 border-t border-[#DEE8EC] pt-6">
+            <PayoutMethodEditor
+              csrf={session.csrf}
+              isOnboarding
+              onSaved={(nextOverview) => {
+                setOverview(nextOverview);
+                loadAll();
+              }}
+            />
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  const { partner, payoutMethods, stats } = overview;
+  const currency = partner.currency || 'CNY';
+  const availableBig = BigInt(partner.availableMinor);
+  const arrearsBig = BigInt(partner.arrearsMinor);
+  const minWithdrawBig = BigInt(partner.minWithdrawalMinor);
+  const hasPendingWithdrawal = (stats?.pendingWithdrawals ?? 0) > 0;
+  const selectedProduct = selectedTargetAppId !== 'all'
+    ? publicApps.find((app) => app.id === selectedTargetAppId) ?? null
+    : null;
+  const effectiveShareUrl = selectedProduct
+    ? `${partner.shareUrl}${partner.shareUrl.includes('?') ? '&' : '?'}app=${encodeURIComponent(selectedProduct.id)}`
+    : partner.shareUrl;
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-[#142B35]">分销合伙人后台</h1>
+          <p className="mt-1 text-sm text-[#536D77]">
+            个人现金充值统一 10% 长期返佣 · 7 天退费保护期自动结算 · 满 ¥50.00 申请提现
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPayoutSettings((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+          >
+            {showPayoutSettings ? '收起收款设置' : '收款方式设置'}
+          </button>
+          <button
+            type="button"
+            onClick={loadAll}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#DEE8EC] bg-white px-3 py-2 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            刷新
+          </button>
+        </div>
+      </header>
+
+      {partner.status === 'suspended' && (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          当前合伙人资格已被管理员暂停，暂停期间分销码无法绑定新用户且无法发起提现。
+        </div>
+      )}
+
+      {arrearsBig > 0n && (
+        <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          由于被推荐用户的历史已结算充值订单发生了退费冲销，当前存在{' '}
+          <strong>{formatMoney(partner.arrearsMinor, currency)}</strong>{' '}
+          待抵扣佣金。后续新结算的分账收益将自动优先抵扣该差额，抵扣清零且满 ¥50.00 后可恢复提现。
+        </div>
+      )}
+
+      {withdrawNotice && (
+        <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {withdrawNotice}
+        </div>
+      )}
+
+      {/* 4 Core Metric Cards */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="rounded-2xl border border-[#087F8C]/30 bg-white p-5 shadow-xs">
+          <span className="text-xs font-semibold text-[#536D77]">可提现余额</span>
+          <div className="mt-2 text-2xl font-bold text-[#087F8C]">
+            {formatMoney(partner.availableMinor, currency)}
+          </div>
+          <div className="mt-3">
+            {partner.canWithdraw && !hasPendingWithdrawal ? (
+              <button
+                type="button"
+                onClick={openWithdrawModal}
+                className="w-full rounded-xl bg-[#087F8C] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#066973]"
+              >
+                申请提现
+              </button>
+            ) : (
+              <p className="text-xs text-[#536D77]">
+                {hasPendingWithdrawal
+                  ? `提现处理中（锁定 ${formatMoney(partner.withdrawingMinor, currency)}）`
+                  : arrearsBig > 0n
+                    ? `待抵扣退费佣金 ${formatMoney(partner.arrearsMinor, currency)}`
+                    : `还差 ${formatMoney((minWithdrawBig - availableBig).toString(), currency)} 可申请提现`}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#536D77]">待结算收益（保护期）</span>
+            <Clock className="h-4 w-4 text-amber-600" />
+          </div>
+          <div className="mt-2 text-2xl font-bold text-[#142B35]">
+            {formatMoney(partner.pendingMinor, currency)}
+          </div>
+          <p className="mt-3 text-xs text-[#536D77]">
+            充值满 {partner.freezeDays} 天无退费自动转入可提现余额
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5">
+          <span className="text-xs font-semibold text-[#536D77]">累计分销净收益</span>
+          <div className="mt-2 text-2xl font-bold text-[#142B35]">
+            {formatMoney(partner.totalEarnedMinor, currency)}
+          </div>
+          <p className="mt-3 text-xs text-[#536D77]">
+            累计已提现到账：{formatMoney(partner.totalWithdrawnMinor, currency)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#536D77]">推广注册与转化</span>
+            <Users className="h-4 w-4 text-[#087F8C]" />
+          </div>
+          <div className="mt-2 text-2xl font-bold text-[#142B35]">
+            {stats.referredUsers} <span className="text-sm font-medium text-[#536D77]">人已绑定</span>
+          </div>
+          <p className="mt-3 text-xs text-[#536D77]">
+            其中已现金充值转化：{stats.payingUsers} 人
+          </p>
+        </div>
+      </section>
+
+      {/* Withdrawal Form Panel */}
+      {showWithdrawForm && (
+        <section className="rounded-2xl border border-[#087F8C] bg-white p-6 shadow-xs">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-[#142B35]">发起提现申请</h2>
+            <button
+              type="button"
+              onClick={() => setShowWithdrawForm(false)}
+              className="text-xs font-medium text-[#536D77] hover:text-[#142B35]"
+            >
+              取消
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-[#536D77]">
+            提交后相应金额将被锁定，平台管理员核对后通过微信或支付宝手动打款至你选定的收款账户。
+          </p>
+
+          {withdrawError && (
+            <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800">
+              {withdrawError}
+            </div>
+          )}
+
+          <form onSubmit={submitWithdrawal} className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="withdraw-channel" className="block text-xs font-semibold text-[#142B35]">
+                到账收款方式
+              </label>
+              <select
+                id="withdraw-channel"
+                value={withdrawChannel}
+                onChange={(e) => setWithdrawChannel(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm text-[#142B35] focus:border-[#087F8C] focus:outline-none"
+              >
+                {payoutMethods.map((m) => (
+                  <option key={m.channel} value={m.channel}>
+                    {CHANNEL_LABELS[m.channel]} · {m.recipientName}（{m.accountIdentifier}）
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="withdraw-amount" className="block text-xs font-semibold text-[#142B35]">
+                提现金额（元，最低 50.00，最高 {formatMinorToInputYuan(partner.availableMinor)}）
+              </label>
+              <input
+                id="withdraw-amount"
+                type="text"
+                inputMode="decimal"
+                required
+                value={withdrawAmountYuan}
+                onChange={(e) => setWithdrawAmountYuan(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-[#DEE8EC] bg-white px-3.5 py-2 text-sm text-[#142B35] focus:border-[#087F8C] focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowWithdrawForm(false)}
+                className="rounded-xl border border-[#DEE8EC] bg-white px-4 py-2 text-xs font-semibold text-[#142B35]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={withdrawBusy}
+                className="rounded-xl bg-[#087F8C] px-5 py-2 text-xs font-semibold text-white hover:bg-[#066973] disabled:opacity-50"
+              >
+                {withdrawBusy ? '正在提交...' : '确认提交提现申请'}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* Payout Method Editor Drawer */}
+      {showPayoutSettings && (
+        <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-bold text-[#142B35]">收款账户管理（微信 / 支付宝）</h2>
+              <p className="text-xs text-[#536D77]">
+                修改收款信息将用于今后的新提现申请；已提交的提现单保留申请当时的收款快照。
+              </p>
+            </div>
+          </div>
+          <PayoutMethodEditor
+            csrf={session.csrf}
+            existingMethods={payoutMethods}
+            defaultChannel={partner.defaultPayoutChannel}
+            onSaved={(nextOverview) => setOverview(nextOverview)}
+          />
+        </section>
+      )}
+
+      {/* Exclusive Referral Code & Link Card */}
+      <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_auto]">
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-[#142B35]">我的专属分销码与全生态分销链接</h2>
+              <p className="mt-1 text-xs text-[#536D77]">
+                注意：用户绑定仅限<strong>新用户首次注册</strong>时生效（注册完成后无法补绑）。一次注册绑定后，该用户在 UniHub 已接入的全部产品中的个人现金充值均自动为你计 10% 返佣。
+              </p>
+            </div>
+
+            {publicApps.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="partner-target-app" className="text-xs font-semibold text-[#536D77]">
+                  推广目标产品：
+                </label>
+                <select
+                  id="partner-target-app"
+                  value={selectedTargetAppId}
+                  onChange={(e) => setSelectedTargetAppId(e.target.value)}
+                  className="rounded-lg border border-[#DEE8EC] bg-[#F6FAFB] px-3 py-1.5 text-xs font-semibold text-[#142B35] focus:border-[#087F8C] focus:outline-none"
+                >
+                  <option value="all">全生态通用推广链接（通行全部接入产品）</option>
+                  {publicApps.map((app) => (
+                    <option key={app.id} value={app.id}>
+                      定向推广：{app.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-[#DEE8EC] bg-[#F6FAFB] p-3.5">
+                <span className="text-[11px] font-semibold text-[#536D77]">专属分销码</span>
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <code className="text-lg font-bold tracking-wider text-[#142B35]">{partner.referralCode}</code>
+                  <button
+                    type="button"
+                    onClick={() => copyText('code', partner.referralCode)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+                  >
+                    {copiedKey === 'code' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKey === 'code' ? '已复制' : '复制'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#DEE8EC] bg-[#F6FAFB] p-3.5">
+                <span className="text-[11px] font-semibold text-[#536D77]">已配置收款方式</span>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  {payoutMethods.map((m) => (
+                    <span
+                      key={m.channel}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1 text-xs font-medium text-[#142B35]"
+                    >
+                      {CHANNEL_LABELS[m.channel]}
+                      {partner.defaultPayoutChannel === m.channel && (
+                        <span className="text-[10px] font-bold text-[#087F8C]">默认</span>
+                      )}
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setShowPayoutSettings(true)}
+                    className="text-xs font-semibold text-[#087F8C] hover:underline"
+                  >
+                    编辑
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#DEE8EC] bg-[#F6FAFB] p-3.5">
+              <span className="text-[11px] font-semibold text-[#536D77]">
+                {selectedProduct ? `专属分销链接（定向推广：${selectedProduct.name}）` : '专属分销链接（全生态通用）'}
+              </span>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                <code className="break-all text-xs font-medium text-[#142B35]">{effectiveShareUrl}</code>
+                <button
+                  type="button"
+                  onClick={() => copyText('link', effectiveShareUrl)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+                >
+                  {copiedKey === 'link' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedKey === 'link' ? '已复制链接' : '复制推广链接'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-[#DEE8EC] bg-[#F6FAFB] p-4">
+            <QRCodeSVG
+              value={effectiveShareUrl}
+              size={128}
+              level="M"
+              marginSize={2}
+              role="img"
+              aria-label="专属推广注册二维码"
+              className="rounded-lg bg-white p-1"
+            />
+            <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[#536D77]">
+              <QrCode className="h-3 w-3" />
+              扫码注册自动绑定
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Bills & Withdrawals Tabs */}
+      <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DEE8EC] pb-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('commissions')}
+              className={`rounded-lg px-3.5 py-1.5 text-sm font-semibold transition ${
+                activeTab === 'commissions'
+                  ? 'bg-[#087F8C] text-white'
+                  : 'text-[#536D77] hover:bg-[#F3F8FA] hover:text-[#142B35]'
+              }`}
+            >
+              分销账单明细（{commissions.length}）
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('withdrawals')}
+              className={`rounded-lg px-3.5 py-1.5 text-sm font-semibold transition ${
+                activeTab === 'withdrawals'
+                  ? 'bg-[#087F8C] text-white'
+                  : 'text-[#536D77] hover:bg-[#F3F8FA] hover:text-[#142B35]'
+              }`}
+            >
+              提现记录（{withdrawals.length}）
+            </button>
+          </div>
+        </div>
+
+        {activeTab === 'commissions' ? (
+          commissions.length === 0 ? (
+            <p className="py-10 text-center text-sm text-[#536D77]">
+              暂无分销账单记录。分享你的专属分销码或推广链接邀请新用户注册，其现金充值将实时显示在此处。
+            </p>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[720px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[#DEE8EC] text-xs font-semibold text-[#536D77]">
+                    <th className="py-2.5 pr-4">充值时间</th>
+                    <th className="py-2.5 pr-4">来源产品</th>
+                    <th className="py-2.5 pr-4">被推荐用户</th>
+                    <th className="py-2.5 pr-4">实付充值</th>
+                    <th className="py-2.5 pr-4">退费金额</th>
+                    <th className="py-2.5 pr-4">返佣比例</th>
+                    <th className="py-2.5 pr-4">分账收益</th>
+                    <th className="py-2.5">结算状态</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFF4F6]">
+                  {commissions.map((item) => {
+                    const meta = COMMISSION_STATUS_META[item.status] || COMMISSION_STATUS_META.pending;
+                    const hasRefund = BigInt(item.refundedBaseMinor) > 0n;
+                    return (
+                      <tr key={item.id}>
+                        <td className="py-3 pr-4 text-xs text-[#536D77]">{formatDateTime(item.paidAt)}</td>
+                        <td className="py-3 pr-4 text-xs font-medium text-[#142B35]">
+                          {item.sourceAppName || '归一共享钱包'}
+                        </td>
+                        <td className="py-3 pr-4 font-medium text-[#142B35]">{item.referredUserMasked}</td>
+                        <td className="py-3 pr-4 font-medium text-[#142B35]">
+                          {formatMoney(item.paidBaseMinor, item.currency)}
+                        </td>
+                        <td className="py-3 pr-4 text-xs">
+                          {hasRefund ? (
+                            <span className="font-semibold text-orange-700">
+                              -{formatMoney(item.refundedBaseMinor, item.currency)}
+                            </span>
+                          ) : (
+                            <span className="text-[#536D77]">-</span>
+                          )}
+                        </td>
+                        <td className="py-3 pr-4 text-xs text-[#536D77]">
+                          {(item.rateBps / 100).toFixed(0)}%
+                        </td>
+                        <td className="py-3 pr-4 font-bold text-[#087F8C]">
+                          {formatMoney(item.effectiveCommissionMinor, item.currency)}
+                          {BigInt(item.reversedCommissionMinor) > 0n && (
+                            <span className="ml-1 text-[11px] font-normal text-orange-700">
+                              （已冲销 {formatMoney(item.reversedCommissionMinor, item.currency)}）
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3">
+                          <span className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-medium ${meta.badgeClass}`}>
+                            {meta.label}
+                          </span>
+                          {item.status === 'pending' && item.settleAfter && (
+                            <div className="mt-1 text-[11px] text-[#536D77]">
+                              预计解冻：{formatDateTime(item.settleAfter)}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : withdrawals.length === 0 ? (
+          <p className="py-10 text-center text-sm text-[#536D77]">
+            暂无提现申请记录。可提现余额满 ¥50.00 即可随时发起提现。
+          </p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[680px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-[#DEE8EC] text-xs font-semibold text-[#536D77]">
+                  <th className="py-2.5 pr-4">提现单号 / 时间</th>
+                  <th className="py-2.5 pr-4">提现金额</th>
+                  <th className="py-2.5 pr-4">收款账户快照</th>
+                  <th className="py-2.5 pr-4">状态</th>
+                  <th className="py-2.5">打款凭证 / 说明</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFF4F6]">
+                {withdrawals.map((wd) => {
+                  const meta = WITHDRAWAL_STATUS_META[wd.status] || WITHDRAWAL_STATUS_META.pending;
+                  return (
+                    <tr key={wd.id}>
+                      <td className="py-3 pr-4">
+                        <div className="font-mono text-xs font-semibold text-[#142B35]">{wd.withdrawalNo}</div>
+                        <div className="text-[11px] text-[#536D77]">{formatDateTime(wd.createdAt)}</div>
+                      </td>
+                      <td className="py-3 pr-4 font-bold text-[#142B35]">
+                        {formatMoney(wd.amountMinor, wd.currency)}
+                      </td>
+                      <td className="py-3 pr-4 text-xs text-[#142B35]">
+                        <span className="font-semibold">{CHANNEL_LABELS[wd.payoutChannel] || wd.payoutChannel}</span>
+                        {' · '}
+                        {wd.recipientName}（{wd.accountIdentifierMasked}）
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-medium ${meta.badgeClass}`}>
+                          {meta.label}
+                        </span>
+                      </td>
+                      <td className="py-3 text-xs text-[#536D77]">
+                        {wd.payoutReference && <div>流水号：{wd.payoutReference}</div>}
+                        {wd.adminNote && <div>备注：{wd.adminNote}</div>}
+                        {wd.processedAt && <div>处理时间：{formatDateTime(wd.processedAt)}</div>}
+                        {!wd.payoutReference && !wd.adminNote && !wd.processedAt && '-'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -245,6 +245,9 @@ export function registerDeviceAuth(app, pool, { deviceAppId, nativeAppIds, origi
     const session = await readUserSession(request);
     if (!session) {
       const params = new URLSearchParams({ return_to: verifyPrefix + challenge.id });
+      if (typeof request.query?.ref === 'string' && /^[A-Za-z0-9]{6,16}$/.test(request.query.ref.trim())) {
+        params.set('ref', request.query.ref.trim().toUpperCase());
+      }
       return reply.redirect('/' + challenge.intent + '?' + params, 303);
     }
     const context = await accountContext(pool, session);

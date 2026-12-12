@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Building2,
   CreditCard,
+  Gift,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -61,6 +62,9 @@ export function PublicHeader({ route, session, regionInfo, onNavigate, loginQuer
             <NavLink href="/brand" onNavigate={onNavigate} active={route === '/brand'} className={route === '/brand' ? 'text-[#087F8C]' : 'hover:text-[#087F8C]'}>
               品牌规范
             </NavLink>
+            <NavLink href="/partner" onNavigate={onNavigate} active={route === '/partner'} className={route === '/partner' ? 'text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+              分销合伙人
+            </NavLink>
           </nav>
         </div>
         <div className="flex shrink-0 items-center gap-2.5 lg:gap-3">
@@ -118,6 +122,9 @@ export function PublicFooter({ route, onNavigate }) {
           <NavLink href="/about" onNavigate={onNavigate} active={route === '/about'} className={route === '/about' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
             关于与开源
           </NavLink>
+          <NavLink href="/partner" onNavigate={onNavigate} active={route === '/partner'} className={route === '/partner' ? 'font-semibold text-[#087F8C]' : 'hover:text-[#087F8C]'}>
+            分销合伙人
+          </NavLink>
         </nav>
       </div>
     </footer>
@@ -133,6 +140,7 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
     { href: '/console/models', label: '模型目录', icon: Sparkles },
     { href: '/console/keys', label: 'API Key', icon: KeyRound },
     { href: '/console/orders', label: '订单与订阅', icon: CreditCard },
+    { href: '/console/partner', label: '分销合伙人', icon: Gift },
     { href: '/console/enterprise', label: '企业席位', icon: Building2 },
     { href: '/console/profile', label: '个人资料', icon: UserCircle2 },
     { href: '/console/security', label: '授权安全', icon: ShieldCheck },

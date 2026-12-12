@@ -1,4 +1,5 @@
 import './integrations/lago.js';
+import { settleMaturedAffiliateCommissions } from './affiliates/ledger.js';
 import { readLagoEnabled } from './integrations/runtime-controls.js';
 import { expireCreditBatches } from './billing/credits.js';
 import { processPendingOutbox } from './billing/orders.js';
@@ -45,6 +46,7 @@ export function startBackgroundWorkers(pool, {
       currency,
       lagoEnabled: await readLagoEnabled(pool, lagoConfig),
     }),
+    affiliateSettlements: () => settleMaturedAffiliateCommissions(pool, { limit: 50 }),
   };
 
   if (workerConfig.enabled !== false) {
@@ -53,6 +55,7 @@ export function startBackgroundWorkers(pool, {
     schedule('holdReconcile', workerConfig.holdReconcileIntervalMs ?? 30_000, jobs.holdReconcile);
     schedule('creditExpire', workerConfig.creditExpireIntervalMs ?? 60_000, jobs.creditExpire);
     schedule('renewals', workerConfig.renewalIntervalMs ?? 60_000, jobs.renewals);
+    schedule('affiliateSettlements', workerConfig.affiliateSettleIntervalMs ?? 60_000, jobs.affiliateSettlements);
   }
 
   return {
@@ -62,6 +65,7 @@ export function startBackgroundWorkers(pool, {
       await runGuarded('holdReconcile', jobs.holdReconcile);
       await runGuarded('creditExpire', jobs.creditExpire);
       await runGuarded('renewals', jobs.renewals);
+      await runGuarded('affiliateSettlements', jobs.affiliateSettlements);
     },
     stop() {
       for (const timer of timers) clearInterval(timer);

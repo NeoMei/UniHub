@@ -5,6 +5,7 @@ const platformPages = {
   '/admin/users': 'users',
   '/admin/apps': 'apps',
   '/admin/enterprises': 'enterprises',
+  '/admin/affiliates': 'affiliates',
   '/admin/reconciliation': 'reconciliation',
   '/admin/operations': 'reconciliation',
   '/admin/integrations/subsystems': 'subsystems',
@@ -49,7 +50,10 @@ export function adminGroups(session, appId, kind) {
       { page: 'enterprises', label: '企业管理', href: '/admin/enterprises' },
     ] },
     { label: '应用与商品', items: [{ page: 'apps', label: '接入应用管理', href: '/admin/apps' }, products, routes] },
-    { label: '账务与对账', items: [{ page: 'reconciliation', label: '账务核对与巡检', href: '/admin/reconciliation' }] },
+    { label: '账务与对账', items: [
+      { page: 'affiliates', label: '分销与提现', href: '/admin/affiliates' },
+      { page: 'reconciliation', label: '账务核对与巡检', href: '/admin/reconciliation' },
+    ] },
     { label: '系统与支付', items: [
       { page: 'subsystems', label: '子系统对接', href: '/admin/integrations/subsystems' },
       { page: 'payments', label: '支付渠道配置', href: '/admin/integrations/payments' },
