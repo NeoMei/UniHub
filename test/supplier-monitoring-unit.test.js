@@ -2004,20 +2004,28 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   assert.match(page.url(), /\?tab=forecast/);
   const forecastPanel = page.locator('section[aria-label="前端消耗与后端供应动态预测"]');
   await forecastPanel.waitFor({ state: 'visible' });
+  // Zero clunky <select> dropdowns inside ?tab=forecast — replaced by 1-click Left Supplier Switcher Rail!
+  assert.equal(await forecastPanel.locator('select').count(), 0);
+  const switcherRail = forecastPanel.locator('nav[aria-label="供货商一键切换导航"]');
+  await switcherRail.waitFor({ state: 'visible' });
   await forecastPanel.locator('svg[aria-label="近14天每日消耗趋势与7日均线图"]').waitFor({ state: 'visible' });
   await forecastPanel.locator('svg[aria-label="前后端供需历史与未来14天补货推演图"]').waitFor({ state: 'visible' });
   assert.match(await forecastPanel.textContent(), /原生单位：页/);
 
-  // Test adaptive Y-axis zoom toggle and Per-Supplier Sufficiency Barrel Matrix on ?tab=forecast
-  const zoomBtn = forecastPanel.getByRole('button', { name: /纵轴：自适应放大看斜率/ });
-  await zoomBtn.click();
-  await forecastPanel.getByRole('button', { name: /纵轴：0 基线看余量总厚度/ }).waitFor({ state: 'visible' });
-  const matrixTable = page.locator('table[aria-label="各供货商供给充足度横评表"]');
-  await matrixTable.waitFor({ state: 'visible' });
-  assert.match(await matrixTable.textContent(), /仅撑 4 天/);
-  await matrixTable.getByRole('button', { name: '看全局池' }).click();
-  assert.match(await forecastPanel.textContent(), /全平台实付供给资金池/);
-  assert.match(await matrixTable.textContent(), /供给充足（近期零消耗）/);
+  // Test Y-axis zoom toggle on single supplier view, then 1-click switch via Left Rail to Overview and Shibo!
+  await forecastPanel.getByRole('button', { name: '纵轴：放大看变化细节' }).click();
+  await forecastPanel.getByRole('button', { name: '纵轴：从 0 看剩余比例' }).waitFor({ state: 'visible' });
+
+  await switcherRail.getByRole('button', { name: /全平台消耗与续航总览/ }).click();
+  await forecastPanel.locator('svg[aria-label="近14天每日花费柱状图"]').waitFor({ state: 'visible' });
+  const runwayBox = forecastPanel.locator('div[aria-label="各家余量够用多久直观对比"]');
+  await runwayBox.waitFor({ state: 'visible' });
+  assert.match(await runwayBox.textContent(), /仅够 4 天/);
+  assert.match(await runwayBox.textContent(), /近期 0 消耗 · 充足/);
+
+  await switcherRail.getByRole('button', { name: /世舶科技/ }).click();
+  assert.match(await forecastPanel.textContent(), /原生单位：次/);
+  assert.match(await forecastPanel.textContent(), /5,487 次/);
 
   // Switch to Subpage 4: Topup & Procurement Ledger (?tab=ledger) and Subpage 5: Email Alerts & Settings (?tab=alerts)
   await subnav.getByRole('tab', { name: /充值与采购台账/ }).click();
