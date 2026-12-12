@@ -2154,17 +2154,55 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   assert.ok(createdPartner?.referral_code);
   assert.ok(await page.getByText(createdPartner.referral_code, { exact: true }).isVisible());
 
-  // 5b. Test "下载二维码" button downloads a valid 640x740 high-DPI PNG under strict CSP!
+  // 5b. Test artistic QR template switching, Poster Studio formats, and 1-click 1080x1440 Retina poster PNG under strict CSP!
+  const qrSvgLocator = page.locator('svg[aria-label="专属推广注册二维码"]');
+  assert.equal(await qrSvgLocator.getAttribute('data-qr-template'), 'celadon');
+  const templateGroup = page.getByRole('radiogroup', { name: '二维码艺术风格模板' });
+  await templateGroup.getByRole('radio', { name: '二维码风格：流金包豪斯' }).click();
+  assert.equal(await qrSvgLocator.getAttribute('data-qr-template'), 'bauhaus');
+  assert.equal(await page.evaluate(() => window.localStorage.getItem('unihub.partner.qrTemplateId')), 'bauhaus');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '下载二维码' }).click();
+  await page.getByRole('button', { name: '下载推广海报' }).click();
   const qrDownload = await downloadPromise;
   assert.equal(qrDownload.suggestedFilename(), `unihub-partner-${createdPartner.referral_code}.png`);
   const downloadedPath = await qrDownload.path();
   assert.ok(downloadedPath);
   const dlMeta = await sharp(downloadedPath).metadata();
   assert.equal(dlMeta.format, 'png');
-  assert.equal(dlMeta.width, 640);
-  assert.equal(dlMeta.height, 740);
+  assert.equal(dlMeta.width, 1080);
+  assert.equal(dlMeta.height, 1440);
+
+  // Open "定制海报" Studio modal -> verify 1:1 square card (1080x1080) & pure artistic QR (1024x1024) exports + zero inline styles!
+  await page.getByRole('button', { name: '定制海报' }).click();
+  const posterDialog = page.getByRole('dialog', { name: '定制与下载推广名片海报' });
+  await posterDialog.waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+
+  await posterDialog.getByRole('button', { name: /立体键帽/ }).click();
+  assert.equal(await qrSvgLocator.getAttribute('data-qr-template'), 'voxel');
+
+  await posterDialog.getByRole('button', { name: /1:1 社群方卡/ }).click();
+  const squareDlPromise = page.waitForEvent('download');
+  await posterDialog.getByRole('button', { name: /下载1:1 社群方卡/ }).click();
+  const squareDl = await squareDlPromise;
+  assert.equal(squareDl.suggestedFilename(), `unihub-partner-${createdPartner.referral_code}-card.png`);
+  const sqMeta = await sharp(await squareDl.path()).metadata();
+  assert.equal(sqMeta.width, 1080);
+  assert.equal(sqMeta.height, 1080);
+
+  await posterDialog.getByRole('button', { name: /纯净艺术码/ }).click();
+  const pureDlPromise = page.waitForEvent('download');
+  await posterDialog.getByRole('button', { name: /下载纯净艺术码/ }).click();
+  const pureDl = await pureDlPromise;
+  assert.equal(pureDl.suggestedFilename(), `unihub-partner-${createdPartner.referral_code}-qr.png`);
+  const pureMeta = await sharp(await pureDl.path()).metadata();
+  assert.equal(pureMeta.width, 1024);
+  assert.equal(pureMeta.height, 1024);
+
+  await posterDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await posterDialog.waitFor({ state: 'hidden' });
 
   // 6. Click "编辑" right on the 已配置收款方式 card -> opens 收款账户管理 modal dialog!
   const payoutDialog = page.getByRole('dialog', { name: '收款账户管理（微信 / 支付宝）' });
@@ -2300,20 +2338,20 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   assert.equal(qrSvgEmbeddedImgCount, 1);
 
   const avatarQrDownloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '下载二维码' }).click();
+  await page.getByRole('button', { name: '下载推广海报' }).click();
   const avatarQrDownload = await avatarQrDownloadPromise;
   assert.equal(avatarQrDownload.suggestedFilename(), `unihub-partner-${createdPartner.referral_code}-BiddingInfo.png`);
   const avatarQrPath = await avatarQrDownload.path();
   assert.ok(avatarQrPath);
 
-  // Center of 520x520 QR drawn at (60, 48) on 640x740 card is (320, 308) -> must reflect crimson avatar!
+  // Center of QR medallion on 1080x1440 3:4 poster sits at x=540, y≈782 -> must reflect crimson avatar!
   const centerPixel = await sharp(avatarQrPath)
-    .extract({ left: 320, top: 308, width: 1, height: 1 })
+    .extract({ left: 540, top: 782, width: 1, height: 1 })
     .raw()
     .toBuffer();
   assert.ok(
     centerPixel[0] > 180 && centerPixel[1] < 70 && centerPixel[2] < 70,
-    `expected crimson avatar pixel at QR center, got rgb(${centerPixel[0]},${centerPixel[1]},${centerPixel[2]})`,
+    `expected crimson avatar pixel at poster QR center, got rgb(${centerPixel[0]},${centerPixel[1]},${centerPixel[2]})`,
   );
 
   // Remove QR center avatar -> SVG <image> is removed cleanly
@@ -2394,8 +2432,13 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   await page.getByText(/统一设置为 10%/).waitFor({ state: 'visible' });
   assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
-  // Mobile 390px viewport check: zero horizontal overflow with ConnectedAppSwitcher cards
+  // Mobile 390px viewport check: zero horizontal overflow on both Partner Console and Store pages
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(address + '/console/partner', { waitUntil: 'networkidle' });
+  await page.getByRole('radiogroup', { name: '二维码艺术风格模板' }).waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+
   await page.goto(address + '/console/store', { waitUntil: 'networkidle' });
   await page.getByRole('radiogroup', { name: '选择接入应用' }).waitFor({ state: 'visible' });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
@@ -2406,4 +2449,38 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   cspViolations.push(...recordedCsp);
   assert.deepEqual(cspViolations, []);
   assert.deepEqual(pageErrors, []);
+});
+
+test('艺术二维码矢量引擎：6 款形状模板 × 3 种导出画幅无内联样式且防 XML 注入', async () => {
+  const {
+    ARTISTIC_QR_TEMPLATES,
+    POSTER_FORMATS,
+    buildShareExportSvg,
+  } = await import('../web/src/lib/artisticQr.js');
+
+  assert.equal(ARTISTIC_QR_TEMPLATES.length, 6);
+  const longUrl = 'https://unihub.cn/r/UH7K9M2P?app=909e1319-20f9-492c-a659-5d3d24bdcf9a';
+
+  for (const tpl of ARTISTIC_QR_TEMPLATES) {
+    for (const fmt of POSTER_FORMATS) {
+      const { svgMarkup, avatarDrawRect } = buildShareExportSvg({
+        value: longUrl,
+        templateId: tpl.id,
+        formatId: fmt.id,
+        referralCode: 'UH7K9M2P',
+        targetApp: { name: 'SuperWagie', description: '全能 AI <Agent> & 工作台' },
+        customSubtitle: '自定义 <推荐语> & "引号" 测试',
+        inviterName: '林舟 & <Neo>',
+        showInviter: true,
+        avatarDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        includeSvgAvatarTag: false,
+      });
+
+      assert.doesNotMatch(svgMarkup, /\bstyle=/i, `template ${tpl.id} (${fmt.id}) must not emit inline style attributes`);
+      assert.ok(avatarDrawRect && avatarDrawRect.size > 40);
+      const meta = await sharp(Buffer.from(svgMarkup)).png().metadata();
+      assert.equal(meta.width, fmt.exportW);
+      assert.equal(meta.height, fmt.exportH);
+    }
+  }
 });

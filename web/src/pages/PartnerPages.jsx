@@ -13,15 +13,26 @@ import {
   ImagePlus,
   QrCode,
   RefreshCw,
+  Sparkles,
   Trash2,
   Upload,
   Users,
   X,
 } from 'lucide-react';
-import { QRCodeSVG } from 'qrcode.react';
+import {
+  ArtisticQrCodeSvg,
+  QrTemplateQuickPicker,
+  ReferralPosterStudioModal,
+  exportReferralSharePng,
+} from '../components/ArtisticReferralPoster.jsx';
 import { ConnectedAppSwitcher } from '../components/ConnectedAppSwitcher.jsx';
 import { NavLink } from '../components/Layout.jsx';
 import { QrImageCropModal, loadImageFromDataUrl } from '../components/QrImageCropModal.jsx';
+import {
+  ARTISTIC_QR_TEMPLATES,
+  DEFAULT_QR_TEMPLATE_ID,
+  QR_TEMPLATE_STORAGE_KEY,
+} from '../lib/artisticQr.js';
 import { apiRequest, formatDateTime, formatMoney } from '../lib/api.js';
 
 const CHANNEL_LABELS = {
@@ -796,7 +807,28 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
   const [qrAvatarCropSession, setQrAvatarCropSession] = useState(null);
   const [qrAvatarBusy, setQrAvatarBusy] = useState(false);
   const [qrAvatarError, setQrAvatarError] = useState('');
-  const referralQrSvgRef = useRef(null);
+  const [qrTemplateId, setQrTemplateId] = useState(DEFAULT_QR_TEMPLATE_ID);
+  const [showPosterStudio, setShowPosterStudio] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage?.getItem(QR_TEMPLATE_STORAGE_KEY);
+      if (saved && ARTISTIC_QR_TEMPLATES.some((t) => t.id === saved)) {
+        setQrTemplateId(saved);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }, []);
+
+  function selectQrTemplate(nextId) {
+    setQrTemplateId(nextId);
+    try {
+      window.localStorage?.setItem(QR_TEMPLATE_STORAGE_KEY, nextId);
+    } catch {
+      // ignore storage restrictions
+    }
+  }
 
   async function loadAll() {
     setLoading(true);
@@ -897,96 +929,33 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
     }
   }
 
+  const rawUserName = String(session?.user?.name || '').trim();
+  const safeInviterName = rawUserName && !rawUserName.includes('@') && !/^\+?\d{7,15}$/.test(rawUserName)
+    ? rawUserName
+    : '';
+
   async function downloadReferralQrCode() {
-    const svgEl = referralQrSvgRef.current;
     const code = overview?.partner?.referralCode;
     const avatarDataUrl = overview?.partner?.qrAvatarDataUrl || null;
-    if (!svgEl || !code) return;
+    if (!code) return;
 
     const targetApp = selectedTargetAppId !== 'all'
       ? publicApps.find((app) => app.id === selectedTargetAppId) ?? null
       : null;
+    const shareUrl = targetApp
+      ? `${overview.partner.shareUrl}${overview.partner.shareUrl.includes('?') ? '&' : '?'}app=${encodeURIComponent(targetApp.id)}`
+      : overview.partner.shareUrl;
 
-    const clone = svgEl.cloneNode(true);
-    const vbParts = String(clone.getAttribute('viewBox') || '').trim().split(/\s+/).map(Number);
-    const vbW = vbParts[2] || 0;
-    const vbH = vbParts[3] || 0;
-    const embeddedImageEl = clone.querySelector('image');
-    let overlayGeom = null;
-    if (embeddedImageEl && vbW > 0 && vbH > 0) {
-      overlayGeom = {
-        xRatio: Number(embeddedImageEl.getAttribute('x') || 0) / vbW,
-        yRatio: Number(embeddedImageEl.getAttribute('y') || 0) / vbH,
-        wRatio: Number(embeddedImageEl.getAttribute('width') || 0) / vbW,
-        hRatio: Number(embeddedImageEl.getAttribute('height') || 0) / vbH,
-      };
-      embeddedImageEl.remove();
-    }
-
-    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    clone.setAttribute('width', '520');
-    clone.setAttribute('height', '520');
-    const svgMarkup = new XMLSerializer().serializeToString(clone);
-    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
-
-    let qrImg;
-    let avatarImg = null;
-    try {
-      qrImg = await loadImageFromDataUrl(svgDataUrl);
-      if (avatarDataUrl && overlayGeom) {
-        avatarImg = await loadImageFromDataUrl(avatarDataUrl);
-      }
-    } catch {
-      return;
-    }
-
-    const cardW = 640;
-    const cardH = 740;
-    const qrSize = 520;
-    const outCanvas = document.createElement('canvas');
-    outCanvas.width = cardW;
-    outCanvas.height = cardH;
-    const ctx = outCanvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, cardW, cardH);
-
-    const qrX = Math.round((cardW - qrSize) / 2);
-    const qrY = 48;
-    ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
-
-    if (avatarImg && overlayGeom) {
-      ctx.drawImage(
-        avatarImg,
-        Math.round(qrX + overlayGeom.xRatio * qrSize),
-        Math.round(qrY + overlayGeom.yRatio * qrSize),
-        Math.round(overlayGeom.wRatio * qrSize),
-        Math.round(overlayGeom.hRatio * qrSize),
-      );
-    }
-
-    ctx.fillStyle = '#142B35';
-    ctx.font = 'bold 24px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`邀请码：${code}`, cardW / 2, qrY + qrSize + 56);
-
-    ctx.fillStyle = '#536D77';
-    ctx.font = '18px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText(
-      targetApp ? `扫码注册「${targetApp.name}」自动绑定` : '归一（UniHub）全生态扫码注册自动绑定',
-      cardW / 2,
-      qrY + qrSize + 94,
-    );
-
-    const pngDataUrl = outCanvas.toDataURL('image/png');
-    const suffix = targetApp ? `-${targetApp.name.replace(/[^\w\u4e00-\u9fa5-]+/g, '')}` : '';
-    const link = document.createElement('a');
-    link.href = pngDataUrl;
-    link.download = `unihub-partner-${code}${suffix}.png`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    await exportReferralSharePng({
+      value: shareUrl,
+      templateId: qrTemplateId,
+      formatId: 'poster',
+      referralCode: code,
+      targetApp,
+      inviterName: safeInviterName,
+      showInviter: Boolean(safeInviterName),
+      avatarDataUrl,
+    });
   }
 
   function openWithdrawModal() {
@@ -1493,46 +1462,45 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
             </div>
           </div>
 
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-[#DEE8EC] bg-[#F6FAFB] p-4">
-            <QRCodeSVG
-              ref={referralQrSvgRef}
+          <div className="flex w-full flex-col items-center justify-center rounded-2xl border border-[#DEE8EC] bg-[#F6FAFB] p-4 lg:w-[276px]">
+            <ArtisticQrCodeSvg
               value={effectiveShareUrl}
-              size={136}
-              level={partner.qrAvatarDataUrl ? 'H' : 'M'}
-              marginSize={2}
-              imageSettings={
-                partner.qrAvatarDataUrl
-                  ? {
-                      src: partner.qrAvatarDataUrl,
-                      width: 34,
-                      height: 34,
-                      excavate: true,
-                    }
-                  : undefined
-              }
-              role="img"
-              aria-label="专属推广注册二维码"
-              className="rounded-lg bg-white p-1"
+              templateId={qrTemplateId}
+              size={156}
+              avatarDataUrl={partner.qrAvatarDataUrl}
+              ariaLabel="专属推广注册二维码"
+              className="rounded-xl border border-[#DEE8EC]/80 bg-white p-1 shadow-xs"
             />
             <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[#536D77]">
               <QrCode className="h-3 w-3" />
               扫码注册自动绑定
             </span>
 
+            <QrTemplateQuickPicker value={qrTemplateId} onChange={selectQrTemplate} />
+
             {qrAvatarError && (
-              <p role="alert" className="mt-1.5 max-w-[180px] text-center text-[11px] text-red-700">
+              <p role="alert" className="mt-1.5 max-w-[220px] text-center text-[11px] text-red-700">
                 {qrAvatarError}
               </p>
             )}
 
-            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
               <button
                 type="button"
                 onClick={downloadReferralQrCode}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#066973]"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>下载二维码</span>
+                <span>下载推广海报</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowPosterStudio(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#087F8C]" />
+                <span>定制海报</span>
               </button>
 
               <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#087F8C] transition hover:border-[#087F8C] hover:bg-[#087F8C]/5">
@@ -1575,6 +1543,19 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
               </div>
             )}
           </div>
+
+          {showPosterStudio && (
+            <ReferralPosterStudioModal
+              value={effectiveShareUrl}
+              referralCode={partner.referralCode}
+              targetApp={selectedProduct}
+              inviterName={safeInviterName}
+              avatarDataUrl={partner.qrAvatarDataUrl}
+              templateId={qrTemplateId}
+              onSelectTemplate={selectQrTemplate}
+              onClose={() => setShowPosterStudio(false)}
+            />
+          )}
 
           {qrAvatarCropSession && (
             <QrImageCropModal
