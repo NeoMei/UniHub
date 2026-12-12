@@ -3326,26 +3326,54 @@ export function projectSupplierReplenishment(supplierBaseline, {
   }
 
   let recommendedTopupQuota = 0;
+  let burnOnlyGapQuota = 0;
   if (latestBalance !== null && !isCyclicPct) {
     const targetSafeStock = Math.max(
       warnThreshold * 1.2,
       criticalThreshold + projectedDailyBurn * bufferDays,
     );
     recommendedTopupQuota = niceCeilReplenishAmount(Math.max(0, targetSafeStock - latestBalance));
+    burnOnlyGapQuota = projectedDailyBurn > 0.0001
+      ? niceCeilReplenishAmount(Math.max(0, projectedDailyBurn * bufferDays - latestBalance))
+      : 0;
   }
   const recommendedTopupCashCurrency = round2(recommendedTopupQuota * unitCostCurrency);
+  const burnOnlyGapCashCurrency = round2(burnOnlyGapQuota * unitCostCurrency);
+
+  const isDailyReset = supplierBaseline.collectorType === 'aistudio_daily_quota';
+  const dailyCap = isDailyReset
+    ? Math.max(1, toNum(supplierBaseline.dailyLimit ?? supplierBaseline.collectorConfig?.dailyLimit, 20000))
+    : null;
 
   const forecastPoints = [];
   if (latestBalance !== null) {
     for (let d = 1; d <= hDays; d++) {
       const pointDate = new Date(now.getTime() + d * 86_400_000).toISOString().slice(0, 10);
-      forecastPoints.push({
-        dayOffset: d,
-        date: pointDate,
-        expectedBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * d)),
-        optimisticBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * 0.8 * d)),
-        conservativeBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * 1.25 * d)),
-      });
+      if (isDailyReset && dailyCap !== null) {
+        forecastPoints.push({
+          dayOffset: d,
+          date: pointDate,
+          expectedBalance: round2(Math.max(0, dailyCap - projectedDailyBurn)),
+          optimisticBalance: round2(Math.max(0, dailyCap - projectedDailyBurn * 0.8)),
+          conservativeBalance: round2(Math.max(0, dailyCap - projectedDailyBurn * 1.25)),
+        });
+      } else if (supplierBaseline.unit === '%') {
+        forecastPoints.push({
+          dayOffset: d,
+          date: pointDate,
+          expectedBalance: round2(latestBalance),
+          optimisticBalance: round2(Math.min(100, latestBalance)),
+          conservativeBalance: round2(Math.max(0, latestBalance)),
+        });
+      } else {
+        forecastPoints.push({
+          dayOffset: d,
+          date: pointDate,
+          expectedBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * d)),
+          optimisticBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * 0.8 * d)),
+          conservativeBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * 1.25 * d)),
+        });
+      }
     }
   }
 
@@ -3359,6 +3387,9 @@ export function projectSupplierReplenishment(supplierBaseline, {
     recommendedOrderDate,
     recommendedTopupQuota,
     recommendedTopupCashCurrency,
+    burnOnlyGapQuota,
+    burnOnlyGapCashCurrency,
+    dailyCapacityUsagePct: isDailyReset && dailyCap ? round2((projectedDailyBurn / dailyCap) * 100) : null,
     forecastPoints,
   };
 }
@@ -3677,26 +3708,35 @@ export async function readSupplyDemandForecast(pool, {
     let firstKnownIdx = supHistory.findIndex((p) => p.balance !== null);
     if (firstKnownIdx === -1) firstKnownIdx = safeDays - 1;
     const isRowPct = row.unit === '%';
+    const isRowDailyReset = row.collector_type === 'aistudio_daily_quota';
+    const rowDailyCap = isRowDailyReset ? Math.max(1, toNum(row.collector_config_json?.dailyLimit, 20000)) : null;
     for (let i = firstKnownIdx + 1; i < safeDays; i++) {
       if (supHistory[i].balance === null) {
-        supHistory[i].balance = isRowPct
-          ? supHistory[i - 1].balance
-          : Math.max(0, supHistory[i - 1].balance + supHistory[i].topupAdded - supHistory[i].burn);
+        supHistory[i].balance = isRowDailyReset
+          ? round2(Math.max(0, rowDailyCap - supHistory[i].burn))
+          : isRowPct
+            ? supHistory[i - 1].balance
+            : Math.max(0, supHistory[i - 1].balance + supHistory[i].topupAdded - supHistory[i].burn);
       }
     }
     // Back-reconstruct days prior to first known snapshot using real burn & topup deltas
     for (let i = firstKnownIdx - 1; i >= 0; i--) {
       const nextDay = supHistory[i + 1];
-      supHistory[i].balance = isRowPct
-        ? nextDay.balance
-        : round2(Math.max(0, nextDay.balance + nextDay.burn - nextDay.topupAdded));
+      supHistory[i].balance = isRowDailyReset
+        ? round2(Math.max(0, rowDailyCap - supHistory[i].burn))
+        : isRowPct
+          ? nextDay.balance
+          : round2(Math.max(0, nextDay.balance + nextDay.burn - nextDay.topupAdded));
     }
   }
 
-  // Aggregate daily cash & total equivalent backend supply curves across all / llm / apiMcp
+  // Aggregate daily cash & total equivalent PAID backend supply curves across all / llm / apiMcp
+  // Free/subscription cyclic auto-reset quotas (e.g. Baidu AI Studio 20k pages/day, Coding Plan %) are non-fungible and must NOT inflate cash/prepaid supply pools.
   for (let i = 0; i < safeDays; i++) {
     for (const row of supplierRows) {
       if (row.latest_balance == null) continue;
+      const isCyclicAutoReset = row.collector_type === 'aistudio_daily_quota' || row.unit === '%';
+      if (isCyclicAutoReset) continue;
       const supDay = supplierDailyHistoryMap.get(row.id)[i];
       if (supDay.balance === null) continue;
       const uCost = supplierUnitCost.get(row.id) ?? 0;
@@ -3741,6 +3781,8 @@ export async function readSupplyDemandForecast(pool, {
   // Build category supply summary & supplier replenishment baselines
   const makeCatSupply = () => ({
     calibratedCount: 0,
+    depletableCalibratedCount: 0,
+    cyclicCalibratedCount: 0,
     cashSupplyCurrency: 0,
     packEquivalentCurrency: 0,
     totalEquivalentCurrency: 0,
@@ -3749,6 +3791,12 @@ export async function readSupplyDemandForecast(pool, {
     baseDailyCostCurrency: 0,
     avg7dDailyCostCurrency: 0,
     baseDailyRetailCurrency: 0,
+    shortestExhaustionDays: null,
+    shortestExhaustionSupplierName: null,
+    belowStaticCritCount: 0,
+    belowStaticWarnCount: 0,
+    burnGap30dCurrency: 0,
+    burnTrend: null,
   });
   const byCategory = {
     all: makeCatSupply(),
@@ -3758,27 +3806,53 @@ export async function readSupplyDemandForecast(pool, {
 
   const supplierForecasts = mappedSuppliers.map((sup) => {
     const uCost = supplierUnitCost.get(sup.id) ?? 0;
-    const isCash = sup.quotaKind !== 'unit_pack' && (sup.unit === currency || sup.unit === 'CNY' || sup.unit === 'USD');
+    const isCyclicQuota = sup.collectorType === 'aistudio_daily_quota' || sup.unit === '%';
+    const dailyLimit = sup.collectorType === 'aistudio_daily_quota'
+      ? Math.max(1, toNum(sup.collectorConfig?.dailyLimit, 20000))
+      : null;
+    const isCash = !isCyclicQuota && sup.quotaKind !== 'unit_pack' && (sup.unit === currency || sup.unit === 'CNY' || sup.unit === 'USD');
     const scopeKey = sup.category === 'api_mcp' ? 'apiMcp' : 'llm';
     const peakBurn = Math.max(sup.burn24h, sup.burn7dAvg);
-    const baseDailyCostCurrency = sup.cost24hCurrency > 0
-      ? Math.max(sup.cost24hCurrency, sup.burn7dAvg * uCost)
-      : round2(peakBurn * uCost);
-    const avg7dDailyCostCurrency = round2((sup.burn7dAvg > 0 ? sup.burn7dAvg : sup.burn24h) * uCost);
+    const baseDailyCostCurrency = isCyclicQuota
+      ? round2(sup.cost24hCurrency || 0)
+      : (sup.cost24hCurrency > 0
+        ? Math.max(sup.cost24hCurrency, sup.burn7dAvg * uCost)
+        : round2(peakBurn * uCost));
+    const avg7dDailyCostCurrency = isCyclicQuota
+      ? 0
+      : round2((sup.burn7dAvg > 0 ? sup.burn7dAvg : sup.burn24h) * uCost);
+    const actualExhaustionDays = !isCyclicQuota && sup.latestBalance !== null && peakBurn > 0.0001
+      ? round2(Math.max(0, sup.latestBalance / peakBurn))
+      : null;
 
     if (sup.latestBalance !== null) {
-      const equiv = sup.latestBalance * uCost;
-      const warnEquiv = sup.warnThreshold * uCost;
-      const critEquiv = sup.criticalThreshold * uCost;
       for (const bucket of [byCategory.all, byCategory[scopeKey]]) {
         bucket.calibratedCount += 1;
-        if (isCash) bucket.cashSupplyCurrency += equiv;
-        else bucket.packEquivalentCurrency += equiv;
-        bucket.totalEquivalentCurrency += equiv;
-        bucket.warnEquivalentCurrency += warnEquiv;
-        bucket.criticalEquivalentCurrency += critEquiv;
-        bucket.baseDailyCostCurrency += baseDailyCostCurrency;
-        bucket.avg7dDailyCostCurrency += avg7dDailyCostCurrency;
+        if (isCyclicQuota) {
+          bucket.cyclicCalibratedCount += 1;
+        } else {
+          bucket.depletableCalibratedCount += 1;
+          const equiv = sup.latestBalance * uCost;
+          const warnEquiv = sup.warnThreshold * uCost;
+          const critEquiv = sup.criticalThreshold * uCost;
+          if (isCash) bucket.cashSupplyCurrency += equiv;
+          else bucket.packEquivalentCurrency += equiv;
+          bucket.totalEquivalentCurrency += equiv;
+          bucket.warnEquivalentCurrency += warnEquiv;
+          bucket.criticalEquivalentCurrency += critEquiv;
+          bucket.baseDailyCostCurrency += baseDailyCostCurrency;
+          bucket.avg7dDailyCostCurrency += avg7dDailyCostCurrency;
+          if (sup.latestBalance <= sup.criticalThreshold) bucket.belowStaticCritCount += 1;
+          else if (sup.latestBalance <= sup.warnThreshold) bucket.belowStaticWarnCount += 1;
+          if (actualExhaustionDays !== null && (bucket.shortestExhaustionDays === null || actualExhaustionDays < bucket.shortestExhaustionDays)) {
+            bucket.shortestExhaustionDays = actualExhaustionDays;
+            bucket.shortestExhaustionSupplierName = sup.name;
+          }
+          if (peakBurn > 0.0001) {
+            const gap30 = Math.max(0, peakBurn * 30 - sup.latestBalance) * uCost;
+            bucket.burnGap30dCurrency += gap30;
+          }
+        }
       }
     }
 
@@ -3803,6 +3877,9 @@ export async function readSupplyDemandForecast(pool, {
       rechargeUrl: sup.rechargeUrl,
       healthStatus: sup.healthStatus,
       collectorType: sup.collectorType,
+      isCyclicQuota,
+      dailyLimit,
+      planSummary: sup.extraQuota?.planSummary || null,
       supportsApiCalibration: sup.supportsApiCalibration,
       autoCalibrateReady: sup.autoCalibrateReady,
       autoCalibrateHint: sup.autoCalibrateHint,
@@ -3814,6 +3891,7 @@ export async function readSupplyDemandForecast(pool, {
       baseDailyBurn: round4(peakBurn),
       baseDailyCostCurrency: round2(baseDailyCostCurrency),
       unitCostCurrency: round4(uCost),
+      actualExhaustionDays,
       warnThreshold: sup.warnThreshold,
       criticalThreshold: sup.criticalThreshold,
       warnRunwayDays: sup.warnRunwayDays,
@@ -3829,12 +3907,37 @@ export async function readSupplyDemandForecast(pool, {
     };
   });
 
-  // Populate daily retail currency averages per category
+  // Populate daily retail & burn trend summaries per category
+  const prev7Days = dailySeries.slice(0, Math.max(0, safeDays - 7));
   const last7Days = dailySeries.slice(-7);
   for (const scopeKey of ['all', 'llm', 'apiMcp']) {
     const b = byCategory[scopeKey];
     const sumRetail7d = last7Days.reduce((acc, d) => acc + d[scopeKey].frontendRetailCurrency, 0);
-    const todayRetail = dailySeries[safeDays - 1]?.[scopeKey]?.frontendRetailCurrency ?? 0;
+    const sumCost7d = last7Days.reduce((acc, d) => acc + d[scopeKey].upstreamCostCurrency, 0);
+    const sumCostPrev7d = prev7Days.reduce((acc, d) => acc + d[scopeKey].upstreamCostCurrency, 0);
+    const sumRetailPrev7d = prev7Days.reduce((acc, d) => acc + d[scopeKey].frontendRetailCurrency, 0);
+    const todayBucket = dailySeries[safeDays - 1]?.[scopeKey];
+    const todayRetail = todayBucket?.frontendRetailCurrency ?? 0;
+    const todayCost = todayBucket?.upstreamCostCurrency ?? 0;
+    const recent7dAvgCost = round2(sumCost7d / Math.max(1, last7Days.length));
+    const prev7dAvgCost = prev7Days.length > 0 ? round2(sumCostPrev7d / prev7Days.length) : 0;
+    const recent7dAvgRetail = round2(sumRetail7d / Math.max(1, last7Days.length));
+    const prev7dAvgRetail = prev7Days.length > 0 ? round2(sumRetailPrev7d / prev7Days.length) : 0;
+
+    let peak14dCost = 0;
+    let peak14dDate = null;
+    let activeDays14d = 0;
+    for (const d of dailySeries) {
+      const c = d[scopeKey].upstreamCostCurrency;
+      const r = d[scopeKey].frontendRetailCurrency;
+      const effectiveVal = Math.max(c, r);
+      if (d[scopeKey].requestCount > 0 || effectiveVal > 0) activeDays14d += 1;
+      if (c > peak14dCost) {
+        peak14dCost = c;
+        peak14dDate = d.date;
+      }
+    }
+
     b.cashSupplyCurrency = round2(b.cashSupplyCurrency);
     b.packEquivalentCurrency = round2(b.packEquivalentCurrency);
     b.totalEquivalentCurrency = round2(b.totalEquivalentCurrency);
@@ -3843,6 +3946,23 @@ export async function readSupplyDemandForecast(pool, {
     b.baseDailyCostCurrency = round2(b.baseDailyCostCurrency);
     b.avg7dDailyCostCurrency = round2(b.avg7dDailyCostCurrency);
     b.baseDailyRetailCurrency = round2(Math.max(todayRetail, sumRetail7d / 7));
+    b.burnGap30dCurrency = round2(b.burnGap30dCurrency);
+    b.burnTrend = {
+      recent7dAvgCostCurrency: recent7dAvgCost,
+      prev7dAvgCostCurrency: prev7dAvgCost,
+      todayCostCurrency: round2(todayCost),
+      sumCost7dCurrency: round2(sumCost7d),
+      sumCostPrev7dCurrency: round2(sumCostPrev7d),
+      costTrendPct: prev7dAvgCost > 0.01
+        ? round2(((recent7dAvgCost - prev7dAvgCost) / prev7dAvgCost) * 100)
+        : null,
+      recent7dAvgRetailCurrency: recent7dAvgRetail,
+      prev7dAvgRetailCurrency: prev7dAvgRetail,
+      todayRetailCurrency: round2(todayRetail),
+      peak14dCostCurrency: round2(peak14dCost),
+      peak14dDate,
+      activeDays14d,
+    };
   }
 
   const urgencyRank = { immediate: 0, soon: 1, watch: 2, ample: 3, unconfigured: 4 };
