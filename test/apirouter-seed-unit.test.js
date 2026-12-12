@@ -13,6 +13,7 @@ import {
   APIROUTER_APP_DESCRIPTION,
   APIROUTER_APP_ID,
   APIROUTER_APP_NAME,
+  APIROUTER_DEFAULT_MULTIPLIER,
   APIROUTER_REDIRECT_URIS,
   APIROUTER_TIER_ENTITLEMENTS,
   buildAPIRouterCards,
@@ -21,15 +22,16 @@ import {
   seedAPIRouter,
 } from '../src/seed/apirouter.js';
 
-test('APIRouter standalone app cards and 14 routes pass commerce validation and strict zero-cache Token margin guards in CN and US', () => {
+test('APIRouter standalone app cards and 14 routes pass commerce validation, 200%+ cost profit guards, and zero-inversion price ladders in CN and US', () => {
   assert.deepEqual(
     productProviderForApp({ id: APIROUTER_APP_ID, name: APIROUTER_APP_NAME }),
     { id: 'apirouter', name: 'APIRouter' },
   );
+  assert.equal(APIROUTER_DEFAULT_MULTIPLIER, '2.00');
 
-  for (const [isUs, creditsPerCurrency, rawUpstreamMinorPerCall] of [
-    [false, 100, 4],   // 0.04 CNY = 4 fen per 10-credit call (0.16 CNY = 16 fen per 40-credit AI poll call)
-    [true, 700, 0.6],  // $0.006 = 0.6 cents per 10.5-credit call ($0.024 = 2.4 cents per 42-credit AI poll call)
+  for (const [isUs, creditsPerCurrency, rawUpstreamMinorPerCall, actualUpstreamMinorPerCall] of [
+    [false, 100, 4, 3.704], // 0.03704 CNY actual (0.04 CNY budget cap) per standard 20-credit call
+    [true, 700, 0.6, 0.56], // $0.0056~$0.006 per standard 21-credit call
   ]) {
     const { personalCards, enterpriseCards } = buildAPIRouterCards(isUs);
     assert.equal(personalCards.length, 10);
@@ -52,10 +54,13 @@ test('APIRouter standalone app cards and 14 routes pass commerce validation and 
     const routes = buildAPIRouterRoutes(isUs);
     assert.equal(routes.length, 14);
     for (const r of routes) {
+      assert.equal(r.unihubMultiplier, '2.00');
       assert.equal(r.entitlementFilter ?? null, null, `${r.routeId} must not gate pay-as-you-go pack buyers`);
     }
 
-    const minCreditsPerCall = Math.min(...routes.map((r) => Number(r.baseAmountDecimal) * creditsPerCurrency));
+    const minCreditsPerCall = Math.min(
+      ...routes.map((r) => Number(r.baseAmountDecimal) * Number(r.unihubMultiplier) * creditsPerCurrency),
+    );
 
     for (const [accountKind, cards] of [['personal', personalCards], ['enterprise', enterpriseCards]]) {
       for (const card of cards) {
@@ -71,10 +76,17 @@ test('APIRouter standalone app cards and 14 routes pass commerce validation and 
           const totalCredits = (parsed.rule.baseCredits + parsed.rule.bonusCredits) * months;
           const lowestPriceMinor = parsed.rule.recurringPriceMinor ?? parsed.rule.priceMinor;
           const maxCalls = totalCredits / minCreditsPerCall;
-          const maxRawUpstreamMinor = maxCalls * rawUpstreamMinorPerCall;
+          const maxCapUpstreamMinor = maxCalls * rawUpstreamMinorPerCall;
+          const maxActualUpstreamMinor = maxCalls * actualUpstreamMinorPerCall;
           assert.ok(
-            lowestPriceMinor >= maxRawUpstreamMinor * 2.5,
-            `${card.tierId} (isUs=${isUs}) below 2.5x subscription floor: price=${lowestPriceMinor}, upstream=${maxRawUpstreamMinor}`,
+            lowestPriceMinor >= maxCapUpstreamMinor * 4.0,
+            `${card.tierId} (isUs=${isUs}) below 4.0x budget cap floor: price=${lowestPriceMinor}, upstream=${maxCapUpstreamMinor}`,
+          );
+          const netAfterAffiliateAndFee = lowestPriceMinor * (1 - 0.10 - 0.006);
+          const netCostProfitRatio = (netAfterAffiliateAndFee - maxActualUpstreamMinor) / maxActualUpstreamMinor;
+          assert.ok(
+            netCostProfitRatio >= 2.5,
+            `${card.tierId} (isUs=${isUs}) net profit on procurement cost below +250% (+200% redline): ratio=${netCostProfitRatio}`,
           );
         } else {
           if (accountKind === 'personal') {
@@ -82,18 +94,64 @@ test('APIRouter standalone app cards and 14 routes pass commerce validation and 
           }
           const lowestPriceMinor = parsed.rule.memberPriceMinor ?? parsed.rule.priceMinor;
           const maxCalls = parsed.rule.packCredits / minCreditsPerCall;
-          const maxRawUpstreamMinor = maxCalls * rawUpstreamMinorPerCall;
+          const maxCapUpstreamMinor = maxCalls * rawUpstreamMinorPerCall;
+          const maxActualUpstreamMinor = maxCalls * actualUpstreamMinorPerCall;
           assert.ok(
-            lowestPriceMinor >= maxRawUpstreamMinor * 2.05,
-            `${card.tierId} (isUs=${isUs}) below 2.05x Token pack floor: price=${lowestPriceMinor}, upstream=${maxRawUpstreamMinor}`,
+            lowestPriceMinor >= maxCapUpstreamMinor * 4.6,
+            `${card.tierId} (isUs=${isUs}) below 4.6x Token pack floor: price=${lowestPriceMinor}, upstream=${maxCapUpstreamMinor}`,
           );
-          if (!isUs && accountKind === 'personal') {
-            const netAfterAffiliateAndFee = lowestPriceMinor * (1 - 0.10 - 0.006);
-            assert.ok(netAfterAffiliateAndFee > maxRawUpstreamMinor * 1.85, `${card.tierId} CN net margin too thin`);
-          }
+          const netAfterAffiliateAndFee = lowestPriceMinor * (1 - 0.10 - 0.006);
+          const netCostProfitRatio = (netAfterAffiliateAndFee - maxActualUpstreamMinor) / maxActualUpstreamMinor;
+          assert.ok(
+            netCostProfitRatio >= 3.0,
+            `${card.tierId} (isUs=${isUs}) pack net profit on cost below +300%: ratio=${netCostProfitRatio}`,
+          );
         }
       }
     }
+
+    // Strict zero-inversion checks across packs, monthly subscriptions, and yearly subscriptions
+    const packStdPer1k = (id) => (byTier.get(id).rule.priceMinor * 1000) / byTier.get(id).rule.packCredits;
+    const packMemPer1k = (id) => (byTier.get(id).rule.memberPriceMinor * 1000) / byTier.get(id).rule.packCredits;
+    const subStdPer1k = (id) => {
+      const r = byTier.get(id).rule;
+      const months = r.billingCycle === 'yearly' ? 12 : 1;
+      return (r.priceMinor * 1000) / ((r.baseCredits + r.bonusCredits) * months);
+    };
+    const subRecPer1k = (id) => {
+      const r = byTier.get(id).rule;
+      const months = r.billingCycle === 'yearly' ? 12 : 1;
+      return (r.recurringPriceMinor * 1000) / ((r.baseCredits + r.bonusCredits) * months);
+    };
+
+    assert.ok(packStdPer1k('pack_3000') > packStdPer1k('pack_10000'));
+    assert.ok(packStdPer1k('pack_10000') > packStdPer1k('pack_50000'));
+    assert.ok(packStdPer1k('pack_50000') > packStdPer1k('pack_200000'));
+
+    assert.ok(packMemPer1k('pack_3000') > packMemPer1k('pack_10000'));
+    assert.ok(packMemPer1k('pack_10000') > packMemPer1k('pack_50000'));
+    assert.ok(packMemPer1k('pack_50000') > packMemPer1k('pack_200000'));
+
+    assert.ok(subStdPer1k('plus_monthly') > subStdPer1k('pro_monthly'));
+    assert.ok(subStdPer1k('pro_monthly') > subStdPer1k('max_monthly'));
+    assert.ok(subRecPer1k('plus_monthly') > subRecPer1k('pro_monthly'));
+    assert.ok(subRecPer1k('pro_monthly') > subRecPer1k('max_monthly'));
+
+    assert.ok(subStdPer1k('plus_yearly') > subStdPer1k('pro_yearly'));
+    assert.ok(subStdPer1k('pro_yearly') > subStdPer1k('max_yearly'));
+    assert.ok(subRecPer1k('plus_yearly') > subRecPer1k('pro_yearly'));
+    assert.ok(subRecPer1k('pro_yearly') > subRecPer1k('max_yearly'));
+
+    // Expiring monthly/yearly recurring subscriptions must beat non-expiring packs per 1k credits
+    assert.ok(subRecPer1k('plus_monthly') < packMemPer1k('pack_10000'));
+    assert.ok(subRecPer1k('pro_monthly') < packMemPer1k('pack_50000'));
+    assert.ok(subRecPer1k('max_monthly') < packMemPer1k('pack_200000'));
+    assert.ok(subStdPer1k('plus_yearly') < packMemPer1k('pack_200000'));
+
+    // Standard yearly price must always be cheaper than 12x recurring monthly price
+    assert.ok(byTier.get('plus_yearly').rule.priceMinor < byTier.get('plus_monthly').rule.recurringPriceMinor * 12);
+    assert.ok(byTier.get('pro_yearly').rule.priceMinor < byTier.get('pro_monthly').rule.recurringPriceMinor * 12);
+    assert.ok(byTier.get('max_yearly').rule.priceMinor < byTier.get('max_monthly').rule.recurringPriceMinor * 12);
 
     assert.ok(APIROUTER_TIER_ENTITLEMENTS.free.includes('feature:rest_json_api=true'));
     assert.ok(APIROUTER_TIER_ENTITLEMENTS.free.includes('feature:streamable_http_mcp=true'));
@@ -154,7 +212,8 @@ test('mergeAPIRouterCatalogRoutes merges live APIRouter routes and strictly excl
   assert.ok(!merged.some((r) => r.routeId === 'deepseek:deepseek-flash'));
   assert.ok(!merged.some((r) => r.routeId === 'native:kimi_k27_code'));
   assert.equal(merged.find((r) => r.routeId === 'shibo:bid:search')?.baseAmountDecimal, '0.12');
-  assert.equal(merged.find((r) => r.routeId === 'tyc:company:registry')?.unihubMultiplier, '1.00');
+  assert.equal(merged.find((r) => r.routeId === 'shibo:bid:search')?.unihubMultiplier, '2.00');
+  assert.equal(merged.find((r) => r.routeId === 'tyc:company:registry')?.unihubMultiplier, '2.00');
 
   const validated = validateRoutePricingPublishInput({
     accountKind: 'personal',
@@ -313,7 +372,7 @@ test('sanitizePublicCatalogResult and normalizeActivityUsage scrub confidential 
     models: [...byModel.entries()].map(([modelId, routes]) => ({
       modelId,
       operations: ['api_call'],
-      pricing: [{ unit: '次', minLedgerUnits: routes[0].unitLedgerUnits, maxLedgerUnits: routes[0].unitLedgerUnits, display: '10.00 积分 / 次' }],
+      pricing: [{ unit: '次', minLedgerUnits: routes[0].unitLedgerUnits, maxLedgerUnits: routes[0].unitLedgerUnits, display: '20.00 积分 / 次' }],
       routes,
     })),
   };
@@ -328,7 +387,7 @@ test('sanitizePublicCatalogResult and normalizeActivityUsage scrub confidential 
   assert.equal(aiSearch?.displayName, 'AI 自然语言标讯语义解析检索');
   assert.equal(aiSearch?.publicPath, '/v1/bidding/ai-search');
   assert.equal(aiSearch?.mcpToolName, 'bidding_ai_semantic_search');
-  assert.equal(aiSearch?.pricing[0]?.display, '40.00 积分 / 次');
+  assert.equal(aiSearch?.pricing[0]?.display, '80.00 积分 / 次');
 
   const activityUsage = normalizeActivityUsage({
     qty: 1,
@@ -591,6 +650,6 @@ test('GET /api/catalog/models live HTTP route returns 14 vendor-neutral APIRoute
   assert.equal(body.models.length, 14);
   assert.ok(!/shibo/i.test(res.body));
   assert.ok(!res.body.includes('世舶'));
-  assert.ok(body.models.some((m) => m.modelId === 'bidding:projects:search' && m.mcpToolName === 'bidding_search_projects'));
-  assert.ok(body.models.some((m) => m.modelId === 'company:profile:contacts' && m.pricing[0].display === '50.00 积分 / 次'));
+  assert.ok(body.models.some((m) => m.modelId === 'bidding:projects:search' && m.mcpToolName === 'bidding_search_projects' && m.pricing[0].display === '20.00 积分 / 次'));
+  assert.ok(body.models.some((m) => m.modelId === 'company:profile:contacts' && m.pricing[0].display === '100.00 积分 / 次'));
 });
