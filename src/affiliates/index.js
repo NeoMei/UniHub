@@ -7,6 +7,7 @@ import {
   listAdminAffiliatePartners,
   listAdminAffiliateWithdrawals,
   listPartnerCommissions,
+  listPartnerReferralsAndProducts,
   listPartnerWithdrawals,
   markAffiliateWithdrawalPaid,
   readAdminAffiliateSummary,
@@ -168,6 +169,16 @@ export function registerAffiliateRoutes(app, pool, auth, write, isPlatformOperat
       .header('content-disposition', 'inline')
       .header('cache-control', 'private, no-store')
       .send(row.bytes);
+  });
+
+  app.get('/api/partner/referrals', auth, async (request, reply) => {
+    try {
+      return await listPartnerReferralsAndProducts(pool, request.auth.userId, {
+        limit: request.query?.limit,
+      });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
   });
 
   app.get('/api/partner/commissions', auth, async (request, reply) => {

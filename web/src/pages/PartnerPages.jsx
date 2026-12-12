@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Boxes,
   Check,
   CheckCircle2,
   Clock,
@@ -37,6 +38,18 @@ const WITHDRAWAL_STATUS_META = {
   pending: { label: '待管理员打款', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
   paid: { label: '已打款', badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
   rejected: { label: '已驳回', badgeClass: 'bg-red-50 text-red-700 border-red-200' },
+};
+
+const ATTRIBUTION_SOURCE_LABELS = {
+  link_cookie: '推广链接 / 扫码注册',
+  web_register: '网页填写分销码注册',
+  device_register: '客户端填写分销码注册',
+};
+
+const REFERRAL_CONVERSION_META = {
+  converted: { label: '已充值转化', badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  registered: { label: '已注册未充值', badgeClass: 'bg-sky-50 text-sky-800 border-sky-200' },
+  refunded: { label: '已全额退费', badgeClass: 'bg-slate-100 text-slate-600 border-slate-200' },
 };
 
 const EMPTY_LIST = [];
@@ -570,11 +583,14 @@ function PayoutMethodEditor({
 
 export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
   const [overview, setOverview] = useState(null);
+  const [referrals, setReferrals] = useState([]);
+  const [productStats, setProductStats] = useState([]);
   const [commissions, setCommissions] = useState([]);
   const [withdrawals, setWithdrawals] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [activeTab, setActiveTab] = useState('commissions');
+  const [activeTab, setActiveTab] = useState('referrals');
+  const [referralFilter, setReferralFilter] = useState('all');
   const [selectedTargetAppId, setSelectedTargetAppId] = useState('all');
   const [payoutModalChannel, setPayoutModalChannel] = useState(null);
   const [payoutNotice, setPayoutNotice] = useState('');
@@ -594,10 +610,13 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
       const ovRes = await apiRequest('/api/partner/overview');
       setOverview(ovRes.data);
       if (ovRes.data?.isPartner) {
-        const [commRes, wdRes] = await Promise.all([
+        const [refRes, commRes, wdRes] = await Promise.all([
+          apiRequest('/api/partner/referrals'),
           apiRequest('/api/partner/commissions'),
           apiRequest('/api/partner/withdrawals'),
         ]);
+        setReferrals(refRes.data?.referrals ?? []);
+        setProductStats(refRes.data?.productStats ?? []);
         setCommissions(commRes.data?.commissions ?? []);
         setWithdrawals(wdRes.data?.withdrawals ?? []);
       }
@@ -768,6 +787,28 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
           <p className="mt-2 text-sm leading-relaxed text-[#536D77]">
             登记你的微信（需附微信收款码）或支付宝收款信息，即可立即生成专属分销码与推广链接。新用户在首次注册时绑定你的分销码后，其在<strong>归一（UniHub）接入的全部产品与共享钱包</strong>中的个人现金充值长期按 <strong>10%</strong> 计入你的分销收益，可提现余额满 <strong>¥50.00</strong> 即可申请提现。
           </p>
+          {publicApps.length > 0 && (
+            <div className="mt-4 rounded-xl border border-[#DEE8EC] bg-[#F6FAFB] p-4">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#142B35]">
+                <Boxes className="h-3.5 w-3.5 text-[#087F8C]" />
+                <span>开通后可立即代理以下全生态产品（统一 10% 长期现金充值返佣）：</span>
+              </div>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {publicApps.map((app) => (
+                  <span
+                    key={app.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1 text-xs font-medium text-[#142B35]"
+                  >
+                    <span>{app.name}</span>
+                    <span className="text-[10px] font-bold text-[#087F8C]">10%</span>
+                  </span>
+                ))}
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[#B6CBD2] bg-white px-3 py-1 text-xs text-[#536D77]">
+                  <span>归一共享钱包及后续接入产品自动生效</span>
+                </span>
+              </div>
+            </div>
+          )}
           <div className="mt-6 border-t border-[#DEE8EC] pt-6">
             <PayoutMethodEditor
               csrf={session.csrf}
@@ -775,6 +816,8 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
               isOnboarding
               onSaved={(nextOverview) => {
                 setOverview(nextOverview);
+                setReferrals([]);
+                setProductStats([]);
                 setCommissions([]);
                 setWithdrawals([]);
               }}
@@ -797,6 +840,37 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
   const effectiveShareUrl = selectedProduct
     ? `${partner.shareUrl}${partner.shareUrl.includes('?') ? '&' : '?'}app=${encodeURIComponent(selectedProduct.id)}`
     : partner.shareUrl;
+  const commissionPercentLabel = `${(partner.commissionRateBps / 100).toFixed(0)}%`;
+
+  const statsByAppKey = new Map(
+    productStats.map((item) => [item.appId || '__wallet__', item]),
+  );
+  const distributableProducts = [
+    ...publicApps.map((app) => ({
+      key: app.id,
+      appId: app.id,
+      name: app.name,
+      description: app.description || '已接入归一（UniHub）统一账户与计费体系，支持专属推广链接与分销码注册归因。',
+      shareUrl: `${partner.shareUrl}${partner.shareUrl.includes('?') ? '&' : '?'}app=${encodeURIComponent(app.id)}`,
+      isWallet: false,
+    })),
+    {
+      key: '__wallet__',
+      appId: null,
+      name: '归一（UniHub）共享钱包',
+      description: '被推荐用户在 UniHub 共享钱包发起的个人余额现金充值，同样自动计入长期分销返佣。',
+      shareUrl: partner.shareUrl,
+      isWallet: true,
+    },
+  ];
+
+  const convertedReferralCount = referrals.filter((r) => r.conversionStatus === 'converted').length;
+  const registeredOnlyCount = referrals.filter((r) => r.conversionStatus === 'registered').length;
+  const filteredReferrals = referrals.filter((r) => {
+    if (referralFilter === 'converted') return r.conversionStatus === 'converted';
+    if (referralFilter === 'registered') return r.conversionStatus === 'registered';
+    return true;
+  });
 
   return (
     <div className="space-y-6">
@@ -1177,10 +1251,103 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
         </div>
       </section>
 
-      {/* Bills & Withdrawals Tabs */}
+      {/* Distributable Ecosystem Products Catalog */}
+      <section data-testid="partner-distributable-products" className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Boxes className="h-5 w-5 text-[#087F8C]" />
+              <h2 className="text-base font-bold text-[#142B35]">
+                目前可代理推广产品（{publicApps.length > 0 ? `${publicApps.length} 款接入产品 + 共享钱包` : '全生态共享钱包'}）
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-[#536D77]">
+              一次绑定，全生态通用：新用户通过任一产品推广链接或填写分销码完成首次注册后，在以下全部产品中的个人现金充值均按 <strong>{commissionPercentLabel}</strong> 持续为你计佣。
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {distributableProducts.map((prod) => {
+            const stat = statsByAppKey.get(prod.key);
+            const targetVal = prod.appId || 'all';
+            const qrSelected = selectedTargetAppId === targetVal;
+            const copyKey = `prod-${prod.key}`;
+            return (
+              <div
+                key={prod.key}
+                className={`flex flex-col justify-between rounded-xl border p-4 transition ${
+                  qrSelected
+                    ? 'border-[#087F8C] bg-[#087F8C]/[0.03]'
+                    : 'border-[#DEE8EC] bg-[#F6FAFB]/70 hover:border-[#087F8C]/40'
+                }`}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#142B35]">{prod.name}</h3>
+                    <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 border border-emerald-200">
+                      {commissionPercentLabel} 长期返佣
+                    </span>
+                  </div>
+                  <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[#536D77]">
+                    {prod.description}
+                  </p>
+                </div>
+
+                <div className="mt-4 space-y-3 border-t border-[#DEE8EC] pt-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#536D77]">
+                      已充值转化：<strong className="text-[#142B35]">{stat?.payingUsers ?? 0}</strong> 人（{stat?.orderCount ?? 0} 笔）
+                    </span>
+                    <span className="font-semibold text-[#087F8C]">
+                      返佣 {formatMoney(stat?.effectiveCommissionMinor ?? '0', currency)}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => copyText(copyKey, prod.shareUrl)}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
+                    >
+                      {copiedKey === copyKey ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                      <span>{copiedKey === copyKey ? '已复制链接' : '复制推广链接'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTargetAppId(targetVal)}
+                      className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                        qrSelected
+                          ? 'border-[#087F8C] bg-[#087F8C] text-white'
+                          : 'border-[#DEE8EC] bg-white text-[#536D77] hover:border-[#087F8C] hover:text-[#087F8C]'
+                      }`}
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      <span>{qrSelected ? '当前二维码' : '切换二维码'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Referrals, Bills & Withdrawals Tabs */}
       <section className="rounded-2xl border border-[#DEE8EC] bg-white p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DEE8EC] pb-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('referrals')}
+              className={`rounded-lg px-3.5 py-1.5 text-sm font-semibold transition ${
+                activeTab === 'referrals'
+                  ? 'bg-[#087F8C] text-white'
+                  : 'text-[#536D77] hover:bg-[#F3F8FA] hover:text-[#142B35]'
+              }`}
+            >
+              已吸引注册用户（{referrals.length}）
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('commissions')}
@@ -1204,9 +1371,114 @@ export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
               提现记录（{withdrawals.length}）
             </button>
           </div>
+
+          {activeTab === 'referrals' && referrals.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                ['all', `全部（${referrals.length}）`],
+                ['converted', `已充值转化（${convertedReferralCount}）`],
+                ['registered', `已注册未充值（${registeredOnlyCount}）`],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setReferralFilter(key)}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                    referralFilter === key
+                      ? 'border-[#087F8C] bg-[#087F8C]/10 text-[#087F8C]'
+                      : 'border-[#DEE8EC] bg-white text-[#536D77] hover:border-[#087F8C]/50 hover:text-[#142B35]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {activeTab === 'commissions' ? (
+        {activeTab === 'referrals' ? (
+          filteredReferrals.length === 0 ? (
+            <p className="py-10 text-center text-sm text-[#536D77]">
+              {referrals.length === 0
+                ? '暂无通过你的分销码或推广链接注册的新用户。分享上方专属推广链接或二维码邀请新用户注册后，将实时显示在此处。'
+                : '当前筛选条件下暂无注册用户记录。'}
+            </p>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[780px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[#DEE8EC] text-xs font-semibold text-[#536D77]">
+                    <th className="py-2.5 pr-4">被推荐注册用户</th>
+                    <th className="py-2.5 pr-4">注册绑定时间 / 归因方式</th>
+                    <th className="py-2.5 pr-4">转化状态</th>
+                    <th className="py-2.5 pr-4">已充值产品与笔数</th>
+                    <th className="py-2.5 pr-4">累计净充值金额</th>
+                    <th className="py-2.5 pr-4">贡献分账收益</th>
+                    <th className="py-2.5">最近充值时间</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFF4F6]">
+                  {filteredReferrals.map((refItem) => {
+                    const meta = REFERRAL_CONVERSION_META[refItem.conversionStatus] || REFERRAL_CONVERSION_META.registered;
+                    const hasRefund = BigInt(refItem.totalRefundedBaseMinor) > 0n;
+                    const hasCommission = BigInt(refItem.effectiveCommissionMinor) > 0n;
+                    return (
+                      <tr key={refItem.key}>
+                        <td className="py-3 pr-4 font-semibold text-[#142B35]">
+                          {refItem.referredUserMasked}
+                        </td>
+                        <td className="py-3 pr-4">
+                          <div className="text-xs text-[#142B35]">{formatDateTime(refItem.boundAt)}</div>
+                          <div className="mt-0.5 text-[11px] text-[#536D77]">
+                            {ATTRIBUTION_SOURCE_LABELS[refItem.attributionSource] || refItem.attributionSource}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-4">
+                          <span className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-medium ${meta.badgeClass}`}>
+                            {meta.label}
+                          </span>
+                        </td>
+                        <td className="py-3 pr-4 text-xs text-[#142B35]">
+                          {refItem.orderCount > 0 ? (
+                            <span>
+                              {(refItem.rechargedAppNames?.length
+                                ? refItem.rechargedAppNames.join('、')
+                                : '归一共享钱包')}
+                              <span className="ml-1 text-[#536D77]">（{refItem.orderCount} 笔）</span>
+                            </span>
+                          ) : (
+                            <span className="text-[#536D77]">暂未充值</span>
+                          )}
+                        </td>
+                        <td className="py-3 pr-4 font-medium text-[#142B35]">
+                          {formatMoney(refItem.netRechargeMinor, refItem.currency)}
+                          {hasRefund && (
+                            <div className="mt-0.5 text-[11px] text-orange-700">
+                              含退费 -{formatMoney(refItem.totalRefundedBaseMinor, refItem.currency)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 pr-4">
+                          <div className="font-bold text-[#087F8C]">
+                            {formatMoney(refItem.effectiveCommissionMinor, refItem.currency)}
+                          </div>
+                          {hasCommission && (
+                            <div className="mt-0.5 text-[11px] text-[#536D77]">
+                              已结算 {formatMoney(refItem.settledCommissionMinor, refItem.currency)} · 待解冻 {formatMoney(refItem.pendingCommissionMinor, refItem.currency)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 text-xs text-[#536D77]">
+                          {refItem.lastRechargeAt ? formatDateTime(refItem.lastRechargeAt) : '-'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : activeTab === 'commissions' ? (
           commissions.length === 0 ? (
             <p className="py-10 text-center text-sm text-[#536D77]">
               暂无分销账单记录。分享你的专属分销码或推广链接邀请新用户注册，其现金充值将实时显示在此处。

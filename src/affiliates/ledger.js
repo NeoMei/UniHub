@@ -759,6 +759,112 @@ export async function readPartnerOverview(pool, { userId, origin, region, curren
   };
 }
 
+export async function listPartnerReferralsAndProducts(pool, userId, { limit = 100 } = {}) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 200);
+  const { rows: [partner] } = await pool.query(
+    'SELECT * FROM affiliate_partners WHERE user_id = $1',
+    [userId],
+  );
+  if (!partner) {
+    return { referrals: [], productStats: [] };
+  }
+
+  const [{ rows: refRows }, { rows: prodRows }] = await Promise.all([
+    pool.query(
+      `SELECT r.referred_user_id, r.attribution_source, r.bound_at,
+              u.name AS user_name, u.email AS user_email, u.phone AS user_phone,
+              COUNT(c.id)::int AS order_count,
+              COALESCE(SUM(c.paid_base_minor), 0)::text AS total_paid_base_minor,
+              COALESCE(SUM(c.refunded_base_minor), 0)::text AS total_refunded_base_minor,
+              COALESCE(SUM(c.effective_commission_minor), 0)::text AS effective_commission_minor,
+              COALESCE(SUM(CASE WHEN c.status = 'pending' THEN c.effective_commission_minor ELSE 0 END), 0)::text AS pending_commission_minor,
+              COALESCE(SUM(CASE WHEN c.status IN ('settled', 'partially_reversed') THEN c.effective_commission_minor ELSE 0 END), 0)::text AS settled_commission_minor,
+              MAX(COALESCE(p.paid_at, c.created_at)) AS last_recharge_at,
+              ARRAY_REMOVE(ARRAY_AGG(DISTINCT COALESCE(da.name, ca.name, CASE WHEN c.id IS NOT NULL THEN '归一共享钱包' ELSE NULL END)), NULL) AS recharged_app_names
+       FROM affiliate_referrals r
+       JOIN users u ON u.id = r.referred_user_id
+       LEFT JOIN affiliate_commissions c ON c.partner_id = r.partner_id AND c.referred_user_id = r.referred_user_id
+       LEFT JOIN payment_orders p ON p.id = c.payment_order_id
+       LEFT JOIN apps da ON da.id = p.device_app_id
+       LEFT JOIN apps ca ON ca.id = CASE
+         WHEN (p.pending_checkout_json->>'appId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+         THEN (p.pending_checkout_json->>'appId')::uuid
+         ELSE NULL
+       END
+       WHERE r.partner_id = $1
+       GROUP BY r.referred_user_id, r.attribution_source, r.bound_at, u.name, u.email, u.phone
+       ORDER BY r.bound_at DESC, r.referred_user_id ASC
+       LIMIT $2`,
+      [partner.id, safeLimit],
+    ),
+    pool.query(
+      `SELECT COALESCE(da.id, ca.id) AS app_id,
+              COUNT(c.id)::int AS order_count,
+              COUNT(DISTINCT c.referred_user_id)::int AS paying_users,
+              COALESCE(SUM(c.paid_base_minor - c.refunded_base_minor), 0)::text AS net_recharge_minor,
+              COALESCE(SUM(c.effective_commission_minor), 0)::text AS effective_commission_minor
+       FROM affiliate_commissions c
+       JOIN payment_orders p ON p.id = c.payment_order_id
+       LEFT JOIN apps da ON da.id = p.device_app_id
+       LEFT JOIN apps ca ON ca.id = CASE
+         WHEN (p.pending_checkout_json->>'appId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+         THEN (p.pending_checkout_json->>'appId')::uuid
+         ELSE NULL
+       END
+       WHERE c.partner_id = $1 AND c.effective_commission_minor > 0
+       GROUP BY COALESCE(da.id, ca.id)`,
+      [partner.id],
+    ),
+  ]);
+
+  const currency = partner.currency || 'CNY';
+  const referrals = refRows.map((row, idx) => {
+    const paidBase = BigInt(row.total_paid_base_minor ?? '0');
+    const refundedBase = BigInt(row.total_refunded_base_minor ?? '0');
+    const netRecharge = paidBase > refundedBase ? paidBase - refundedBase : 0n;
+    const orderCount = Number(row.order_count ?? 0);
+    const conversionStatus = orderCount === 0
+      ? 'registered'
+      : netRecharge > 0n
+        ? 'converted'
+        : 'refunded';
+
+    return {
+      key: `${String(row.referred_user_id).slice(0, 8)}-${idx}`,
+      referredUserMasked: maskReferredUser({
+        id: row.referred_user_id,
+        name: row.user_name,
+        email: row.user_email,
+        phone: row.user_phone,
+      }),
+      attributionSource: row.attribution_source,
+      boundAt: row.bound_at,
+      conversionStatus,
+      orderCount,
+      currency,
+      totalPaidBaseMinor: paidBase.toString(),
+      totalRefundedBaseMinor: refundedBase.toString(),
+      netRechargeMinor: netRecharge.toString(),
+      effectiveCommissionMinor: BigInt(row.effective_commission_minor ?? '0').toString(),
+      pendingCommissionMinor: BigInt(row.pending_commission_minor ?? '0').toString(),
+      settledCommissionMinor: BigInt(row.settled_commission_minor ?? '0').toString(),
+      lastRechargeAt: row.last_recharge_at ?? null,
+      rechargedAppNames: Array.isArray(row.recharged_app_names) ? row.recharged_app_names : [],
+    };
+  });
+
+  const productStats = prodRows.map((row) => ({
+    appId: row.app_id ?? null,
+    orderCount: Number(row.order_count ?? 0),
+    payingUsers: Number(row.paying_users ?? 0),
+    currency,
+    netRechargeMinor: BigInt(row.net_recharge_minor ?? '0').toString(),
+    effectiveCommissionMinor: BigInt(row.effective_commission_minor ?? '0').toString(),
+  }));
+
+  return { referrals, productStats };
+}
+
 export async function listPartnerCommissions(pool, userId, { limit = 50 } = {}) {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const { rows: [partner] } = await pool.query(

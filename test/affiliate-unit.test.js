@@ -507,6 +507,89 @@ function createAffiliateMemoryPool({ region = 'cn', currency = 'CNY' } = {}) {
       p.updated_at = nowDate().toISOString();
       return { rows: [], rowCount: 1 };
     }
+    if (sql.startsWith('SELECT r.referred_user_id, r.attribution_source, r.bound_at')) {
+      const [partnerId, limit] = params;
+      const rows = [...referrals.values()]
+        .filter((r) => r.partner_id === partnerId)
+        .sort((a, b) => String(b.bound_at).localeCompare(String(a.bound_at)))
+        .slice(0, Number(limit) || 100)
+        .map((r) => {
+          const u = users.get(r.referred_user_id);
+          const userComms = [...commissions.values()].filter(
+            (c) => c.partner_id === partnerId && c.referred_user_id === r.referred_user_id,
+          );
+          let paidSum = 0n;
+          let refundSum = 0n;
+          let effSum = 0n;
+          let pendSum = 0n;
+          let settledSum = 0n;
+          let lastAt = null;
+          const appNameSet = new Set();
+          for (const c of userComms) {
+            paidSum += BigInt(c.paid_base_minor);
+            refundSum += BigInt(c.refunded_base_minor);
+            effSum += BigInt(c.effective_commission_minor);
+            if (c.status === 'pending') pendSum += BigInt(c.effective_commission_minor);
+            if (c.status === 'settled' || c.status === 'partially_reversed') {
+              settledSum += BigInt(c.effective_commission_minor);
+            }
+            const po = paymentOrders.get(c.payment_order_id);
+            const ts = po?.paid_at ?? c.created_at;
+            if (!lastAt || String(ts) > String(lastAt)) lastAt = ts;
+            const da = po?.device_app_id ? apps.get(po.device_app_id) : null;
+            const ca = po?.pending_checkout_json?.appId ? apps.get(po.pending_checkout_json.appId) : null;
+            appNameSet.add((da ?? ca)?.name ?? '归一共享钱包');
+          }
+          return {
+            referred_user_id: r.referred_user_id,
+            attribution_source: r.attribution_source,
+            bound_at: r.bound_at,
+            user_name: u?.name ?? '',
+            user_email: u?.email ?? '',
+            user_phone: u?.phone ?? '',
+            order_count: userComms.length,
+            total_paid_base_minor: paidSum.toString(),
+            total_refunded_base_minor: refundSum.toString(),
+            effective_commission_minor: effSum.toString(),
+            pending_commission_minor: pendSum.toString(),
+            settled_commission_minor: settledSum.toString(),
+            last_recharge_at: lastAt,
+            recharged_app_names: [...appNameSet],
+          };
+        });
+      return { rows, rowCount: rows.length };
+    }
+    if (sql.startsWith('SELECT COALESCE(da.id, ca.id) AS app_id')) {
+      const [partnerId] = params;
+      const byApp = new Map();
+      for (const c of commissions.values()) {
+        if (c.partner_id !== partnerId || BigInt(c.effective_commission_minor) <= 0n) continue;
+        const po = paymentOrders.get(c.payment_order_id);
+        const da = po?.device_app_id ? apps.get(po.device_app_id) : null;
+        const ca = po?.pending_checkout_json?.appId ? apps.get(po.pending_checkout_json.appId) : null;
+        const appId = (da ?? ca)?.id ?? null;
+        const bucket = byApp.get(appId) ?? {
+          app_id: appId,
+          order_count: 0,
+          users: new Set(),
+          net_recharge_minor: 0n,
+          effective_commission_minor: 0n,
+        };
+        bucket.order_count += 1;
+        bucket.users.add(c.referred_user_id);
+        bucket.net_recharge_minor += BigInt(c.paid_base_minor) - BigInt(c.refunded_base_minor);
+        bucket.effective_commission_minor += BigInt(c.effective_commission_minor);
+        byApp.set(appId, bucket);
+      }
+      const rows = [...byApp.values()].map((b) => ({
+        app_id: b.app_id,
+        order_count: b.order_count,
+        paying_users: b.users.size,
+        net_recharge_minor: b.net_recharge_minor.toString(),
+        effective_commission_minor: b.effective_commission_minor.toString(),
+      }));
+      return { rows, rowCount: rows.length };
+    }
     if (sql.startsWith('SELECT c.*, u.name AS user_name')) {
       const rows = [...commissions.values()]
         .filter((c) => c.partner_id === params[0])
@@ -1382,6 +1465,34 @@ test('Fastify 分销路由、客户端原生注册分销码归因与 SSR 页面�
   const sourceNames = partnerCommsRes.json().commissions.map((c) => c.sourceAppName).sort();
   assert.deepEqual(sourceNames, ['Knowisp', 'SuperWagie', '归一共享钱包', '招投标信息查询'].sort());
 
+  // 5c. Add a 2nd referred user who registered via link cookie but has NOT recharged yet -> verify GET /api/partner/referrals
+  await createSession(pool, {
+    issuer: issuer.href,
+    subject: 'unpaid-referred-sub',
+    name: '未充值新用户',
+    email: 'newbie@unihub.test',
+    phone: '',
+    csrf: 'csrf-newbie',
+    lifetime: 3600,
+    referralCode: code,
+    referralSource: 'link_cookie',
+  });
+
+  const referralsRes = await app.inject({ method: 'GET', url: '/api/partner/referrals' });
+  assert.equal(referralsRes.statusCode, 200);
+  const { referrals: refList, productStats: prodStats } = referralsRes.json();
+  assert.equal(refList.length, 2);
+  const convertedRef = refList.find((r) => r.conversionStatus === 'converted');
+  const unpaidRef = refList.find((r) => r.conversionStatus === 'registered');
+  assert.ok(convertedRef && unpaidRef);
+  assert.equal(convertedRef.orderCount, 4);
+  assert.equal(convertedRef.netRechargeMinor, '50000');
+  assert.equal(convertedRef.effectiveCommissionMinor, '5000');
+  assert.equal(unpaidRef.orderCount, 0);
+  assert.equal(unpaidRef.netRechargeMinor, '0');
+  assert.equal(unpaidRef.referredUserMasked, 'ne***@unihub.test');
+  assert.equal(prodStats.length, 4);
+
   // 6. Admin endpoints enforce operator_required for normal users and succeed for platform operators
   const forbiddenAdmin = await app.inject({ method: 'GET', url: '/api/admin/affiliates/summary' });
   assert.equal(forbiddenAdmin.statusCode, 403);
@@ -1390,7 +1501,7 @@ test('Fastify 分销路由、客户端原生注册分销码归因与 SSR 页面�
   const adminSummary = await app.inject({ method: 'GET', url: '/api/admin/affiliates/summary' });
   assert.equal(adminSummary.statusCode, 200);
   assert.equal(adminSummary.json().partnerCount, 1);
-  assert.equal(adminSummary.json().referredUserCount, 1);
+  assert.equal(adminSummary.json().referredUserCount, 2);
 
   // 7. Web SSR rendering of /login (SSO switchUrl), /register, /partner, /console/partner, /admin/affiliates has ZERO inline styles (CSP clean)
   const webSsoLoginHtml = renderLoginForm({
@@ -1613,8 +1724,13 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   const [user] = [...pool.state.users.values()];
   const [personalAcc] = [...pool.state.accounts.values()];
   const appId = randomUUID();
+  const biddingAppId = randomUUID();
   pool.seedApp(appId, 'SuperWagie');
-  const publicApps = [{ id: appId, name: 'SuperWagie' }];
+  pool.seedApp(biddingAppId, 'BiddingInfo');
+  const publicApps = [
+    { id: appId, name: 'SuperWagie', description: '全能 AI Agent 工作台' },
+    { id: biddingAppId, name: 'BiddingInfo', description: '标讯雷达 · 招投标信息查询平台' },
+  ];
   const sessionPayload = {
     csrf: 'browser-csrf-token',
     region: 'cn',
@@ -1933,6 +2049,82 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   assert.equal(createdPartner.default_payout_channel, 'wechat');
   assert.ok(await page.getByText('alipay_updated@qq.com').isVisible());
   assert.ok(await page.getByText('wx_live_partner').isVisible());
+
+  // 8. Seed 2 referred registered users (1 recharged across SuperWagie & BiddingInfo, 1 registered unpaid) -> Refresh & verify UI!
+  await createSession(pool, {
+    issuer: 'http://127.0.0.1/oidc',
+    subject: 'ref-paying-sub',
+    name: '张充值',
+    email: '',
+    phone: '13612348888',
+    csrf: 'csrf-ref-1',
+    lifetime: 3600,
+    referralCode: createdPartner.referral_code,
+    referralSource: 'device_register',
+  });
+  const payingUser = [...pool.state.users.values()].find((u) => u.phone === '13612348888');
+  const payingAcc = [...pool.state.accounts.values()].find((a) => a.owner_id === payingUser.id);
+  await recordAffiliateCommissionOnPayment(
+    pool,
+    pool.seedPaymentOrder({
+      id: randomUUID(),
+      account_id: payingAcc.id,
+      initiator_user_id: payingUser.id,
+      amount_minor: '20000',
+      device_app_id: appId,
+    }),
+  );
+  await recordAffiliateCommissionOnPayment(
+    pool,
+    pool.seedPaymentOrder({
+      id: randomUUID(),
+      account_id: payingAcc.id,
+      initiator_user_id: payingUser.id,
+      amount_minor: '10000',
+      device_app_id: biddingAppId,
+    }),
+  );
+
+  await createSession(pool, {
+    issuer: 'http://127.0.0.1/oidc',
+    subject: 'ref-unpaid-sub',
+    name: '李新客',
+    email: 'newguest@qq.com',
+    phone: '',
+    csrf: 'csrf-ref-2',
+    lifetime: 3600,
+    referralCode: createdPartner.referral_code,
+    referralSource: 'link_cookie',
+  });
+
+  await page.getByRole('button', { name: '刷新' }).click();
+  await page.getByRole('button', { name: '已吸引注册用户（2）' }).waitFor({ state: 'visible' });
+
+  // Verify Distributable Products catalog displays all products + per-product stats + QR switching!
+  const prodSection = page.getByTestId('partner-distributable-products');
+  assert.ok(await prodSection.getByText('全能 AI Agent 工作台').isVisible());
+  assert.ok(await prodSection.getByText('标讯雷达 · 招投标信息查询平台').isVisible());
+  assert.ok(await prodSection.getByText('归一（UniHub）共享钱包').isVisible());
+  assert.ok(await prodSection.getByText('返佣 ¥20.00').isVisible());
+  assert.ok(await prodSection.getByText('返佣 ¥10.00').isVisible());
+
+  await prodSection.getByRole('button', { name: '切换二维码' }).nth(1).click();
+  await page.getByText('专属分销链接（定向推广：BiddingInfo）').waitFor({ state: 'visible' });
+
+  // Verify Referred Registered Users table & filter pills (both converted & unpaid registered users visible!)
+  await page.getByText('136****8888').waitFor({ state: 'visible' });
+  await page.getByText('ne***@qq.com').waitFor({ state: 'visible' });
+  assert.ok(await page.getByText('SuperWagie、BiddingInfo').isVisible());
+  assert.ok(await page.getByText('暂未充值').isVisible());
+
+  await page.getByRole('button', { name: '已注册未充值（1）' }).click();
+  assert.equal(await page.getByText('ne***@qq.com').isVisible(), true);
+  assert.equal(await page.getByText('136****8888').isVisible(), false);
+
+  await page.getByRole('button', { name: '已充值转化（1）' }).click();
+  assert.equal(await page.getByText('136****8888').isVisible(), true);
+  assert.equal(await page.getByText('ne***@qq.com').isVisible(), false);
+
   assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
   const recordedCsp = await page.evaluate(() => window.__cspViolations || []);
