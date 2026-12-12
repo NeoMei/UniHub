@@ -3,6 +3,7 @@ import { computeMinLedgerUnits, computeUnitLedgerUnits, LEDGER_UNITS_PER_CREDIT,
 import { resolveRoutePricingVersion } from './versions.js';
 import { matchesRouterContract, readRouterCatalog } from './router-catalog.js';
 import { deepSeekPrices } from './deepseek-pricing.js';
+import { deriveNativeModelCreditPricing, readNativePricingSnapshot } from './native-model-pricing.js';
 import { inferInputModalities, productProviderForApp } from '../product-provider.js';
 
 function formatCreditsFromUnits(unitsBigInt) {
@@ -123,16 +124,17 @@ function isCustomerSanitizedApiRoute(route) {
  * vendor-neutral REST & MCP service descriptors.
  */
 export function sanitizePublicCatalogResult(result) {
-  if (!result || !Array.isArray(result.models) || result.models.length === 0) {
-    return result;
+  if (!result || typeof result !== 'object') return result;
+  const { creditsPerCurrency: _wholesaleRatio, ...publicHeader } = result;
+  if (!Array.isArray(result.models) || result.models.length === 0) {
+    return publicHeader;
   }
-  const hasApiRoutes = result.models.some(
-    (m) => /^shibo\//i.test(String(m?.modelId ?? '')) || (m?.routes ?? []).some(isCustomerSanitizedApiRoute),
-  );
-  if (!hasApiRoutes) return result;
 
   const sanitizedModels = [];
   for (const model of result.models) {
+    if (/^vanchin\//i.test(String(model?.modelId ?? ''))) {
+      continue;
+    }
     const routes = Array.isArray(model.routes) ? model.routes : [];
     if (routes.length > 0 && routes.every(isCustomerSanitizedApiRoute)) {
       for (const r of routes) {
@@ -164,8 +166,31 @@ export function sanitizePublicCatalogResult(result) {
   }
 
   return {
-    ...result,
+    ...publicHeader,
     models: sanitizedModels,
+  };
+}
+
+/**
+ * Customer/public device catalog sanitizer: strips wholesale currency, internal
+ * pricing version identifiers, and upstream route internals (`routeId`, `meterVersion`,
+ * `routerRateVersion`, `unitLedgerUnits`), exposing only canonical model IDs,
+ * modalities, and retail Credit rates.
+ */
+export function sanitizeDeviceCatalogResult(result) {
+  const pub = sanitizePublicCatalogResult(result);
+  if (!pub || typeof pub !== 'object') return pub;
+  const {
+    currency: _currency,
+    pricingVersionId: _pvid,
+    pricingVersionCode: _pvcode,
+    ...cleanTop
+  } = pub;
+  return {
+    ...cleanTop,
+    models: Array.isArray(pub.models)
+      ? pub.models.map(({ routes: _routes, ...publicModel }) => publicModel)
+      : [],
   };
 }
 
@@ -292,16 +317,38 @@ export async function resolveCatalogModels(pool, {
     byModel.get(route.modelId).push(route);
   }
 
+  const hasNativeQuotaRoutes = eligibleRoutes.some((r) => r.meterVersion === 'm_native_quota_v1');
+  const nativeSnapshot = hasNativeQuotaRoutes
+    ? await readNativePricingSnapshot(
+      routerCatalogConfig?.nativePricingBaseUrl
+      ?? process.env.LLMROUTER_STATUS_BASE_URL
+      ?? process.env.LLMROUTER_ADMIN_URL,
+    )
+    : null;
+
   const models = [];
   for (const [modelId, routes] of byModel.entries()) {
     const pricing = [];
     const unitsByUnit = new Map();
     for (const r of routes) {
       if (r.meterVersion === 'm_native_quota_v1') {
-        pricing.push({
-          unit: r.unit, minLedgerUnits: r.unitLedgerUnits, maxLedgerUnits: r.unitLedgerUnits,
-          display: `按 LLMRouter 实扣金额 × ${r.unihubMultiplier} 计价，每 1 ${pricingVersion.currency} 折算 ${pricingVersion.creditsPerCurrency} 积分`,
+        const derived = nativeSnapshot && deriveNativeModelCreditPricing({
+          expr: nativeSnapshot.exprByModel.get(modelId),
+          operation: r.operation,
+          unitLedgerUnits: r.unitLedgerUnits,
+          quotaPerUnit: nativeSnapshot.quotaPerUnit,
+          groupMaxRatio: nativeSnapshot.groupMaxRatio,
         });
+        if (derived && derived.length > 0) {
+          pricing.push(...derived);
+        } else {
+          pricing.push({
+            unit: '调用',
+            minLedgerUnits: r.minLedgerUnits ?? r.unitLedgerUnits,
+            maxLedgerUnits: r.unitLedgerUnits,
+            display: '按实际调用规格结算积分',
+          });
+        }
         continue;
       }
       const componentPrices = deepSeekPrices(r, pricingVersion);
@@ -361,7 +408,7 @@ export async function resolveCatalogModels(pool, {
 }
 
 export function registerCatalogRoutes(app, pool, auth, {
-  region, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
+  region, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken, nativePricingBaseUrl,
 }) {
   app.get('/api/catalog/models', auth, async (request, reply) => {
     const { appId, at, entitlements, routerRoutes } = request.query ?? {};
@@ -393,7 +440,13 @@ export function registerCatalogRoutes(app, pool, auth, {
       at: atDate,
       entitlements: entList,
       activeRouterRouteIds: routerRouteList,
-      routerCatalogConfig: { routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken },
+      routerCatalogConfig: {
+        routeCatalogUrl,
+        routeCatalogToken,
+        apiRouterCatalogUrl,
+        apiRouterCatalogToken,
+        nativePricingBaseUrl,
+      },
     });
     if (result.error) return reply.code(result.status ?? 404).send({ error: result.error });
     return sanitizePublicCatalogResult(result);

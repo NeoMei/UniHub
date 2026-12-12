@@ -1,5 +1,5 @@
 import { accountContext } from './accounts.js';
-import { resolveCatalogModels, sanitizePublicCatalogResult } from './commerce/catalog.js';
+import { resolveCatalogModels, sanitizeDeviceCatalogResult } from './commerce/catalog.js';
 import { resolveCommerceVersion } from './commerce/versions.js';
 import { isUuid } from './database.js';
 import { quotePersonalUpgrade, executePersonalUpgrade } from './billing/upgrade.js';
@@ -130,7 +130,7 @@ export function registerDeviceCommerce(app, pool, requireDeviceGrant, {
         routerCatalogConfig,
       });
       if (result.error) return reply.code(result.status ?? 404).send({ error: result.error });
-      const payload = sanitizePublicCatalogResult(result);
+      const payload = sanitizeDeviceCatalogResult(result);
       publicCatalogCache.set(appId, { ts: Date.now(), payload });
       return payload;
     } catch (error) {
@@ -158,7 +158,7 @@ export function registerDeviceCommerce(app, pool, requireDeviceGrant, {
         routerCatalogConfig,
       });
       if (result.error) return reply.code(result.status ?? 404).send({ error: result.error });
-      return sanitizePublicCatalogResult(result);
+      return sanitizeDeviceCatalogResult(result);
     } catch (error) {
       return sendBillingError(reply, error);
     }
