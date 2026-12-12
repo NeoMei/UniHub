@@ -56,7 +56,7 @@ export function registerAffiliateRoutes(app, pool, auth, write, isPlatformOperat
   currency,
 }) {
   const secureCookie = origin?.protocol === 'https:';
-  const qrUploadWrite = { ...write, bodyLimit: 2 * 1024 * 1024 };
+  const qrUploadWrite = { ...write, bodyLimit: 4 * 1024 * 1024 };
 
   // Public short referral link: sets 30-day signed HttpOnly cookie & redirects to /register (with optional target product)
   app.get('/r/:code', async (request, reply) => {

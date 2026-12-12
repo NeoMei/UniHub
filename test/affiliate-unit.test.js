@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import sharp from 'sharp';
 import { CookieJar } from 'tough-cookie';
@@ -1460,4 +1464,358 @@ test('Fastify 分销路由、客户端原生注册分销码归因与 SSR 页面�
   );
   assert.match(adminAffiliatesHtml, /分销与提现/);
   assert.doesNotMatch(adminAffiliatesHtml, /\sstyle="/);
+
+  const anonPartnerConsoleHtml = renderPage(
+    { session: null, publicApps: ecosystemApps, regionInfo: { region: 'cn', currency: 'CNY' } },
+    new URL('https://unihub.quukk.com/console/partner'),
+  );
+  assert.match(anonPartnerConsoleHtml, /\/login\?return_to=%2Fconsole%2Fpartner/);
+  assert.match(anonPartnerConsoleHtml, /\/register\?return_to=%2Fconsole%2Fpartner/);
+  assert.doesNotMatch(anonPartnerConsoleHtml, /\sstyle="/);
+});
+
+test('Fastify 4KB 全局 bodyLimit 下收款码上传路由正常接收大图 PNG 与 WebP 载荷', async (t) => {
+  const pool = createAffiliateMemoryPool();
+  await createSession(pool, {
+    issuer: 'https://auth.unihub.test/oidc',
+    subject: 'sub-bigqr',
+    name: '大图上传合伙人',
+    email: 'bigqr@unihub.test',
+    phone: '',
+    csrf: 'csrf-bigqr',
+    lifetime: 3600,
+  });
+  const [user] = [...pool.state.users.values()];
+  const origin = new URL('https://unihub.quukk.com');
+  const sessionKey = randomBytes(32);
+
+  const app = Fastify({ logger: false, bodyLimit: 4096 });
+  t.after(() => app.close());
+
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => {
+    if (!body) return done(null, undefined);
+    try {
+      done(null, JSON.parse(body));
+    } catch (err) {
+      err.statusCode = 400;
+      done(err);
+    }
+  });
+
+  app.decorateRequest('auth', null);
+  const requireAuth = async (req) => {
+    req.auth = { userId: user.id, csrf: 'csrf-bigqr', issuer: 'https://auth.unihub.test/oidc', subject: 'sub-1' };
+  };
+  const verifyCsrf = async (req, reply) => {
+    if (req.headers['x-csrf-token'] !== req.auth.csrf) return reply.code(403).send({ error: 'invalid_request' });
+  };
+  registerAffiliateRoutes(
+    app,
+    pool,
+    { preHandler: requireAuth },
+    { preHandler: [requireAuth, verifyCsrf] },
+    () => false,
+    { origin, sessionKey, region: 'cn', currency: 'CNY' },
+  );
+
+  // Regular write route enforces global 4096-byte bodyLimit
+  const oversizedDefault = await app.inject({
+    method: 'PUT',
+    url: '/api/partner/default-channel',
+    headers: { 'x-csrf-token': 'csrf-bigqr' },
+    payload: { channel: 'wechat', padding: 'x'.repeat(5000) },
+  });
+  assert.equal(oversizedDefault.statusCode, 413);
+
+  // ~1.5 MB noisy PNG QR image succeeds on POST /api/partner/payout-methods
+  const noisyRgb = randomBytes(700 * 700 * 3);
+  const largePng = await sharp(noisyRgb, { raw: { width: 700, height: 700, channels: 3 } })
+    .png({ compressionLevel: 1 })
+    .toBuffer();
+  assert.ok(largePng.length > 500 * 1024 && largePng.length < 2 * 1024 * 1024, `unexpected PNG size ${largePng.length}`);
+
+  const pngSaveRes = await app.inject({
+    method: 'POST',
+    url: '/api/partner/payout-methods',
+    headers: { 'x-csrf-token': 'csrf-bigqr' },
+    payload: {
+      channel: 'wechat',
+      recipientName: '梅测试',
+      accountIdentifier: 'wx_big_png',
+      qrImage: { contentType: 'image/png', dataBase64: largePng.toString('base64') },
+      setAsDefault: true,
+    },
+  });
+  assert.equal(pngSaveRes.statusCode, 200, pngSaveRes.body);
+  assert.equal(pngSaveRes.json().isPartner, true);
+
+  // WebP QR image also succeeds and is sanitized to PNG
+  const webpBytes = await sharp({
+    create: { width: 360, height: 360, channels: 3, background: { r: 16, g: 110, b: 120 } },
+  }).webp({ quality: 90 }).toBuffer();
+
+  const webpSaveRes = await app.inject({
+    method: 'POST',
+    url: '/api/partner/payout-methods',
+    headers: { 'x-csrf-token': 'csrf-bigqr' },
+    payload: {
+      channel: 'alipay',
+      recipientName: '梅测试',
+      accountIdentifier: 'alipay_big@unihub.test',
+      qrImage: { contentType: 'image/webp', dataBase64: webpBytes.toString('base64') },
+      setAsDefault: false,
+    },
+  });
+  assert.equal(webpSaveRes.statusCode, 200, webpSaveRes.body);
+  const alipayQrRes = await app.inject({ method: 'GET', url: '/api/partner/payout-methods/alipay/qr' });
+  assert.equal(alipayQrRes.statusCode, 200);
+  assert.equal(alipayQrRes.headers['content-type'], 'image/png');
+});
+
+test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字输入不丢字、手机大图自动压缩上传并即时开通', async (t) => {
+  let chromium;
+  try {
+    ({ chromium } = await import('../web/node_modules/playwright/index.mjs'));
+  } catch {
+    t.skip('Playwright not installed');
+    return;
+  }
+  const sysChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const execPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+    || (existsSync(chromium.executablePath()) ? chromium.executablePath() : (existsSync(sysChrome) ? sysChrome : ''));
+  if (!execPath) {
+    t.skip('No Chromium executable available');
+    return;
+  }
+
+  const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const webDistDir = path.join(repoDir, 'web', 'dist');
+  const webPublicDir = path.join(repoDir, 'web', 'public');
+  const webIndex = await readFile(path.join(webDistDir, 'index.html'), 'utf8');
+  const mimeByExt = new Map([
+    ['.js', 'application/javascript; charset=utf-8'],
+    ['.css', 'text/css; charset=utf-8'],
+    ['.png', 'image/png'],
+    ['.svg', 'image/svg+xml'],
+    ['.woff2', 'font/woff2'],
+  ]);
+
+  const pool = createAffiliateMemoryPool();
+  await createSession(pool, {
+    issuer: 'http://127.0.0.1/oidc',
+    subject: 'browser-sub',
+    name: '真实浏览器合伙人',
+    email: 'ffbrowser@qq.com',
+    phone: '',
+    csrf: 'browser-csrf-token',
+    lifetime: 3600,
+  });
+  const [user] = [...pool.state.users.values()];
+  const [personalAcc] = [...pool.state.accounts.values()];
+  const appId = randomUUID();
+  pool.seedApp(appId, 'SuperWagie');
+  const publicApps = [{ id: appId, name: 'SuperWagie' }];
+  const sessionPayload = {
+    csrf: 'browser-csrf-token',
+    region: 'cn',
+    currency: 'CNY',
+    user: { id: user.id, name: user.name, email: user.email, phone: '' },
+    profile: { avatarAvailable: false, version: '1' },
+    activeAccountId: personalAcc.id,
+    activeAccount: {
+      id: personalAcc.id,
+      kind: 'personal',
+      name: '个人账户',
+      role: 'owner',
+      accessTier: 'paid',
+      canRecharge: true,
+      canPurchase: true,
+    },
+    accounts: [{
+      id: personalAcc.id,
+      kind: 'personal',
+      name: '个人账户',
+      role: 'owner',
+      accessTier: 'paid',
+      canRecharge: true,
+      canPurchase: true,
+    }],
+    isPlatformOperator: false,
+    operatorApps: [],
+  };
+
+  let originUrl = new URL('http://127.0.0.1:0');
+  const app = Fastify({ logger: false, bodyLimit: 4096 });
+  t.after(() => app.close());
+
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => {
+    if (!body) return done(null, undefined);
+    try {
+      done(null, JSON.parse(body));
+    } catch (err) {
+      err.statusCode = 400;
+      done(err);
+    }
+  });
+
+  app.addHook('onRequest', async (_request, reply) => {
+    reply.headers({
+      'cache-control': 'no-store',
+      'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+    });
+  });
+
+  app.decorateRequest('auth', null);
+  const requireAuth = async (req) => {
+    req.auth = { userId: user.id, csrf: sessionPayload.csrf, issuer: 'http://127.0.0.1/oidc', subject: 'browser-sub' };
+  };
+  const verifyCsrf = async (req, reply) => {
+    if (req.headers['x-csrf-token'] !== req.auth.csrf) return reply.code(403).send({ error: 'invalid_request' });
+  };
+
+  registerAffiliateRoutes(
+    app,
+    pool,
+    { preHandler: requireAuth },
+    { preHandler: [requireAuth, verifyCsrf] },
+    () => false,
+    {
+      get origin() { return originUrl; },
+      sessionKey: randomBytes(32),
+      region: 'cn',
+      currency: 'CNY',
+    },
+  );
+
+  app.get('/api/session', async () => sessionPayload);
+  app.get('/api/apps/public', async () => ({ apps: publicApps, region: 'cn', currency: 'CNY' }));
+
+  app.get('/assets/*', async (request, reply) => {
+    const rel = String(request.params['*'] ?? '');
+    const ext = path.extname(rel).toLowerCase();
+    const contentType = mimeByExt.get(ext) || 'application/octet-stream';
+    for (const baseDir of [path.join(webDistDir, 'assets'), path.join(webPublicDir, 'assets')]) {
+      const target = path.resolve(baseDir, rel);
+      if (!target.startsWith(baseDir + path.sep)) continue;
+      try {
+        return reply.type(contentType).send(await readFile(target));
+      } catch {
+        // continue
+      }
+    }
+    return reply.code(404).send({ error: 'not_found' });
+  });
+
+  app.get('/console/partner', async (request, reply) => {
+    const pageData = {
+      session: sessionPayload,
+      publicApps,
+      regionInfo: { region: 'cn', currency: 'CNY' },
+      handoff: null,
+      handoffError: false,
+    };
+    const markup = renderPage(pageData, new URL(request.url, originUrl));
+    const json = JSON.stringify(pageData).replace(/[<>&]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+    const shell = `<div id="root" class="spa-rendered">${markup}</div><template id="portal-data">${json}</template>`;
+    return reply.type('text/html; charset=utf-8').send(webIndex.replace('<div id="root"></div>', () => shell));
+  });
+
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  originUrl = new URL(address);
+
+  // Create a >1.3 MB 1800x1800 PNG to verify browser <canvas> auto-compression under strict CSP!
+  const bigNoise = randomBytes(1100 * 1100 * 3);
+  const overOneMbPng = await sharp(bigNoise, { raw: { width: 1100, height: 1100, channels: 3 } })
+    .resize(1800, 1800, { kernel: 'nearest' })
+    .png({ compressionLevel: 0 })
+    .toBuffer();
+  assert.ok(overOneMbPng.length > 1024 * 1024, `expected >1MB test image, got ${overOneMbPng.length}`);
+
+  const browser = await chromium.launch({ executablePath: execPath });
+  t.after(() => browser.close());
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const cspViolations = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') pageErrors.push(`console.error: ${msg.text()}`);
+  });
+  await page.addInitScript(() => {
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.__cspViolations.push(`${e.violatedDirective}:${e.blockedURI}`);
+    });
+  });
+
+  await page.goto(`${address}/console/partner`, { waitUntil: 'networkidle' });
+  await page.locator('h1', { hasText: '开通 UniHub 分销合伙人' }).waitFor({ state: 'visible' });
+
+  // 1. Keystroke-by-keystroke typing must retain every single character without resetting!
+  const nameInput = page.locator('#partner-recipient-name');
+  const accountInput = page.locator('#partner-account-id');
+  await nameInput.click();
+  await nameInput.pressSequentially('梅测试合伙人');
+  await accountInput.click();
+  await accountInput.pressSequentially('wx_live_partner');
+
+  assert.equal(await nameInput.inputValue(), '梅测试合伙人');
+  assert.equal(await accountInput.inputValue(), 'wx_live_partner');
+
+  // 2. Submitting WeChat without QR displays alert and retains user inputs
+  await page.getByRole('button', { name: '保存并立即开通分销合伙人' }).click();
+  const alertBox = page.locator('[role="alert"]');
+  await alertBox.waitFor({ state: 'visible' });
+  assert.match(await alertBox.textContent(), /微信收款方式必须上传清晰的原图收款二维码/);
+  assert.equal(await nameInput.inputValue(), '梅测试合伙人');
+  assert.equal(await accountInput.inputValue(), 'wx_live_partner');
+
+  // 3. Switching to Alipay preserves typed real name and shows Alipay-specific QR instructions
+  await page.getByRole('button', { name: '支付宝收款' }).click();
+  assert.equal(await nameInput.inputValue(), '梅测试合伙人');
+  assert.equal(await accountInput.inputValue(), '');
+  assert.ok(await page.getByText('请上传支付宝「收付 → 二维码收钱 → 保存图片」').isVisible());
+
+  // 4. Switch back to WeChat, type account, upload >1MB 1800x1800 PNG screenshot -> auto-compress & preview!
+  await page.getByRole('button', { name: '微信收款' }).click();
+  assert.equal(await nameInput.inputValue(), '梅测试合伙人');
+  await accountInput.fill('wx_live_partner');
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'large-phone-qr.png',
+    mimeType: 'image/png',
+    buffer: overOneMbPng,
+  });
+
+  await page.getByText('已选择：large-phone-qr.png').waitFor({ state: 'visible' });
+  const previewImg = page.locator('img[alt="已配置的收款二维码预览"]');
+  await previewImg.waitFor({ state: 'visible' });
+  const previewLoaded = await previewImg.evaluate((el) => el.complete && el.naturalWidth > 0 && el.src.startsWith('data:image/'));
+  assert.equal(previewLoaded, true);
+
+  // 5. Submit onboarding -> transitions immediately to active Partner Console dashboard!
+  await page.getByRole('button', { name: '保存并立即开通分销合伙人' }).click();
+  await page.locator('h1', { hasText: '分销合伙人后台' }).waitFor({ state: 'visible' });
+
+  const [createdPartner] = [...pool.state.partners.values()];
+  assert.ok(createdPartner?.referral_code);
+  assert.ok(await page.getByText(createdPartner.referral_code, { exact: true }).isVisible());
+
+  // 6. Open 收款方式设置, add Alipay payout method without QR, verify both show 已配置
+  await page.getByRole('button', { name: '收款方式设置' }).click();
+  await page.getByRole('button', { name: '支付宝收款' }).click();
+  await page.locator('#partner-account-id').pressSequentially('13800138000');
+  assert.equal(await page.locator('#partner-account-id').inputValue(), '13800138000');
+  await page.getByRole('button', { name: '保存收款设置' }).click();
+  await page.getByText('收款方式已保存更新。').waitFor({ state: 'visible' });
+
+  const configuredBadges = await page.getByText('已配置', { exact: true }).count();
+  assert.equal(configuredBadges, 2);
+
+  const recordedCsp = await page.evaluate(() => window.__cspViolations || []);
+  cspViolations.push(...recordedCsp);
+  assert.deepEqual(cspViolations, []);
+  assert.deepEqual(pageErrors, []);
 });
