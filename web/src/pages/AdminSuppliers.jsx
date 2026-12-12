@@ -1733,6 +1733,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
         <SupplyDemandForecastSubpage
           supplyDemand={supplyDemand}
           evaluatedSuppliers={allEvaluatedSuppliers}
+          suppliers={suppliers}
           currency={currency}
           targetScope={forecastScope}
           setTargetScope={setForecastScope}
@@ -1751,6 +1752,11 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
           appDriversPageSize={appDriversPageSize}
           setAppDriversPageSize={setAppDriversPageSize}
           onSwitchToReplenish={() => switchSubpage('replenish')}
+          onOpenConfig={(supBase) => {
+            const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
+            openConfig(fullSup);
+          }}
+          onQuickReplenish={triggerQuickReplenish}
         />
       )}
 
@@ -3664,6 +3670,7 @@ function ReplenishmentSubpage({
 function SupplyDemandForecastSubpage({
   supplyDemand,
   evaluatedSuppliers,
+  suppliers = [],
   currency,
   targetScope,
   setTargetScope,
@@ -3682,7 +3689,10 @@ function SupplyDemandForecastSubpage({
   appDriversPageSize,
   setAppDriversPageSize,
   onSwitchToReplenish,
+  onOpenConfig,
+  onQuickReplenish,
 }) {
+  const [zoomSupplyAxis, setZoomSupplyAxis] = useState(true);
   const baseIso = supplyDemand?.generatedAt || '';
   const supplierForecasts = supplyDemand?.supplierForecasts ?? [];
   const focusedSupplier = targetScope.startsWith('supplier:')
@@ -3709,6 +3719,10 @@ function SupplyDemandForecastSubpage({
         burnBasis,
         baseIso,
       });
+      const isCyclic = focusedSupplier.unit === '%' || focusedSupplier.collectorType === 'aistudio_daily_quota';
+      const dailyCap = focusedSupplier.collectorType === 'aistudio_daily_quota'
+        ? Math.max(1, Number(focusedSupplier.dailyLimit || 20000))
+        : null;
       const hist = focusedSupplier.dailyHistory.map((d) => ({
         date: d.date,
         isProjected: false,
@@ -3730,8 +3744,10 @@ function SupplyDemandForecastSubpage({
       }));
       return {
         mode: 'single',
+        isCyclic,
+        dailyCap,
         unit: focusedSupplier.unit,
-        title: `${focusedSupplier.name}（原生单位：${focusedSupplier.unit}）`,
+        title: `${focusedSupplier.name}（原生单位：${focusedSupplier.unit}${isCyclic ? ' · 周期自动重置' : ''}）`,
         calibrated: focusedSupplier.latestBalance !== null,
         currentSupply: focusedSupplier.latestBalance,
         warnLine: focusedSupplier.warnThreshold,
@@ -3739,6 +3755,7 @@ function SupplyDemandForecastSubpage({
         projectedDailyBurn: proj.projectedDailyBurn,
         daysToWarn: proj.daysToWarn,
         daysToCritical: proj.daysToCritical,
+        daysToExhaustion: proj.daysToExhaustion,
         recommendedOrderInDays: proj.recommendedOrderInDays,
         recommendedOrderDate: proj.recommendedOrderDate,
         hist,
@@ -3747,7 +3764,7 @@ function SupplyDemandForecastSubpage({
     }
 
     const catSupply = supplyDemand.backendSupplySummary?.byCategory?.[aggKey] ?? {};
-    const calibrated = (catSupply.calibratedCount || 0) > 0;
+    const calibrated = (catSupply.depletableCalibratedCount ?? catSupply.calibratedCount ?? 0) > 0;
     const currentSupply = calibrated ? Number(catSupply.totalEquivalentCurrency || 0) : null;
     const rawDailyCost = burnBasis === 'avg7d'
       ? (catSupply.avg7dDailyCostCurrency > 0 ? catSupply.avg7dDailyCostCurrency : catSupply.baseDailyCostCurrency || 0)
@@ -3759,6 +3776,10 @@ function SupplyDemandForecastSubpage({
 
     let daysToCritical = null;
     let daysToWarn = null;
+    const daysToExhaustion = calibrated && currentSupply !== null && projectedDailyBurn > 0.01
+      ? Math.round((currentSupply / projectedDailyBurn) * 100) / 100
+      : null;
+
     if (calibrated && currentSupply !== null) {
       if (currentSupply <= critLine) {
         daysToCritical = 0;
@@ -3814,12 +3835,14 @@ function SupplyDemandForecastSubpage({
 
     return {
       mode: 'aggregate',
+      isCyclic: false,
+      dailyCap: null,
       unit: currency,
       title: aggKey === 'llm'
-        ? `LLM 模型供应商聚合库存（等值 ${currency}）`
+        ? `LLM 实付现金池库存（${currency}，不含免费周期配额）`
         : aggKey === 'apiMcp'
-          ? `API 与 MCP 供应商聚合库存（等值 ${currency}）`
-          : `全平台前后端供需总池（现金池 + 资源包折算等值 ${currency}）`,
+          ? `API 与 MCP 实付配额折算库存（${currency}）`
+          : `全平台实付供给资金池（现金池 + 付费次数包折算 ${currency}，已剔除免费日重置配额）`,
       calibrated,
       currentSupply,
       warnLine,
@@ -3827,6 +3850,7 @@ function SupplyDemandForecastSubpage({
       projectedDailyBurn,
       daysToWarn,
       daysToCritical,
+      daysToExhaustion,
       recommendedOrderInDays,
       recommendedOrderDate,
       hist,
@@ -3834,9 +3858,82 @@ function SupplyDemandForecastSubpage({
     };
   }, [supplyDemand, focusedSupplier, aggKey, scopedEvaluated, growthMultiplier, leadTimeDays, targetBufferDays, burnBasis, currency, baseIso]);
 
-  const urgentCount = scopedEvaluated.filter((s) => s.liveProj.urgency === 'immediate').length;
-  const soonCount = scopedEvaluated.filter((s) => s.liveProj.urgency === 'soon').length;
-  const recommendedBudgetCurrency = Math.round(
+  // Compute genuine consumption trend & real runway bottleneck across scoped suppliers (separating real burn exhaustion from oversized static thresholds)
+  const sufficiencyAnalysis = useMemo(() => {
+    const depletable = scopedEvaluated.filter((s) => !(s.unit === '%' || s.collectorType === 'aistudio_daily_quota'));
+    const cyclic = scopedEvaluated.filter((s) => s.unit === '%' || s.collectorType === 'aistudio_daily_quota');
+    const calibratedDepletable = depletable.filter((s) => s.latestBalance !== null);
+
+    let shortestSup = null;
+    let shortestExhaustionDays = null;
+    let burnGapTotalCurrency = 0;
+    let staticThresholdOnlyCount = 0;
+    let realShortageCount = 0;
+
+    for (const s of calibratedDepletable) {
+      const exDays = s.liveProj.daysToExhaustion;
+      if (exDays !== null && (shortestExhaustionDays === null || exDays < shortestExhaustionDays)) {
+        shortestExhaustionDays = exDays;
+        shortestSup = s;
+      }
+      burnGapTotalCurrency += Number(s.liveProj.burnOnlyGapCashCurrency || 0);
+      const isRealShortage = exDays !== null && exDays <= targetBufferDays;
+      if (isRealShortage) {
+        realShortageCount += 1;
+      } else if (s.latestBalance <= s.warnThreshold) {
+        staticThresholdOnlyCount += 1;
+      }
+    }
+
+    const cyclicOverload = cyclic.filter((s) => (
+      (s.collectorType === 'aistudio_daily_quota' && (s.liveProj.dailyCapacityUsagePct || 0) >= 80)
+      || (s.unit === '%' && s.latestBalance !== null && s.latestBalance <= s.warnThreshold)
+    ));
+
+    const hist = chartModel?.hist ?? [];
+    const prev7 = hist.slice(0, Math.max(0, hist.length - 7));
+    const last7 = hist.slice(-7);
+    const prev7Avg = prev7.length > 0
+      ? Math.round((prev7.reduce((a, p) => a + (Number(p.secondaryCost) || 0), 0) / prev7.length) * 100) / 100
+      : 0;
+    const recent7Avg = last7.length > 0
+      ? Math.round((last7.reduce((a, p) => a + (Number(p.secondaryCost) || 0), 0) / last7.length) * 100) / 100
+      : 0;
+    const sum14d = Math.round(hist.reduce((a, p) => a + (Number(p.secondaryCost) || 0), 0) * 100) / 100;
+    const todayBurn = Number(hist[hist.length - 1]?.secondaryCost || 0);
+    let peakDay = null;
+    let peakBurn = 0;
+    for (const p of hist) {
+      const v = Number(p.secondaryCost) || 0;
+      if (v > peakBurn) {
+        peakBurn = v;
+        peakDay = p.date;
+      }
+    }
+    const trendPct = prev7Avg > 0.01
+      ? Math.round(((recent7Avg - prev7Avg) / prev7Avg) * 100)
+      : null;
+
+    return {
+      calibratedDepletableCount: calibratedDepletable.length,
+      cyclicCount: cyclic.length,
+      cyclicOverloadCount: cyclicOverload.length,
+      shortestSup,
+      shortestExhaustionDays,
+      burnGapTotalCurrency: Math.round(burnGapTotalCurrency * 100) / 100,
+      staticThresholdOnlyCount,
+      realShortageCount,
+      prev7Avg,
+      recent7Avg,
+      sum14d,
+      todayBurn: Math.round(todayBurn * 100) / 100,
+      peakDay,
+      peakBurn: Math.round(peakBurn * 100) / 100,
+      trendPct,
+    };
+  }, [scopedEvaluated, chartModel, targetBufferDays]);
+
+  const staticRecommendedBudgetCurrency = Math.round(
     scopedEvaluated
       .filter((s) => ['immediate', 'soon'].includes(s.liveProj.urgency))
       .reduce((acc, s) => acc + (s.liveProj.recommendedTopupCashCurrency || 0), 0) * 100,
@@ -3844,9 +3941,23 @@ function SupplyDemandForecastSubpage({
 
   const feSummary = supplyDemand?.frontendSummary;
   const beSummary = supplyDemand?.backendSupplySummary;
+  const coveragePct = beSummary?.liabilityCoveragePct;
   const appDrivers = supplyDemand?.appDrivers ?? [];
   const safeAppPage = Math.min(appDriversPage, Math.max(1, Math.ceil(appDrivers.length / appDriversPageSize)));
   const pagedApps = appDrivers.slice((safeAppPage - 1) * appDriversPageSize, safeAppPage * appDriversPageSize);
+
+  const verdictTone = (
+    (sufficiencyAnalysis.shortestExhaustionDays !== null && sufficiencyAnalysis.shortestExhaustionDays <= Math.max(5, leadTimeDays + 2))
+    || (coveragePct != null && coveragePct < 70)
+  )
+    ? 'critical'
+    : (
+      sufficiencyAnalysis.realShortageCount > 0
+      || sufficiencyAnalysis.cyclicOverloadCount > 0
+      || (coveragePct != null && coveragePct < 100)
+    )
+      ? 'warning'
+      : 'healthy';
 
   return (
     <div className="sup-subpage-stack">
@@ -3854,11 +3965,11 @@ function SupplyDemandForecastSubpage({
         <header className="sup-fc-head">
           <div className="sup-fc-title-group">
             <div className="sup-fc-title-row">
-              <span className="sup-tag" data-kind={aggKey === 'apiMcp' ? 'data_api' : 'llm_model'}>供需动态预测舱</span>
+              <span className="sup-tag" data-kind={aggKey === 'apiMcp' ? 'data_api' : 'llm_model'}>供需充足度研判</span>
               <h2>前端消耗 vs 后端供应 · 动态供需推演与补货时机预测</h2>
             </div>
             <p className="sup-fc-sub">
-              联动近 14 天前端应用积分消耗、待履约积分敞口与后端库存水位，动态模拟流量波动下的触警时间、最佳下单日与建议补货量
+              上下独立坐标轴分离展示「每日消耗趋势（含 7 日均线）」与「实付供给衰减推演」，并按木桶效应逐家诊断真实续航天数
             </p>
           </div>
 
@@ -3872,9 +3983,9 @@ function SupplyDemandForecastSubpage({
                 setActiveSlotIdx(null);
               }}
             >
-              <option value="scope:all">聚合全局供需（LLM + API/MCP 等值库存）</option>
-              <option value="scope:llm">仅 LLM 模型供应商供需池</option>
-              <option value="scope:apiMcp">仅 API / MCP 供应商供需池</option>
+              <option value="scope:all">全平台实付供需总览（现金池 + 付费包）</option>
+              <option value="scope:llm">仅 LLM 模型供应商实付现金池</option>
+              <option value="scope:apiMcp">仅 API / MCP 供应商实付池</option>
               {supplierForecasts.length > 0 && (
                 <optgroup label="单供应商原生单位精准推演">
                   {supplierForecasts.map((s) => (
@@ -3916,79 +4027,117 @@ function SupplyDemandForecastSubpage({
           setBurnBasis={setBurnBasis}
         />
 
+        {/* ==================== PLAIN-LANGUAGE VERDICT BANNER ==================== */}
+        <div className="sup-fc-verdict" data-tone={verdictTone} role="status">
+          <div className="sup-fc-verdict-top">
+            <span className="sup-fc-verdict-badge">
+              {verdictTone === 'critical'
+                ? '供给告警 · 需尽快充值'
+                : verdictTone === 'warning'
+                  ? `供给偏紧 · 低于 ${targetBufferDays} 天缓冲或敞口`
+                  : `供给充足 · ${targetBufferDays} 天内无断流风险`}
+            </span>
+            <span className="sup-fc-verdict-main">
+              {focusedSupplier ? (
+                focusedSupplier.collectorType === 'aistudio_daily_quota'
+                  ? `「${focusedSupplier.name}」为每日 00:00 自动重置免费配额（上限 ${Number(focusedSupplier.dailyLimit || 20000).toLocaleString('zh-CN')} 页/天），推演日耗 ${formatQuotaValue(chartModel?.projectedDailyBurn || 0, '页')}，日限额占用 ${Math.round(((chartModel?.projectedDailyBurn || 0) / Math.max(1, Number(focusedSupplier.dailyLimit || 20000))) * 10000) / 100}%。`
+                  : focusedSupplier.unit === '%'
+                    ? `「${focusedSupplier.name}」为订阅周期自动重置套餐，当前周期剩余 ${formatQuotaValue(focusedSupplier.latestBalance, '%')}（按 5h / 7d 窗口自动恢复）。`
+                    : chartModel?.daysToExhaustion != null
+                      ? `「${focusedSupplier.name}」当前余量 ${formatQuotaValue(focusedSupplier.latestBalance, focusedSupplier.unit)}，按 ${growthMultiplier.toFixed(1)}x 推演流速（${formatQuotaValue(chartModel.projectedDailyBurn, focusedSupplier.unit)}/天）预计可撑 ${formatRunwayDays(chartModel.daysToExhaustion, { withApprox: false })}。`
+                      : `「${focusedSupplier.name}」当前余量 ${formatQuotaValue(focusedSupplier.latestBalance, focusedSupplier.unit)}，近期零消耗，供给充足。`
+              ) : sufficiencyAnalysis.shortestSup ? (
+                `按 ${growthMultiplier.toFixed(1)}x 流量推演，最短续航短板为「${sufficiencyAnalysis.shortestSup.name}」（余 ${formatQuotaValue(sufficiencyAnalysis.shortestSup.latestBalance, sufficiencyAnalysis.shortestSup.unit)}，推演日耗 ${formatQuotaValue(sufficiencyAnalysis.shortestSup.liveProj.projectedDailyBurn, sufficiencyAnalysis.shortestSup.unit)}/天，预计可撑 ${formatRunwayDays(sufficiencyAnalysis.shortestExhaustionDays, { withApprox: false })}）。`
+              ) : (
+                '当前范围内各供货商近期消耗极低或已完成周期重置，短期无余额耗尽风险。'
+              )}
+            </span>
+          </div>
+          <p className="sup-fc-verdict-note">
+            {!focusedSupplier && sufficiencyAnalysis.staticThresholdOnlyCount > 0
+              ? `口径说明：有 ${sufficiencyAnalysis.staticThresholdOnlyCount} 家现金账户余额低于预设固定金额警戒线（如预设 ¥800 / ¥500），但按当前真实消耗速度均够撑 ${Math.floor(sufficiencyAnalysis.shortestExhaustionDays || targetBufferDays)} 天以上，无需恐慌性大额补货；您可在下方木桶横评表点击「调警戒线」将固定阈值调至匹配当前日耗。`
+              : '口径说明：下方资金池与履约覆盖率仅统计真金白银的预付云现金与付费次数包，已自动剔除百度飞桨免费日重置页数与订阅百分比配额，避免虚增库存。'}
+          </p>
+        </div>
+
+        {/* ==================== 4 NON-CONTRADICTORY KPI CARDS ==================== */}
         <div className="sup-fc-metrics">
           <div className="sup-fc-metric">
-            <span>前端近 7d 消耗 → 推演日采购耗损</span>
+            <span>
+              近期实际消耗趋势
+              {sufficiencyAnalysis.trendPct !== null && (
+                <em className="sup-fc-trend-pill" data-tone={sufficiencyAnalysis.trendPct > 10 ? 'up' : sufficiencyAnalysis.trendPct < -10 ? 'down' : 'flat'}>
+                  {sufficiencyAnalysis.trendPct > 0 ? `↑ 环比 +${sufficiencyAnalysis.trendPct}%` : `↓ 环比 ${sufficiencyAnalysis.trendPct}%`}
+                </em>
+              )}
+            </span>
             <strong>
               {chartModel
-                ? `${formatQuotaValue(chartModel.projectedDailyBurn, chartModel.unit)} / 天`
+                ? `${formatQuotaValue(sufficiencyAnalysis.recent7Avg, chartModel.unit)} / 天（近7d均）`
                 : '计算中…'}
             </strong>
             <small>
-              {feSummary
-                ? `近7d前端消耗 ${Math.round(feSummary.settledCredits7d).toLocaleString('zh-CN')} 积分（零售 ${formatMoney(Math.round(feSummary.retailCurrency7d * 100), currency)}${feSummary.grossMarginPct7d !== null ? ` · 毛利 ${feSummary.grossMarginPct7d}%` : ''}）`
-                : '实时汇总前端已结算与在途冻结积分'}
-              {feSummary?.inFlight?.activeHoldCount > 0 ? ` · 在途 ${feSummary.inFlight.activeHoldCount} 笔` : ''}
+              前7d均 {formatQuotaValue(sufficiencyAnalysis.prev7Avg, chartModel?.unit || currency)}/天
+              {' · '}今日已耗 <b>{formatQuotaValue(sufficiencyAnalysis.todayBurn, chartModel?.unit || currency)}</b>
+              {sufficiencyAnalysis.peakDay ? ` · 14d峰值 ${formatQuotaValue(sufficiencyAnalysis.peakBurn, chartModel?.unit || currency)} (${sufficiencyAnalysis.peakDay.slice(5)})` : ''}
             </small>
           </div>
 
           <div className="sup-fc-metric">
-            <span>前端已售待履约敞口 vs 后端覆盖率</span>
+            <span>木桶最短续航（按真实消耗推演）</span>
             <strong
               data-tone={
-                beSummary?.liabilityCoveragePct != null
-                  ? (beSummary.liabilityCoveragePct < 60 ? 'critical' : beSummary.liabilityCoveragePct < 100 ? 'warning' : 'healthy')
+                sufficiencyAnalysis.shortestExhaustionDays !== null
+                  ? (sufficiencyAnalysis.shortestExhaustionDays <= 5 ? 'critical' : sufficiencyAnalysis.shortestExhaustionDays <= targetBufferDays ? 'warning' : 'healthy')
+                  : 'healthy'
+              }
+            >
+              {focusedSupplier && chartModel?.isCyclic
+                ? (focusedSupplier.collectorType === 'aistudio_daily_quota' ? '每日 00:00 自动满额' : '5h / 7d 周期自动恢复')
+                : sufficiencyAnalysis.shortestExhaustionDays !== null
+                  ? `可撑 ${formatRunwayDays(sufficiencyAnalysis.shortestExhaustionDays, { withApprox: false })}`
+                  : '充足（近期零消耗）'}
+            </strong>
+            <small>
+              {sufficiencyAnalysis.shortestSup
+                ? `短板账户：${sufficiencyAnalysis.shortestSup.name}（${growthMultiplier.toFixed(1)}x 流速 ${formatQuotaValue(sufficiencyAnalysis.shortestSup.liveProj.projectedDailyBurn, sufficiencyAnalysis.shortestSup.unit)}/天）`
+                : `所有已启用账户在 ${growthMultiplier.toFixed(1)}x 流量下均无可测算衰减瓶颈`}
+            </small>
+          </div>
+
+          <div className="sup-fc-metric">
+            <span>实付资金池 vs 用户待履约敞口</span>
+            <strong
+              data-tone={
+                coveragePct != null
+                  ? (coveragePct < 70 ? 'critical' : coveragePct < 100 ? 'warning' : 'healthy')
                   : undefined
               }
             >
-              {beSummary?.liabilityCoveragePct != null
-                ? `履约覆盖率 ${beSummary.liabilityCoveragePct}%`
-                : (beSummary ? `当前等值库存 ${formatQuotaValue(beSummary.totalEquivalentSupplyCurrency, currency)}` : '读取中…')}
+              {coveragePct != null
+                ? `真实覆盖率 ${coveragePct}%`
+                : (beSummary ? `实付池 ${formatQuotaValue(beSummary.totalEquivalentSupplyCurrency, currency)}` : '读取中…')}
             </strong>
             <small>
-              {feSummary
-                ? `用户未耗积分+钱包共 ${formatMoney(Math.round(feSummary.pendingLiability.totalRetailLiabilityCurrency * 100), currency)}（预计需上游成本 ${formatMoney(Math.round(feSummary.pendingLiability.estimatedUpstreamCostNeededCurrency * 100), currency)}）`
-                : '衡量当前后端余额对已售积分的兜底比例'}
+              {beSummary && feSummary
+                ? `现金 ¥${beSummary.totalCashPoolCurrency} + 付费包 ¥${beSummary.totalPackEquivalentCurrency} = 共 ¥${beSummary.totalEquivalentSupplyCurrency}（用户待履约成本敞口 ¥${feSummary.pendingLiability.estimatedUpstreamCostNeededCurrency}）`
+                : '仅统计可抵扣成本的预付现金与付费资源包'}
             </small>
           </div>
 
           <div className="sup-fc-metric">
-            <span>推演预计触红线 / 最晚下单补货日</span>
-            <strong
-              data-tone={
-                chartModel?.recommendedOrderInDays !== null && chartModel?.recommendedOrderInDays !== undefined
-                  ? (chartModel.recommendedOrderInDays <= 0 ? 'critical' : chartModel.recommendedOrderInDays <= 5 ? 'warning' : 'healthy')
-                  : undefined
-              }
-            >
-              {chartModel?.recommendedOrderDate
-                ? (chartModel.recommendedOrderInDays <= 0
-                  ? `今日必须下单 (${chartModel.recommendedOrderDate})`
-                  : `${chartModel.recommendedOrderDate}（${formatRunwayDays(chartModel.recommendedOrderInDays, { withApprox: false })}后）`)
-                : chartModel?.recommendedOrderInDays != null && chartModel.recommendedOrderInDays > 365
-                  ? '> 365 天无需补货'
-                  : (chartModel?.calibrated ? '14 天内无触红风险' : '待校准库存基线')}
+            <span>{targetBufferDays} 天实际消耗补货资金缺口</span>
+            <strong data-tone={sufficiencyAnalysis.burnGapTotalCurrency > 0 ? 'warning' : 'healthy'}>
+              {sufficiencyAnalysis.burnGapTotalCurrency > 0
+                ? `需补 ${formatMoney(Math.round(sufficiencyAnalysis.burnGapTotalCurrency * 100), currency)}`
+                : `${formatMoney(0, currency)}（现有余额够撑 ${targetBufferDays} 天）`}
             </strong>
             <small>
-              {chartModel?.daysToCritical != null
-                ? (chartModel.daysToCritical > 365
-                  ? `预计 > 365 天后才会触及紧急红线（已扣除 ${leadTimeDays} 天采购到账提前期）`
-                  : `预计 ${formatRunwayDays(chartModel.daysToCritical, { withApprox: false })}后触及紧急红线（已扣除 ${leadTimeDays} 天采购到账提前期）`)
-                : `按提前期 ${leadTimeDays} 天倒推最晚发起充值日期`}
-            </small>
-          </div>
-
-          <div className="sup-fc-metric">
-            <span>当前范围需补货供货商 &amp; 预算</span>
-            <strong data-tone={urgentCount > 0 ? 'critical' : soonCount > 0 ? 'warning' : 'healthy'}>
-              {urgentCount > 0 || soonCount > 0
-                ? `${urgentCount} 家立即补 · ${soonCount} 家7天内补`
-                : '近期无需紧急补货'}
-            </strong>
-            <small>
-              {recommendedBudgetCurrency > 0
-                ? `补足至 ${targetBufferDays} 天预计需采购资金 ${formatMoney(Math.round(recommendedBudgetCurrency * 100), currency)}`
-                : `当前在 ${growthMultiplier.toFixed(1)}x 流量下安全边际充足`}
+              {sufficiencyAnalysis.burnGapTotalCurrency > 0
+                ? `按 ${growthMultiplier.toFixed(1)}x 推演消耗流速补齐 ${targetBufferDays} 天所需差额`
+                : staticRecommendedBudgetCurrency > 0
+                  ? `按实际流速无需补货（若强行按预设固定高水位线补齐则为 ${formatMoney(Math.round(staticRecommendedBudgetCurrency * 100), currency)}）`
+                  : `在 ${growthMultiplier.toFixed(1)}x 流量下安全边际充裕`}
             </small>
           </div>
         </div>
@@ -3999,11 +4148,200 @@ function SupplyDemandForecastSubpage({
             currency={currency}
             growthMultiplier={growthMultiplier}
             leadTimeDays={leadTimeDays}
+            zoomSupplyAxis={zoomSupplyAxis}
+            onToggleZoomAxis={() => setZoomSupplyAxis((v) => !v)}
             activeSlotIdx={activeSlotIdx}
             onSelectSlot={setActiveSlotIdx}
           />
         )}
       </section>
+
+      {/* ==================== PER-SUPPLIER SUFFICIENCY & RUNWAY BARREL MATRIX ==================== */}
+      <Panel
+        title={`各供货商消耗流速与供给充足度横评（按 ${targetBufferDays} 天安全目标 & ${growthMultiplier.toFixed(1)}x 流量推演）`}
+        note="由于各家余额不可跨平台混用（木桶效应），此处逐家对比真实日耗趋势与实际可撑天数；点击供货商名称可切换上方双图查看单户明细"
+      >
+        <div className="sup-table-wrap">
+          <table className="sup-table" aria-label="各供货商供给充足度横评表">
+            <thead>
+              <tr>
+                <th>供货商账户 &amp; 供给机制</th>
+                <th>近期消耗趋势（24h vs 7d均）</th>
+                <th>推演日耗 ({growthMultiplier.toFixed(1)}x)</th>
+                <th>当前真实可用余量</th>
+                <th>供给是否充足（相对 {targetBufferDays} 天目标线）</th>
+                <th>快捷操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {scopedEvaluated.map((sup) => {
+                const isDailyFree = sup.collectorType === 'aistudio_daily_quota';
+                const isSubPct = sup.unit === '%';
+                const isCyclic = isDailyFree || isSubPct;
+                const proj = sup.liveProj;
+                const exDays = proj.daysToExhaustion;
+                const dailyCap = isDailyFree ? Math.max(1, Number(sup.dailyLimit || 20000)) : null;
+                const dailyLoadPct = isDailyFree && dailyCap
+                  ? Math.round((proj.projectedDailyBurn / dailyCap) * 10000) / 100
+                  : null;
+
+                let barPct = 0;
+                let barHealth = 'unconfigured';
+                let statusHeadline = '待校准余量';
+                let statusSub = '尚未获取余量基线';
+
+                if (sup.latestBalance !== null) {
+                  if (isDailyFree) {
+                    const remainPct = Math.max(4, Math.min(100, Math.round(((dailyCap - proj.projectedDailyBurn) / dailyCap) * 100)));
+                    barPct = remainPct;
+                    barHealth = dailyLoadPct >= 90 ? 'critical' : dailyLoadPct >= 75 ? 'warning' : 'healthy';
+                    statusHeadline = dailyLoadPct >= 90
+                      ? '日内峰值逼近每日免费上限'
+                      : '每日免费配额充裕 · 00:00 自动满额';
+                    statusSub = `单日推演占用 ${dailyLoadPct}%（上限 ${dailyCap.toLocaleString('zh-CN')} 页/天）`;
+                  } else if (isSubPct) {
+                    barPct = Math.max(4, Math.min(100, Math.round(sup.latestBalance)));
+                    barHealth = sup.latestBalance <= sup.criticalThreshold ? 'critical' : sup.latestBalance <= sup.warnThreshold ? 'warning' : 'healthy';
+                    statusHeadline = barHealth === 'healthy' ? '套餐周期配额充足' : '周期配额偏低';
+                    statusSub = `当前窗口余 ${sup.latestBalance}% · 5h / 7d 自动恢复`;
+                  } else if (exDays === null) {
+                    barPct = 100;
+                    barHealth = 'healthy';
+                    statusHeadline = '供给充足（近期零消耗）';
+                    statusSub = sup.latestBalance <= sup.warnThreshold
+                      ? `无消耗流失 · 注：低于固定警戒线 ${formatQuotaValue(sup.warnThreshold, sup.unit)}`
+                      : `高于固定警戒线 ${formatQuotaValue(sup.warnThreshold, sup.unit)}`;
+                  } else {
+                    barPct = Math.max(5, Math.min(100, Math.round((exDays / Math.max(1, targetBufferDays)) * 100)));
+                    barHealth = exDays <= Math.max(3, leadTimeDays) ? 'critical' : exDays <= targetBufferDays ? 'warning' : 'healthy';
+                    statusHeadline = exDays > targetBufferDays
+                      ? `供给充足 · 可撑 ${formatRunwayDays(exDays, { withApprox: false })}`
+                      : `需关注补货 · 仅撑 ${formatRunwayDays(exDays, { withApprox: false })}`;
+                    statusSub = proj.burnOnlyGapQuota > 0
+                      ? `距 ${targetBufferDays}d 目标缺口 +${formatQuotaValue(proj.burnOnlyGapQuota, sup.unit)}`
+                      : sup.latestBalance <= sup.warnThreshold
+                        ? `远超 ${targetBufferDays}d 消耗需求 · 仅低于固定红线 ${formatQuotaValue(sup.warnThreshold, sup.unit)}`
+                        : `安全边际超过 ${targetBufferDays} 天目标`;
+                  }
+                }
+
+                const burnRatio = sup.burn7dAvg > 0.0001 ? sup.burn24h / sup.burn7dAvg : 0;
+                const burnTrendTag = sup.burn24h <= 0.0001 && sup.burn7dAvg <= 0.0001
+                  ? '零消耗'
+                  : burnRatio >= 1.35
+                    ? '↑ 今日放量'
+                    : burnRatio <= 0.65 && sup.burn7dAvg > 0.0001
+                      ? '↓ 今日回落'
+                      : '→ 平稳';
+
+                const isFocused = focusedSupplier?.id === sup.id;
+                const belowStaticButPlenty = !isCyclic
+                  && sup.latestBalance !== null
+                  && sup.latestBalance <= sup.warnThreshold
+                  && (exDays === null || exDays > targetBufferDays);
+
+                return (
+                  <tr key={sup.id}>
+                    <td>
+                      <div className="sup-tbl-primary">
+                        <button
+                          type="button"
+                          className="sup-fc-name-btn"
+                          onClick={() => {
+                            setTargetScope(isFocused ? 'scope:all' : `supplier:${sup.id}`);
+                            setActiveSlotIdx(null);
+                          }}
+                        >
+                          {sup.name}
+                          {isFocused ? '（当前聚焦）' : ''}
+                        </button>
+                        <small>
+                          [{sup.category === 'llm' ? 'LLM' : 'API/MCP'}]
+                          {' · '}
+                          {isDailyFree
+                            ? `每日免费自动重置 (${Number(dailyCap).toLocaleString('zh-CN')}页/天)`
+                            : isSubPct
+                              ? '订阅周期配额 (5h/7d自动重置)'
+                              : sup.quotaKind === 'unit_pack'
+                                ? '预付次数资源包'
+                                : '预付云现金池'}
+                        </small>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="sup-tbl-primary">
+                        <span>
+                          24h: <b>{formatQuotaValue(sup.burn24h, isSubPct ? currency : sup.unit)}</b>
+                          {' / '}
+                          7d均: {formatQuotaValue(sup.burn7dAvg, isSubPct ? currency : sup.unit)}
+                        </span>
+                        <small>{burnTrendTag}</small>
+                      </div>
+                    </td>
+                    <td>
+                      <strong>
+                        {isSubPct
+                          ? '按套餐限频'
+                          : `${formatQuotaValue(proj.projectedDailyBurn, sup.unit)} / 天`}
+                      </strong>
+                    </td>
+                    <td>
+                      <strong>{formatQuotaValue(sup.latestBalance, sup.unit)}</strong>
+                    </td>
+                    <td>
+                      <div className="sup-fc-matrix-bar-cell">
+                        <div className="sup-fc-matrix-meta">
+                          <strong>{statusHeadline}</strong>
+                        </div>
+                        <progress className="sup-progress" max={100} value={barPct} data-health={barHealth} />
+                        <small>{statusSub}</small>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="ops-actions">
+                        <button
+                          type="button"
+                          className="admin-action sup-btn-sm"
+                          onClick={() => {
+                            setTargetScope(isFocused ? 'scope:all' : `supplier:${sup.id}`);
+                            setActiveSlotIdx(null);
+                          }}
+                        >
+                          {isFocused ? '看全局池' : '聚焦曲线'}
+                        </button>
+                        {belowStaticButPlenty && onOpenConfig && (
+                          <button
+                            type="button"
+                            className="admin-action sup-btn-sm"
+                            onClick={() => onOpenConfig(sup)}
+                          >
+                            调警戒线
+                          </button>
+                        )}
+                        {!isCyclic && proj.burnOnlyGapQuota > 0 && onQuickReplenish && (
+                          <button
+                            type="button"
+                            className="admin-action primary sup-btn-sm"
+                            onClick={() => onQuickReplenish(sup, {
+                              ...proj,
+                              recommendedTopupQuota: proj.burnOnlyGapQuota,
+                              recommendedTopupCashCurrency: proj.burnOnlyGapCashCurrency,
+                              growthMultiplier,
+                              targetBufferDays,
+                            })}
+                          >
+                            补齐 {targetBufferDays}d
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
 
       <Panel
         title="前端消耗驱动源头（近 7 天接入应用明细）"
@@ -4738,25 +5076,51 @@ function computeClientReplenishment(sup, {
   }
 
   let recommendedTopupQuota = 0;
+  let burnOnlyGapQuota = 0;
   if (latestBalance !== null && !isCyclicPct) {
     const targetSafeStock = Math.max(
       warnThreshold * 1.2,
       criticalThreshold + projectedDailyBurn * targetBufferDays,
     );
     recommendedTopupQuota = niceCeilAmount(Math.max(0, targetSafeStock - latestBalance));
+    burnOnlyGapQuota = projectedDailyBurn > 0.0001
+      ? niceCeilAmount(Math.max(0, projectedDailyBurn * targetBufferDays - latestBalance))
+      : 0;
   }
   const recommendedTopupCashCurrency = Math.round(recommendedTopupQuota * unitCostCurrency * 100) / 100;
+  const burnOnlyGapCashCurrency = Math.round(burnOnlyGapQuota * unitCostCurrency * 100) / 100;
+
+  const isDailyReset = sup.collectorType === 'aistudio_daily_quota';
+  const dailyCap = isDailyReset ? Math.max(1, Number(sup.dailyLimit || sup.collectorConfig?.dailyLimit || 20000)) : null;
 
   const forecastPoints = [];
   if (latestBalance !== null) {
     for (let d = 1; d <= 14; d++) {
-      forecastPoints.push({
-        dayOffset: d,
-        date: addDaysIsoDate(baseIso, d),
-        expectedBalance: Math.round(Math.max(0, latestBalance - projectedDailyBurn * d) * 100) / 100,
-        optimisticBalance: Math.round(Math.max(0, latestBalance - projectedDailyBurn * 0.8 * d) * 100) / 100,
-        conservativeBalance: Math.round(Math.max(0, latestBalance - projectedDailyBurn * 1.25 * d) * 100) / 100,
-      });
+      if (isDailyReset && dailyCap !== null) {
+        forecastPoints.push({
+          dayOffset: d,
+          date: addDaysIsoDate(baseIso, d),
+          expectedBalance: Math.round(Math.max(0, dailyCap - projectedDailyBurn) * 100) / 100,
+          optimisticBalance: Math.round(Math.max(0, dailyCap - projectedDailyBurn * 0.8) * 100) / 100,
+          conservativeBalance: Math.round(Math.max(0, dailyCap - projectedDailyBurn * 1.25) * 100) / 100,
+        });
+      } else if (sup.unit === '%') {
+        forecastPoints.push({
+          dayOffset: d,
+          date: addDaysIsoDate(baseIso, d),
+          expectedBalance: Math.round(latestBalance * 100) / 100,
+          optimisticBalance: Math.round(Math.min(100, latestBalance) * 100) / 100,
+          conservativeBalance: Math.round(Math.max(0, latestBalance) * 100) / 100,
+        });
+      } else {
+        forecastPoints.push({
+          dayOffset: d,
+          date: addDaysIsoDate(baseIso, d),
+          expectedBalance: Math.round(Math.max(0, latestBalance - projectedDailyBurn * d) * 100) / 100,
+          optimisticBalance: Math.round(Math.max(0, latestBalance - projectedDailyBurn * 0.8 * d) * 100) / 100,
+          conservativeBalance: Math.round(Math.max(0, latestBalance - projectedDailyBurn * 1.25 * d) * 100) / 100,
+        });
+      }
     }
   }
 
@@ -4770,8 +5134,28 @@ function computeClientReplenishment(sup, {
     recommendedOrderDate,
     recommendedTopupQuota,
     recommendedTopupCashCurrency,
+    burnOnlyGapQuota,
+    burnOnlyGapCashCurrency,
+    dailyCapacityUsagePct: isDailyReset && dailyCap ? Math.round((projectedDailyBurn / dailyCap) * 10000) / 100 : null,
     forecastPoints,
   };
+}
+
+function formatAxisTick(val, span) {
+  if (!Number.isFinite(val)) return '0';
+  if (Math.abs(val) >= 10000) return `${(val / 1000).toFixed(val >= 100000 ? 0 : 1)}k`;
+  if (span < 2) return val.toFixed(2);
+  if (span < 25) return val.toFixed(1);
+  return Math.round(val).toLocaleString('zh-CN');
+}
+
+function formatBarCallout(val) {
+  const n = Number(val) || 0;
+  if (n <= 0) return '';
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  if (n >= 100) return String(Math.round(n));
+  if (n >= 10) return n.toFixed(1);
+  return n.toFixed(2).replace(/\.?0+$/, '');
 }
 
 function SupplyDemandDualChart({
@@ -4779,6 +5163,8 @@ function SupplyDemandDualChart({
   currency,
   growthMultiplier,
   leadTimeDays,
+  zoomSupplyAxis = true,
+  onToggleZoomAxis,
   activeSlotIdx,
   onSelectSlot,
 }) {
@@ -4793,58 +5179,108 @@ function SupplyDemandDualChart({
       <div className="sup-fc-chart-wrap">
         <div className="sup-fc-chart-legend">
           <strong>{chartModel.title}</strong>
-          <span>提示：完成任一供货商首次余额校准或云财务凭据巡检后，此处即自动生成「过去 14 天实耗 + 未来 14 天库存衰减推演曲线」。</span>
+          <span>提示：完成任一供货商首次余额校准或云财务凭据巡检后，此处即自动生成「每日消耗趋势 + 后端供给衰减推演双图」。</span>
         </div>
       </div>
     );
   }
 
-  const W = 860;
-  const H = 250;
-  const padL = 58;
-  const padR = 24;
-  const padT = 26;
-  const padB = 32;
+  const W = 880;
+  const H1 = 185;
+  const H2 = 205;
+  const padL = 62;
+  const padR = 26;
+  const padT = 28;
+  const padB1 = 26;
+  const padB2 = 30;
   const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+  const plotH1 = H1 - padT - padB1;
+  const plotH2 = H2 - padT - padB2;
   const stepX = totalSlots > 1 ? plotW / (totalSlots - 1) : plotW;
-  const colW = Math.max(8, Math.min(22, stepX * 0.62));
-
-  const maxSupplyVal = Math.max(
-    1,
-    chartModel.warnLine || 0,
-    chartModel.critLine || 0,
-    ...hist.map((p) => Number(p.balance) || 0),
-    ...fut.map((p) => Number(p.optimisticBalance ?? p.balance) || 0),
-  ) * 1.12;
-
-  const maxDemandVal = Math.max(
-    1,
-    ...slots.map((p) => Math.max(Number(p.primaryDemand) || 0, Number(p.secondaryCost) || 0)),
-  );
-  const barMaxH = plotH * 0.34;
-
+  const colW = Math.max(9, Math.min(22, stepX * 0.64));
   const xOf = (idx) => Math.round((padL + idx * stepX) * 10) / 10;
-  const yOfSupply = (val) => {
-    const clamped = Math.max(0, Math.min(maxSupplyVal, Number(val) || 0));
-    return Math.round((padT + plotH - (clamped / maxSupplyVal) * plotH) * 10) / 10;
-  };
-  const hOfDemand = (val) => {
-    const clamped = Math.max(0, Number(val) || 0);
-    return Math.round(Math.min(barMaxH, (clamped / maxDemandVal) * barMaxH) * 10) / 10;
-  };
 
   const todayIdx = Math.max(0, histCount - 1);
   const todayX = xOf(todayIdx);
-  const baseY = padT + plotH;
 
-  const histPoints = hist
-    .map((p, idx) => (p.balance === null ? null : `${xOf(idx)},${yOfSupply(p.balance)}`))
-    .filter(Boolean)
+  // ---------- Pane 1: Dedicated Daily Consumption & 7d Moving Average ----------
+  const rawMaxDemand = Math.max(
+    0,
+    ...slots.map((p) => Math.max(Number(p.primaryDemand) || 0, Number(p.secondaryCost) || 0)),
+  );
+  const maxDemandVal = rawMaxDemand > 0 ? rawMaxDemand * 1.24 : 1;
+  const baseY1 = padT + plotH1;
+  const yOfDemand = (val) => {
+    const clamped = Math.max(0, Math.min(maxDemandVal, Number(val) || 0));
+    return Math.round((baseY1 - (clamped / maxDemandVal) * plotH1) * 10) / 10;
+  };
+  const hOfDemand = (val) => {
+    const clamped = Math.max(0, Math.min(maxDemandVal, Number(val) || 0));
+    return Math.round(((clamped / maxDemandVal) * plotH1) * 10) / 10;
+  };
+
+  // Compute 7-day rolling moving average across historical cost bars
+  const ma7Points = hist
+    .map((_, idx) => {
+      const win = hist.slice(Math.max(0, idx - 6), idx + 1);
+      const avg = win.reduce((acc, item) => acc + (Number(item.secondaryCost) || 0), 0) / Math.max(1, win.length);
+      return `${xOf(idx)},${yOfDemand(avg)}`;
+    })
     .join(' ');
 
+  const projBurnY = chartModel.projectedDailyBurn > 0 ? yOfDemand(chartModel.projectedDailyBurn) : null;
+
+  // ---------- Pane 2: Dedicated Supply Sufficiency & Adaptive-Zoom Decay ----------
+  const supplyValues = [
+    ...hist.map((p) => p.balance).filter((v) => v !== null && Number.isFinite(Number(v))).map(Number),
+    ...fut.flatMap((p) => [p.balance, p.optimisticBalance, p.conservativeBalance]).filter((v) => v !== null && Number.isFinite(Number(v))).map(Number),
+  ];
+  const dataMin = supplyValues.length > 0 ? Math.min(...supplyValues) : 0;
+  const dataMax = supplyValues.length > 0 ? Math.max(...supplyValues) : 1;
+  const rawSpan = Math.max(dataMax - dataMin, dataMax * 0.08, 1);
+
+  // Only expand Y-axis to include static critLine if it is reasonably near the actual balance range (prevents 10x oversized preset threshold from crushing curve flat!)
+  const critNearRange = chartModel.critLine > 0 && chartModel.critLine <= dataMax * 1.35;
+  const warnNearRange = chartModel.warnLine > 0 && chartModel.warnLine <= dataMax * 1.25;
+
+  let yMin2 = 0;
+  let yMax2 = Math.max(
+    1,
+    dataMax * 1.14,
+    critNearRange ? chartModel.critLine * 1.1 : 0,
+    warnNearRange ? chartModel.warnLine * 1.08 : 0,
+  );
+  if (zoomSupplyAxis && !chartModel.isCyclic && dataMin > rawSpan * 1.2) {
+    yMin2 = Math.max(0, Math.floor((dataMin - rawSpan * 0.35) * 10) / 10);
+    yMax2 = Math.ceil((dataMax + rawSpan * 0.32) * 10) / 10;
+    if (chartModel.critLine >= yMin2 * 0.85 && chartModel.critLine <= yMax2 * 1.15) {
+      yMin2 = Math.min(yMin2, chartModel.critLine * 0.9);
+      yMax2 = Math.max(yMax2, chartModel.critLine * 1.08);
+    }
+  }
+  const span2 = Math.max(0.01, yMax2 - yMin2);
+  const baseY2 = padT + plotH2;
+  const yOfSupply = (val) => {
+    const num = Number(val) || 0;
+    const clamped = Math.max(yMin2, Math.min(yMax2, num));
+    return Math.round((baseY2 - ((clamped - yMin2) / span2) * plotH2) * 10) / 10;
+  };
+
+  const validHistSupply = hist
+    .map((p, idx) => (p.balance === null ? null : { idx, x: xOf(idx), y: yOfSupply(p.balance), val: Number(p.balance) }))
+    .filter(Boolean);
+  const histPoints = validHistSupply.map((p) => `${p.x},${p.y}`).join(' ');
+  const histAreaPolygon = validHistSupply.length > 1
+    ? [
+        `${validHistSupply[0].x},${baseY2}`,
+        ...validHistSupply.map((p) => `${p.x},${p.y}`),
+        `${validHistSupply[validHistSupply.length - 1].x},${baseY2}`,
+      ].join(' ')
+    : '';
+
   const anchorBalance = hist[todayIdx]?.balance ?? chartModel.currentSupply ?? 0;
-  const anchorPoint = `${todayX},${yOfSupply(anchorBalance)}`;
+  const anchorY = yOfSupply(anchorBalance);
+  const anchorPoint = `${todayX},${anchorY}`;
 
   const projPolyline = fut.length > 0
     ? [anchorPoint, ...fut.map((p, i) => `${xOf(histCount + i)},${yOfSupply(p.balance)}`)].join(' ')
@@ -4861,205 +5297,339 @@ function SupplyDemandDualChart({
       ].join(' ')
     : '';
 
-  const warnY = chartModel.warnLine > 0 ? yOfSupply(chartModel.warnLine) : null;
-  const critY = chartModel.critLine > 0 ? yOfSupply(chartModel.critLine) : null;
+  const warnVisible = chartModel.warnLine >= yMin2 && chartModel.warnLine <= yMax2;
+  const critVisible = chartModel.critLine >= yMin2 && chartModel.critLine <= yMax2;
+  const warnY = warnVisible ? yOfSupply(chartModel.warnLine) : null;
+  const critY = critVisible ? yOfSupply(chartModel.critLine) : null;
+  const critAboveChart = chartModel.critLine > yMax2;
 
-  let orderLineX = null;
-  if (
-    chartModel.recommendedOrderInDays !== null
-    && chartModel.recommendedOrderInDays >= 0
-    && chartModel.recommendedOrderInDays <= 14
-    && fut.length > 0
-  ) {
-    orderLineX = Math.round((todayX + chartModel.recommendedOrderInDays * stepX) * 10) / 10;
-  }
+  const firstHistSupply = validHistSupply[0] || null;
+  const lastFutSupply = fut.length > 0
+    ? { x: xOf(histCount + fut.length - 1), y: yOfSupply(fut[fut.length - 1].balance), val: Number(fut[fut.length - 1].balance) }
+    : null;
 
   const inspectedIdx = activeSlotIdx !== null && slots[activeSlotIdx] ? activeSlotIdx : todayIdx;
   const inspected = slots[inspectedIdx];
 
   return (
     <div className="sup-fc-chart-wrap">
-      <div className="sup-fc-chart-legend">
-        <strong>{chartModel.title}</strong>
-        <div className="sup-fc-legend-items">
-          <span className="sup-fc-legend-item"><i className="sup-fc-swatch" data-kind="supply" />后端实测库存水位</span>
-          <span className="sup-fc-legend-item"><i className="sup-fc-swatch" data-kind="proj" />未来 14d 衰减推演 ({growthMultiplier.toFixed(1)}x 含波动带)</span>
-          <span className="sup-fc-legend-item">
-            <i className="sup-fc-swatch" data-kind="demand" />
-            {chartModel.mode === 'single' ? '每日前端实际/推演消耗量' : '前端日零售消耗 / 深色为上游采购实耗'}
-          </span>
-          <span className="sup-fc-legend-item"><i className="sup-fc-swatch" data-kind="trigger" />建议最晚补货线 (提前 {leadTimeDays}d)</span>
-          <span className="sup-fc-legend-item"><i className="sup-fc-swatch" data-kind="critical" />紧急断服红线</span>
+      <div className="sup-fc-pane-stack">
+        {/* ==================== PANE 1: DEDICATED CONSUMPTION TREND ==================== */}
+        <div className="sup-fc-pane">
+          <div className="sup-fc-pane-head">
+            <div className="sup-fc-pane-title">
+              <strong>① 每日消耗趋势与 7 日移动均线（单位：{chartModel.unit}/天）</strong>
+            </div>
+            <div className="sup-fc-legend-items">
+              <span className="sup-fc-legend-item">
+                <i className="sup-fc-swatch" data-kind="cost" />
+                {chartModel.mode === 'single' ? '当日实际消耗' : '上游采购实耗'}
+              </span>
+              {chartModel.mode === 'aggregate' && (
+                <span className="sup-fc-legend-item">
+                  <i className="sup-fc-swatch" data-kind="demand" />
+                  前端零售消耗
+                </span>
+              )}
+              <span className="sup-fc-legend-item">
+                <i className="sup-fc-swatch" data-kind="ma7" />
+                7日移动均线 (MA7)
+              </span>
+              <span className="sup-fc-legend-item">
+                <i className="sup-fc-swatch" data-kind="proj" />
+                未来推演日耗 ({growthMultiplier.toFixed(1)}x)
+              </span>
+            </div>
+          </div>
+
+          <svg
+            viewBox={`0 0 ${W} ${H1}`}
+            className="sup-fc-pane-svg"
+            role="img"
+            aria-label="近14天每日消耗趋势与7日均线图"
+          >
+            <rect x={padL} y={padT} width={Math.max(0, todayX - padL)} height={plotH1} className="sup-fc-zone-hist" />
+            <rect x={todayX} y={padT} width={Math.max(0, W - padR - todayX)} height={plotH1} className="sup-fc-zone-proj" />
+
+            {[0, 0.33, 0.67, 1].map((ratio) => {
+              const y = Math.round(padT + plotH1 * (1 - ratio));
+              const val = rawMaxDemand > 0 ? maxDemandVal * ratio : 0;
+              return (
+                <g key={`d-grid-${ratio}`}>
+                  <line x1={padL} y1={y} x2={W - padR} y2={y} className="sup-fc-grid-line" />
+                  <text x={padL - 6} y={y + 4} textAnchor="end" className="sup-fc-svg-label">
+                    {rawMaxDemand > 0 ? formatAxisTick(val, maxDemandVal) : '0'}
+                  </text>
+                </g>
+              );
+            })}
+
+            <text x={padL + 8} y={padT + 13} className="sup-fc-svg-label">
+              {rawMaxDemand > 0 ? '← 过去 14 天每日实耗（柱顶数字为当日实耗）' : '← 过去 14 天暂无消耗记录'}
+            </text>
+            <text x={todayX + 8} y={padT + 13} className="sup-fc-svg-badge">
+              推演日耗：{formatQuotaValue(chartModel.projectedDailyBurn, chartModel.unit)}/天 →
+            </text>
+
+            {slots.map((slot, idx) => {
+              const cx = xOf(idx);
+              const hPrimary = hOfDemand(slot.primaryDemand);
+              const hCost = hOfDemand(slot.secondaryCost);
+              const labelStr = !slot.isProjected ? formatBarCallout(slot.secondaryCost || slot.primaryDemand) : '';
+              if (slot.isProjected) {
+                return hCost > 0 ? (
+                  <rect
+                    key={`dbar-${slot.date}`}
+                    x={cx - colW * 0.34}
+                    y={baseY1 - hCost}
+                    width={colW * 0.68}
+                    height={Math.max(2, hCost)}
+                    className="sup-fc-bar-proj"
+                  />
+                ) : null;
+              }
+              return (
+                <g key={`dbar-${slot.date}`}>
+                  {chartModel.mode === 'aggregate' && hPrimary > 0 && (
+                    <rect
+                      x={cx - colW * 0.42}
+                      y={baseY1 - hPrimary}
+                      width={colW * 0.84}
+                      height={Math.max(2, hPrimary)}
+                      className="sup-fc-bar-retail"
+                    />
+                  )}
+                  {hCost > 0 && (
+                    <rect
+                      x={cx - colW * (chartModel.mode === 'aggregate' ? 0.26 : 0.38)}
+                      y={baseY1 - hCost}
+                      width={colW * (chartModel.mode === 'aggregate' ? 0.52 : 0.76)}
+                      height={Math.max(2.5, hCost)}
+                      className="sup-fc-bar-cost"
+                    />
+                  )}
+                  {labelStr && (
+                    <text
+                      x={cx}
+                      y={Math.max(padT + 11, baseY1 - Math.max(hCost, hPrimary) - 4)}
+                      textAnchor="middle"
+                      className="sup-fc-bar-val"
+                    >
+                      {labelStr}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+            {rawMaxDemand > 0 && ma7Points && <polyline points={ma7Points} className="sup-fc-ma-line" />}
+            {projBurnY !== null && fut.length > 0 && (
+              <line x1={todayX} y1={projBurnY} x2={W - padR} y2={projBurnY} className="sup-fc-proj-burn-line" />
+            )}
+            <line x1={todayX} y1={padT} x2={todayX} y2={baseY1} className="sup-fc-today-line" />
+
+            {slots.map((slot, idx) => {
+              const showLabel = idx === 0 || idx === todayIdx || idx === totalSlots - 1 || idx % 4 === 0;
+              if (!showLabel) return null;
+              return (
+                <text
+                  key={`dlbl-${slot.date}`}
+                  x={xOf(idx)}
+                  y={H1 - 7}
+                  textAnchor="middle"
+                  className={idx === todayIdx ? 'sup-fc-svg-badge' : 'sup-fc-svg-label'}
+                >
+                  {idx === todayIdx ? `今日(${slot.date.slice(5)})` : slot.date.slice(5)}
+                </text>
+              );
+            })}
+
+            {slots.map((slot, idx) => (
+              <rect
+                key={`dhit-${slot.date}-${idx}`}
+                x={xOf(idx) - stepX / 2}
+                y={padT}
+                width={stepX}
+                height={plotH1}
+                data-active={inspectedIdx === idx}
+                className="sup-fc-hit-col"
+                onMouseEnter={() => onSelectSlot(idx)}
+                onClick={() => onSelectSlot(idx)}
+              />
+            ))}
+          </svg>
+        </div>
+
+        {/* ==================== PANE 2: DEDICATED SUPPLY SUFFICIENCY & DECAY ==================== */}
+        <div className="sup-fc-pane">
+          <div className="sup-fc-pane-head">
+            <div className="sup-fc-pane-title">
+              <strong>② 后端可用供给水位与未来 14 天衰减推演 · {chartModel.title}</strong>
+            </div>
+            <div className="sup-fc-pane-stats">
+              {critAboveChart && (
+                <span className="sup-tag" data-tone="muted">
+                  注：预设固定红线 {formatQuotaValue(chartModel.critLine, chartModel.unit)} 高于当前余额（未压扁纵轴）
+                </span>
+              )}
+              {!chartModel.isCyclic && onToggleZoomAxis && (
+                <button
+                  type="button"
+                  className="sup-fc-preset-btn"
+                  aria-pressed={zoomSupplyAxis}
+                  onClick={onToggleZoomAxis}
+                >
+                  {zoomSupplyAxis ? '纵轴：自适应放大看斜率（点击切 0 基线）' : '纵轴：0 基线看余量总厚度（点击放大斜率）'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <svg
+            viewBox={`0 0 ${W} ${H2}`}
+            className="sup-fc-pane-svg"
+            role="img"
+            aria-label="前后端供需历史与未来14天补货推演图"
+          >
+            <rect x={padL} y={padT} width={Math.max(0, todayX - padL)} height={plotH2} className="sup-fc-zone-hist" />
+            <rect x={todayX} y={padT} width={Math.max(0, W - padR - todayX)} height={plotH2} className="sup-fc-zone-proj" />
+
+            {[0, 0.33, 0.67, 1].map((ratio) => {
+              const y = Math.round(padT + plotH2 * (1 - ratio));
+              const val = yMin2 + span2 * ratio;
+              return (
+                <g key={`s-grid-${ratio}`}>
+                  <line x1={padL} y1={y} x2={W - padR} y2={y} className="sup-fc-grid-line" />
+                  <text x={padL - 6} y={y + 4} textAnchor="end" className="sup-fc-svg-label">
+                    {formatAxisTick(val, span2)}
+                  </text>
+                </g>
+              );
+            })}
+
+            <text x={padL + 8} y={padT + 13} className="sup-fc-svg-label">
+              ← 过去 14 天可用水位变化
+            </text>
+            <text x={todayX + 8} y={padT + 13} className="sup-fc-svg-badge">
+              {chartModel.isCyclic
+                ? '未来 14 天周期自动满额恢复水准 →'
+                : `未来 14 天库存余量推演（${growthMultiplier.toFixed(1)}x 流速${chartModel.daysToExhaustion != null ? ` · 预计可撑 ${formatRunwayDays(chartModel.daysToExhaustion, { withApprox: false })}` : ''}）→`}
+            </text>
+
+            {warnY !== null && (
+              <line x1={padL} y1={warnY} x2={W - padR} y2={warnY} className="sup-fc-warn-line" />
+            )}
+            {critY !== null && (
+              <g>
+                <line x1={padL} y1={critY} x2={W - padR} y2={critY} className="sup-fc-crit-line" />
+                <text x={W - padR - 4} y={Math.max(padT + 12, critY - 4)} textAnchor="end" className="sup-fc-svg-crit-label">
+                  红线 {formatQuotaValue(chartModel.critLine, chartModel.unit)}
+                </text>
+              </g>
+            )}
+
+            {histAreaPolygon && <polygon points={histAreaPolygon} className="sup-fc-area-fill" />}
+            {bandPolygon && <polygon points={bandPolygon} className="sup-fc-band" />}
+            {histPoints && <polyline points={histPoints} className="sup-fc-hist-line" />}
+            {projPolyline && <polyline points={projPolyline} className="sup-fc-proj-line" />}
+
+            {hist.map((slot, idx) => (
+              slot.topupVal > 0 && slot.balance !== null ? (
+                <circle
+                  key={`topup-${slot.date}`}
+                  cx={xOf(idx)}
+                  cy={yOfSupply(slot.balance)}
+                  r="4.5"
+                  className="sup-fc-topup-dot"
+                />
+              ) : null
+            ))}
+
+            <line x1={todayX} y1={padT} x2={todayX} y2={baseY2} className="sup-fc-today-line" />
+
+            {/* Direct value callout dots at T-13, Today, and T+14 so balance delta is readable at a glance */}
+            {firstHistSupply && firstHistSupply.idx < todayIdx && (
+              <g>
+                <circle cx={firstHistSupply.x} cy={firstHistSupply.y} r="3.5" className="sup-chart-dot" />
+                <text x={firstHistSupply.x + 4} y={Math.max(padT + 24, firstHistSupply.y - 7)} textAnchor="start" className="sup-fc-point-val">
+                  {formatQuotaValue(firstHistSupply.val, chartModel.unit)}
+                </text>
+              </g>
+            )}
+
+            <circle cx={todayX} cy={anchorY} r="4.5" className="sup-fc-anchor-dot" />
+            <text x={todayX} y={Math.max(padT + 24, anchorY - 8)} textAnchor="middle" className="sup-fc-point-val">
+              今日 {formatQuotaValue(anchorBalance, chartModel.unit)}
+            </text>
+
+            {lastFutSupply && (
+              <g>
+                <circle cx={lastFutSupply.x} cy={lastFutSupply.y} r="3.8" className="sup-chart-dot" />
+                <text x={lastFutSupply.x - 4} y={Math.max(padT + 24, lastFutSupply.y - 7)} textAnchor="end" className="sup-fc-point-val">
+                  14d后 {formatQuotaValue(lastFutSupply.val, chartModel.unit)}
+                </text>
+              </g>
+            )}
+
+            {slots.map((slot, idx) => {
+              const showLabel = idx === 0 || idx === todayIdx || idx === totalSlots - 1 || idx % 4 === 0;
+              if (!showLabel) return null;
+              return (
+                <text
+                  key={`slbl-${slot.date}`}
+                  x={xOf(idx)}
+                  y={H2 - 8}
+                  textAnchor="middle"
+                  className={idx === todayIdx ? 'sup-fc-svg-badge' : 'sup-fc-svg-label'}
+                >
+                  {idx === todayIdx ? `今日(${slot.date.slice(5)})` : slot.date.slice(5)}
+                </text>
+              );
+            })}
+
+            {slots.map((slot, idx) => (
+              <rect
+                key={`shit-${slot.date}-${idx}`}
+                x={xOf(idx) - stepX / 2}
+                y={padT}
+                width={stepX}
+                height={plotH2}
+                data-active={inspectedIdx === idx}
+                className="sup-fc-hit-col"
+                onMouseEnter={() => onSelectSlot(idx)}
+                onClick={() => onSelectSlot(idx)}
+              />
+            ))}
+          </svg>
         </div>
       </div>
-
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="sup-fc-svg"
-        role="img"
-        aria-label="前后端供需历史与未来14天补货推演图"
-      >
-        <rect x={padL} y={padT} width={Math.max(0, todayX - padL)} height={plotH} className="sup-fc-zone-hist" />
-        <rect x={todayX} y={padT} width={Math.max(0, W - padR - todayX)} height={plotH} className="sup-fc-zone-proj" />
-
-        {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-          const y = Math.round(padT + plotH * (1 - ratio));
-          const val = Math.round(maxSupplyVal * ratio);
-          return (
-            <g key={ratio}>
-              <line x1={padL} y1={y} x2={W - padR} y2={y} className="sup-fc-grid-line" />
-              <text x={padL - 6} y={y + 4} textAnchor="end" className="sup-fc-svg-label">
-                {val >= 10000 ? `${(val / 1000).toFixed(0)}k` : val.toLocaleString('zh-CN')}
-              </text>
-            </g>
-          );
-        })}
-
-        <text x={padL + 8} y={padT + 14} className="sup-fc-svg-label">← 过去 14 天实测（前端消耗 &amp; 后端水位）</text>
-        <text x={todayX + 8} y={padT + 14} className="sup-fc-svg-badge">今日起未来 14 天动态推演（{growthMultiplier.toFixed(1)}x 流速）→</text>
-
-        {warnY !== null && (
-          <line x1={padL} y1={warnY} x2={W - padR} y2={warnY} className="sup-fc-warn-line" />
-        )}
-        {critY !== null && (
-          <g>
-            <line x1={padL} y1={critY} x2={W - padR} y2={critY} className="sup-fc-crit-line" />
-            <text x={W - padR - 4} y={Math.max(padT + 12, critY - 4)} textAnchor="end" className="sup-fc-svg-crit-label">
-              紧急红线 {formatQuotaValue(chartModel.critLine, chartModel.unit)}
-            </text>
-          </g>
-        )}
-
-        {slots.map((slot, idx) => {
-          const cx = xOf(idx);
-          const hPrimary = hOfDemand(slot.primaryDemand);
-          const hCost = hOfDemand(slot.secondaryCost);
-          if (slot.isProjected) {
-            return hCost > 0 ? (
-              <rect
-                key={`bar-${slot.date}`}
-                x={cx - colW * 0.35}
-                y={baseY - hCost}
-                width={colW * 0.7}
-                height={hCost}
-                className="sup-fc-bar-proj"
-              />
-            ) : null;
-          }
-          return (
-            <g key={`bar-${slot.date}`}>
-              {hPrimary > 0 && (
-                <rect
-                  x={cx - colW * 0.42}
-                  y={baseY - hPrimary}
-                  width={colW * 0.84}
-                  height={hPrimary}
-                  className="sup-fc-bar-retail"
-                />
-              )}
-              {chartModel.mode === 'aggregate' && hCost > 0 && (
-                <rect
-                  x={cx - colW * 0.24}
-                  y={baseY - hCost}
-                  width={colW * 0.48}
-                  height={hCost}
-                  className="sup-fc-bar-cost"
-                />
-              )}
-            </g>
-          );
-        })}
-
-        {bandPolygon && <polygon points={bandPolygon} className="sup-fc-band" />}
-        {histPoints && <polyline points={histPoints} className="sup-fc-hist-line" />}
-        {projPolyline && <polyline points={projPolyline} className="sup-fc-proj-line" />}
-
-        {hist.map((slot, idx) => (
-          slot.topupVal > 0 && slot.balance !== null ? (
-            <circle
-              key={`topup-${slot.date}`}
-              cx={xOf(idx)}
-              cy={yOfSupply(slot.balance)}
-              r="4.5"
-              className="sup-fc-topup-dot"
-            />
-          ) : null
-        ))}
-
-        <line x1={todayX} y1={padT} x2={todayX} y2={baseY} className="sup-fc-today-line" />
-        <circle cx={todayX} cy={yOfSupply(anchorBalance)} r="4.5" className="sup-fc-anchor-dot" />
-
-        {orderLineX !== null && (
-          <g>
-            <line x1={orderLineX} y1={padT + 18} x2={orderLineX} y2={baseY} className="sup-fc-order-line" />
-            <text
-              x={orderLineX > W - 150 ? orderLineX - 6 : orderLineX + 6}
-              y={padT + 28}
-              textAnchor={orderLineX > W - 150 ? 'end' : 'start'}
-              className="sup-fc-svg-order-label"
-            >
-              ⚡ 建议补货点 ({chartModel.recommendedOrderDate?.slice(5)})
-            </text>
-          </g>
-        )}
-
-        {slots.map((slot, idx) => {
-          const showLabel = idx === 0 || idx === todayIdx || idx === totalSlots - 1 || idx % 4 === 0;
-          if (!showLabel) return null;
-          return (
-            <text
-              key={`lbl-${slot.date}`}
-              x={xOf(idx)}
-              y={H - 10}
-              textAnchor="middle"
-              className={idx === todayIdx ? 'sup-fc-svg-badge' : 'sup-fc-svg-label'}
-            >
-              {idx === todayIdx ? `今日(${slot.date.slice(5)})` : slot.date.slice(5)}
-            </text>
-          );
-        })}
-
-        {slots.map((slot, idx) => (
-          <rect
-            key={`hit-${slot.date}-${idx}`}
-            x={xOf(idx) - stepX / 2}
-            y={padT}
-            width={stepX}
-            height={plotH}
-            data-active={inspectedIdx === idx}
-            className="sup-fc-hit-col"
-            onMouseEnter={() => onSelectSlot(idx)}
-            onClick={() => onSelectSlot(idx)}
-          />
-        ))}
-      </svg>
 
       {inspected && (
         <div className="sup-fc-inspector" aria-live="polite">
           <strong>
             {inspected.isProjected
-              ? `推演切片 · ${inspected.date}（T+${inspected.dayOffset} 天，按 ${growthMultiplier.toFixed(1)}x 流量）`
-              : `实测切片 · ${inspected.date}${inspectedIdx === todayIdx ? '（今日当前）' : ''}`}
+              ? `联动切片 · ${inspected.date}（T+${inspected.dayOffset} 天，按 ${growthMultiplier.toFixed(1)}x 流量）`
+              : `联动切片 · ${inspected.date}${inspectedIdx === todayIdx ? '（今日当前）' : ''}`}
           </strong>
           <div className="sup-fc-inspector-vals">
             {inspected.isProjected ? (
               <>
-                <span>预计剩余库存：<strong>{formatQuotaValue(inspected.balance, chartModel.unit)}</strong></span>
+                <span>预计剩余供给：<strong>{formatQuotaValue(inspected.balance, chartModel.unit)}</strong></span>
                 <span>保守高耗下限：{formatQuotaValue(inspected.conservativeBalance, chartModel.unit)}</span>
                 <span>乐观低耗上限：{formatQuotaValue(inspected.optimisticBalance, chartModel.unit)}</span>
                 <span>推演日耗：{formatQuotaValue(inspected.secondaryCost, chartModel.unit)}/天</span>
               </>
             ) : (
               <>
-                <span>当日库存水位：<strong>{formatQuotaValue(inspected.balance, chartModel.unit)}</strong></span>
+                <span>当日可用水位：<strong>{formatQuotaValue(inspected.balance, chartModel.unit)}</strong></span>
                 {chartModel.mode === 'aggregate' ? (
                   <>
-                    <span>前端积分消耗：{Math.round(inspected.frontendCredits || 0).toLocaleString('zh-CN')} 积分（零售 {formatMoney(Math.round((inspected.primaryDemand || 0) * 100), currency)}）</span>
-                    <span>上游实扣成本：{formatMoney(Math.round((inspected.secondaryCost || 0) * 100), currency)}</span>
+                    <span>上游实扣成本：<strong>{formatMoney(Math.round((inspected.secondaryCost || 0) * 100), currency)}</strong></span>
+                    <span>前端用户消耗：{Math.round(inspected.frontendCredits || 0).toLocaleString('zh-CN')} 积分（零售 {formatMoney(Math.round((inspected.primaryDemand || 0) * 100), currency)}）</span>
                   </>
                 ) : (
                   <>
-                    <span>当日上游实耗：{formatQuotaValue(inspected.primaryDemand, chartModel.unit)}</span>
+                    <span>当日上游实耗：<strong>{formatQuotaValue(inspected.primaryDemand, chartModel.unit)}</strong></span>
                     <span>对应前端积分：{Math.round(inspected.frontendCredits || 0).toLocaleString('zh-CN')} 积分</span>
                   </>
                 )}

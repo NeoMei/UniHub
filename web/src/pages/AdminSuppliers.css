@@ -1910,3 +1910,202 @@
   background: #fffcf4;
   color: #6e4509;
 }
+
+/* ==================== Overhauled Forecast Verdict, Dual-Pane Charts & Sufficiency Matrix ==================== */
+.sup-fc-verdict {
+  border-radius: 10px;
+  border: 1px solid #c6e3d2;
+  border-left: 4px solid #187a41;
+  background: #f2fbf6;
+  padding: .75rem .95rem;
+  display: grid;
+  gap: .28rem;
+}
+
+.sup-fc-verdict[data-tone="warning"] {
+  border-color: #ebd2a4;
+  border-left-color: #c26a00;
+  background: #fffaf0;
+}
+
+.sup-fc-verdict[data-tone="critical"] {
+  border-color: #eebcb9;
+  border-left-color: #c63631;
+  background: #fdf3f2;
+}
+
+.sup-fc-verdict-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .55rem;
+}
+
+.sup-fc-verdict-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: .14rem .58rem;
+  font-size: .72rem;
+  font-weight: 700;
+  background: #187a41;
+  color: #fff;
+}
+
+.sup-fc-verdict[data-tone="warning"] .sup-fc-verdict-badge {
+  background: #c26a00;
+}
+
+.sup-fc-verdict[data-tone="critical"] .sup-fc-verdict-badge {
+  background: #c63631;
+}
+
+.sup-fc-verdict-main {
+  font-size: .86rem;
+  font-weight: 680;
+  color: #142b35;
+}
+
+.sup-fc-verdict-note {
+  font-size: .75rem;
+  color: #46606b;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.sup-fc-trend-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: .1rem .48rem;
+  font-size: .71rem;
+  font-weight: 650;
+  background: #e9f2f5;
+  color: #2c4a57;
+  margin-left: .4rem;
+  vertical-align: middle;
+}
+
+.sup-fc-trend-pill[data-tone="up"] {
+  background: #fff3e0;
+  color: #a65100;
+}
+
+.sup-fc-trend-pill[data-tone="down"] {
+  background: #eaf7ef;
+  color: #176c3a;
+}
+
+.sup-fc-pane-stack {
+  display: grid;
+  gap: .75rem;
+}
+
+.sup-fc-pane {
+  border: 1px solid #d9e6ea;
+  border-radius: 10px;
+  background: #fff;
+  padding: .75rem .9rem;
+  display: grid;
+  gap: .45rem;
+}
+
+.sup-fc-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.sup-fc-pane-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+  font-size: .82rem;
+  color: #142b35;
+}
+
+.sup-fc-pane-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .55rem;
+  font-size: .73rem;
+  color: #4a6470;
+}
+
+.sup-fc-pane-svg {
+  width: 100%;
+  height: 13.5rem;
+  display: block;
+}
+
+.sup-fc-ma-line {
+  fill: none;
+  stroke: #d97706;
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.sup-fc-proj-burn-line {
+  stroke: #2563eb;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+}
+
+.sup-fc-area-fill {
+  fill: #087f8c16;
+  stroke: none;
+}
+
+.sup-fc-bar-val {
+  fill: #1e3a8a;
+  font-size: 9.8px;
+  font-weight: 650;
+}
+
+.sup-fc-point-val {
+  fill: #0b4f57;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.sup-fc-swatch[data-kind="ma7"] {
+  background: #d97706;
+}
+
+.sup-fc-matrix-bar-cell {
+  min-width: 15rem;
+  display: grid;
+  gap: .26rem;
+}
+
+.sup-fc-matrix-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  font-size: .73rem;
+  color: #48626e;
+}
+
+.sup-fc-name-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  color: #0b5d69;
+  font-weight: 700;
+  font-size: .83rem;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sup-fc-name-btn:hover {
+  color: #063d46;
+}
