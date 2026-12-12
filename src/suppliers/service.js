@@ -178,6 +178,7 @@ export function mapSupplierRow(row, now = new Date(), gatewayCtx = {}) {
     supportsApiCalibration: cap.supportsApiCalibration,
     autoCalibrateReady: cap.autoCalibrateReady,
     autoCalibrateHint: cap.autoCalibrateHint,
+    connectionTarget: describeCollectorConnectionTarget(row.collector_type, row.collector_config_json ?? {}, gatewayCtx),
     subjectNote: row.subject_note || '',
     rechargeUrl: row.recharge_url || '',
     warnThreshold: toNum(row.warn_threshold, 0),
@@ -1534,6 +1535,537 @@ export async function autoCalibrateSuppliers(pool, options = {}) {
     calibrateMode: true,
     refreshGatewayBalances: true,
   });
+}
+
+export function describeCollectorConnectionTarget(collectorType, cfg = {}, { apiRouterAdminConfig = {}, routerAdminConfig = {} } = {}) {
+  switch (collectorType) {
+    case 'aliyun_bss': {
+      const ep = String(cfg.endpoint || 'https://business.aliyuncs.com').replace('://bssopenapi.aliyuncs.com', '://business.aliyuncs.com');
+      return {
+        connectedToExternalPlatform: true,
+        method: 'POST',
+        endpointUrl: ep,
+        authProtocol: '阿里云 RAM AccessKey HMAC-SHA1 RPC 签名 (Action=QueryAccountBalance)',
+      };
+    }
+    case 'volcengine_billing':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'GET',
+        endpointUrl: `${String(cfg.endpoint || 'https://open.volcengineapi.com').replace(/\/+$/, '')}/?Action=QueryBalanceAcct&Version=2022-01-01`,
+        authProtocol: '火山引擎 IAM V4 HMAC-SHA256 签名',
+      };
+    case 'tencent_billing':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'POST',
+        endpointUrl: cfg.endpoint || 'https://billing.tencentcloudapi.com',
+        authProtocol: '腾讯云 TC3-HMAC-SHA256 (Action=DescribeAccountBalance)',
+      };
+    case 'baidu_bce_billing':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'POST',
+        endpointUrl: `${String(cfg.endpoint || 'https://billing.baidubce.com').replace(/\/+$/, '')}/v1/finance/cash/balance`,
+        authProtocol: '百度智能云 BCE-AUTH-V1 签名（仅企业云现金池，不含 AI Studio 页数）',
+      };
+    case 'deepseek_official':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'GET',
+        endpointUrl: cfg.endpoint || 'https://api.deepseek.com/user/balance',
+        authProtocol: 'Authorization: Bearer <DeepSeek API Key>',
+      };
+    case 'moonshot_official':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'GET',
+        endpointUrl: `${String(cfg.codingBaseUrl || 'https://api.kimi.com/coding/v1').replace(/\/+$/, '')}/usages (+ /me) 或 ${cfg.endpoint || 'https://api.moonshot.cn/v1/users/me/balance'}`,
+        authProtocol: 'Authorization: Bearer <sk-kimi-... Coding Plan Key 或 Moonshot Key>',
+      };
+    case 'zhipu_official':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'GET',
+        endpointUrl: cfg.endpoint || 'https://open.bigmodel.cn/api/monitor/usage/quota/limit',
+        authProtocol: 'Authorization: Bearer <智谱 BigModel / GLM Coding Plan API Key>',
+      };
+    case 'openrouter_official':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'GET',
+        endpointUrl: cfg.endpoint || 'https://openrouter.ai/api/v1/credits',
+        authProtocol: 'Authorization: Bearer <OpenRouter API Key>',
+      };
+    case 'apirouter_admin':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'GET',
+        endpointUrl: `${String(cfg.baseUrl || apiRouterAdminConfig?.baseUrl || apiRouterAdminConfig?.statusBaseUrl || '内部 APIRouter').replace(/\/+$/, '')}/api/admin/overview (providerId=${cfg.providerId || 'shibo'})`,
+        authProtocol: '内部 APIRouter 管理鉴权 → 代理调用上游实测余量探针（如世舶 /bid/account/resources）',
+      };
+    case 'llmrouter_pat':
+      return {
+        connectedToExternalPlatform: true,
+        method: 'GET',
+        endpointUrl: `${String(cfg.baseUrl || routerAdminConfig?.statusBaseUrl || routerAdminConfig?.baseUrl || '内部 LLMRouter').replace(/\/+$/, '')}/api/channel/`,
+        authProtocol: 'LLMRouter 只读运维 PAT 同步网关渠道余额',
+      };
+    case 'custom_http_probe':
+      return {
+        connectedToExternalPlatform: Boolean(cfg.url),
+        method: cfg.method || 'GET',
+        endpointUrl: cfg.url || '待填写供应商余额探测 HTTPS URL',
+        authProtocol: `${cfg.authHeader || 'Authorization'}: ${cfg.authPrefix ?? 'Bearer '}<API Key>`,
+      };
+    case 'subscription_watch':
+      return {
+        connectedToExternalPlatform: false,
+        method: 'LOCAL',
+        endpointUrl: '无外部供货商查账连接（仅监控本地配置的套餐到期日与网关渠道存活状态）',
+        authProtocol: '无需外部查账密钥',
+      };
+    case 'ledger_deduction':
+    default:
+      return {
+        connectedToExternalPlatform: false,
+        method: 'LOCAL',
+        endpointUrl: '无外部供货商查账连接（仅统计 UniHub 本地 credit_holds 已结算账单扣减锚点）',
+        authProtocol: '无需外部查账密钥（上游未开放余量查询 API）',
+      };
+  }
+}
+
+export async function testSupplierConnection(pool, {
+  supplierId,
+  sessionKey,
+  input = {},
+  routerAdminConfig = {},
+  apiRouterAdminConfig = {},
+  operatorSubject = '',
+  allowLoopbackProbes = false,
+  fetchImpl = fetch,
+  now = new Date(),
+} = {}) {
+  if (!isUuid(supplierId)) throw new BillingError('invalid_supplier_id', 400);
+  const { rows: [row] } = await pool.query('SELECT * FROM supplier_accounts WHERE id = $1', [supplierId]);
+  if (!row) throw new BillingError('supplier_not_found', 404);
+
+  const collectorType = input.collectorType || row.collector_type;
+  const cfg = {
+    ...(row.collector_config_json ?? {}),
+    ...(input.collectorConfig && typeof input.collectorConfig === 'object' ? input.collectorConfig : {}),
+  };
+  const targetMeta = describeCollectorConnectionTarget(collectorType, cfg, { apiRouterAdminConfig, routerAdminConfig });
+
+  let creds = null;
+  let credentialsSource = '尚未挂载外部密钥';
+  const inputCreds = input.credentials && typeof input.credentials === 'object' && Object.keys(input.credentials).length > 0
+    ? input.credentials
+    : null;
+  if (inputCreds) {
+    validateSupplierCredentialsInput(collectorType, inputCreds);
+    creds = inputCreds;
+    credentialsSource = `本次表单新填凭据（${buildCredentialsHint(collectorType, inputCreds)}）`;
+  } else if (row.encrypted_credentials && sessionKey) {
+    creds = unsealSupplierSecret(sessionKey, row.encrypted_credentials);
+    credentialsSource = `已加密保存凭据（${row.credentials_hint || '已挂载'}）`;
+  }
+
+  const startedAt = Date.now();
+  try {
+    switch (collectorType) {
+      case 'aliyun_bss': {
+        if (!creds?.accessKeyId || !creds?.accessKeySecret) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未配置阿里云只读财务 AccessKeyId 与 AccessKeySecret，无法连接阿里云费用中心。',
+          };
+        }
+        const res = await queryAliyunBssBalance({
+          accessKeyId: creds.accessKeyId,
+          accessKeySecret: creds.accessKeySecret,
+          endpoint: cfg.endpoint || 'https://business.aliyuncs.com',
+          queryResourcePackages: cfg.queryResourcePackages !== false,
+          fetchImpl,
+          now,
+        });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: res.unit || row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'volcengine_billing': {
+        if (!creds?.accessKeyId || !creds?.accessKeySecret) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未配置火山引擎 IAM 只读财务 AccessKeyId 与 SecretAccessKey，无法连接火山账单网关。',
+          };
+        }
+        const res = await queryVolcengineBillingBalance({
+          accessKeyId: creds.accessKeyId,
+          accessKeySecret: creds.accessKeySecret,
+          endpoint: cfg.endpoint || 'https://open.volcengineapi.com',
+          region: cfg.region || 'cn-beijing',
+          fetchImpl,
+          now,
+        });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: res.unit || row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'tencent_billing': {
+        if (!(creds?.secretId || creds?.accessKeyId) || !(creds?.secretKey || creds?.accessKeySecret)) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未配置腾讯云 CAM SecretId / SecretKey。',
+          };
+        }
+        const res = await queryTencentBillingBalance({ ...creds, endpoint: cfg.endpoint, fetchImpl, now });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: res.unit || row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'baidu_bce_billing': {
+        if (!creds?.accessKeyId || !creds?.accessKeySecret) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未配置百度智能云 BCE AccessKey / SecretKey（注：仅适用于企业云现金池，不可查 AI Studio 页数）。',
+          };
+        }
+        const res = await queryBaiduBceBalance({ ...creds, endpoint: cfg.endpoint, fetchImpl, now });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: res.unit || row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'deepseek_official': {
+        if (!creds?.apiKey) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未配置 DeepSeek 官方 API Key。',
+          };
+        }
+        const res = await queryDeepSeekOfficialBalance({
+          apiKey: creds.apiKey,
+          endpoint: cfg.endpoint || 'https://api.deepseek.com/user/balance',
+          preferredCurrency: row.unit || 'CNY',
+          fetchImpl,
+        });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: res.unit || row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'moonshot_official': {
+        if (!creds?.apiKey) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未配置 Kimi Coding Plan (sk-kimi-...) 或 Moonshot 开放平台 API Key。',
+          };
+        }
+        const res = await queryMoonshotOfficialBalance({
+          apiKey: creds.apiKey,
+          endpoint: cfg.endpoint || 'https://api.moonshot.cn/v1/users/me/balance',
+          codingBaseUrl: cfg.codingBaseUrl || 'https://api.kimi.com/coding/v1',
+          fetchImpl,
+        });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: res.unit || row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'zhipu_official': {
+        if (!creds?.apiKey) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未配置智谱 BigModel / GLM Coding Plan API Key。',
+          };
+        }
+        const res = await queryZhipuOfficialQuota({
+          apiKey: creds.apiKey,
+          endpoint: cfg.endpoint || 'https://open.bigmodel.cn/api/monitor/usage/quota/limit',
+          fetchImpl,
+        });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: res.unit || row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'openrouter_official': {
+        if (!creds?.apiKey) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未配置 OpenRouter API Key。',
+          };
+        }
+        const res = await queryOpenRouterOfficialBalance({
+          apiKey: creds.apiKey,
+          endpoint: cfg.endpoint || 'https://openrouter.ai/api/v1/credits',
+          fetchImpl,
+        });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: res.unit || row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'custom_http_probe': {
+        if (!cfg.url) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource,
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '尚未填写自定义余额探测 HTTPS URL。',
+          };
+        }
+        const res = await queryCustomHttpProbeBalance({
+          config: cfg,
+          credentials: creds || {},
+          allowLoopback: allowLoopbackProbes,
+          fetchImpl,
+        });
+        return {
+          ok: true,
+          ...targetMeta,
+          credentialsSource,
+          latencyMs: Date.now() - startedAt,
+          balance: res.balance,
+          unit: row.unit,
+          verifiedReceipt: res.extra,
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+      case 'apirouter_admin': {
+        const apirBaseUrl = cfg.baseUrl || apiRouterAdminConfig?.baseUrl || apiRouterAdminConfig?.statusBaseUrl || '';
+        if (!apirBaseUrl) {
+          return {
+            ok: false,
+            ...targetMeta,
+            connectedToExternalPlatform: false,
+            credentialsSource: '未配置 APIRouter 内部管理地址',
+            latencyMs: 0,
+            balance: null,
+            unit: row.unit,
+            verifiedReceipt: null,
+            error: '当前环境未配置 APIROUTER_ADMIN_URL。',
+          };
+        }
+        const snap = await fetchApiRouterProvidersSnapshot({
+          baseUrl: apirBaseUrl,
+          adminToken: creds?.adminToken || apiRouterAdminConfig?.token || '',
+          operatorSubject: operatorSubject || 'unihub-monitor',
+          refreshQuotas: true,
+          fetchImpl,
+        });
+        const targetProvId = String(cfg.providerId || 'shibo').toLowerCase();
+        const provKeys = snap.keys.filter((k) => String(k.providerId || '').toLowerCase() === targetProvId);
+        let quotaSum = 0;
+        let totalPkgSum = 0;
+        let quotaFound = 0;
+        for (const pk of provKeys) {
+          const extracted = extractNumericRemainingFromQuotaJson(pk.remainingQuota, cfg.quotaJsonPath || '');
+          if (extracted !== null && pk.status !== 'disabled') {
+            quotaSum += extracted;
+            quotaFound++;
+            totalPkgSum += toNum(pk.remainingQuota?.packageTotalQuota, 0);
+          }
+        }
+        return {
+          ok: quotaFound > 0,
+          ...targetMeta,
+          credentialsSource: `APIRouter 网关已托管 ${provKeys.length} 把「${targetProvId}」上游密钥`,
+          latencyMs: Date.now() - startedAt,
+          balance: quotaFound > 0 ? quotaSum : null,
+          unit: row.unit,
+          verifiedReceipt: {
+            providerId: targetProvId,
+            activeKeysCount: provKeys.length,
+            packageRemainingQuota: quotaSum,
+            packageTotalQuota: totalPkgSum || null,
+            keys: provKeys.map((k) => ({
+              label: k.label || k.id,
+              status: k.status,
+              remainingQuota: k.remainingQuota,
+            })),
+          },
+          checkedAt: new Date().toISOString(),
+          error: quotaFound > 0 ? null : `在 APIRouter 中未找到 providerId="${targetProvId}" 的有效配额回执。`,
+        };
+      }
+      case 'ledger_deduction':
+      case 'subscription_watch':
+      default: {
+        const sevenDaysAgo = new Date(now.getTime() - 7 * 86_400_000);
+        const { rows: holdRows } = await pool.query(
+          `SELECT pricing_snapshot, official_amount_json, base_amount_json, actual_usage_json, settled_at
+           FROM credit_holds WHERE status = 'settled' AND settled_at >= $1`,
+          [sevenDaysAgo],
+        );
+        const metricIsQty = row.quota_kind === 'unit_pack' || cfg.deductionMetric === 'usage_qty';
+        let matchedCount = 0;
+        let matchedSum = 0;
+        for (const rawHold of holdRows) {
+          if (!matchHoldToSupplier(rawHold, cfg, row.slug)) continue;
+          matchedCount++;
+          const qty = toNum(rawHold.actual_usage_json?.qty ?? rawHold.official_amount_json?.actualQty, 1);
+          const cost = toNum(rawHold.official_amount_json?.amount ?? rawHold.base_amount_json?.amount, 0);
+          matchedSum += metricIsQty ? qty : cost;
+        }
+        return {
+          ok: true,
+          ...targetMeta,
+          connectedToExternalPlatform: false,
+          credentialsSource: '无外部连接（无需挂载供货商密钥）',
+          latencyMs: Date.now() - startedAt,
+          balance: row.latest_balance == null ? null : toNum(row.latest_balance, null),
+          unit: row.unit,
+          verifiedReceipt: {
+            mode: 'local_unihub_ledger_only',
+            statement: '此模式不连接外部供货商平台，仅根据本地已结算账单扣减手工录入的初始余量锚点',
+            matchedRouteIds: cfg.routeIds || [],
+            matchedRoutePrefixes: cfg.routePrefixes || [],
+            matchedModelIds: cfg.modelIds || [],
+            settledRequestsLast7d: matchedCount,
+            settledUsageLast7d: `${round4(matchedSum)} ${row.unit}`,
+          },
+          checkedAt: new Date().toISOString(),
+          error: null,
+        };
+      }
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      ...targetMeta,
+      credentialsSource,
+      latencyMs: Date.now() - startedAt,
+      balance: null,
+      unit: row.unit,
+      verifiedReceipt: null,
+      checkedAt: new Date().toISOString(),
+      error: String(err?.message || err).slice(0, 320),
+    };
+  }
 }
 
 export async function readSuppliersDashboard(pool, {

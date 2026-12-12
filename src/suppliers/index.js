@@ -15,6 +15,7 @@ import {
   resetSupplierBalance,
   runSupplierMonitoringCycle,
   sendTestSupplierAlertEmail,
+  testSupplierConnection,
   updateSupplierAccount,
   updateSupplierAlertSettings,
   updateSupplierTopupInvoice,
@@ -159,6 +160,24 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
         apiRouterAdminConfig,
       });
       return { supplier };
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/:supplierId/test-connection', jsonWrite, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      return await testSupplierConnection(pool, {
+        supplierId: request.params.supplierId,
+        sessionKey,
+        input: request.body ?? {},
+        routerAdminConfig,
+        apiRouterAdminConfig,
+        operatorSubject: request.auth.subject,
+        allowLoopbackProbes,
+        fetchImpl: supplierFetchImpl,
+      });
     } catch (error) {
       return sendBillingError(reply, error);
     }
