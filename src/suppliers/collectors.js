@@ -89,7 +89,7 @@ export function validateProbeUrl(rawUrl, { allowLoopback = false } = {}) {
 export async function queryAliyunBssBalance({
   accessKeyId,
   accessKeySecret,
-  endpoint = 'https://bssopenapi.aliyuncs.com',
+  endpoint = 'https://business.aliyuncs.com',
   queryResourcePackages = true,
   fetchImpl = fetch,
   now = new Date(),
@@ -97,6 +97,8 @@ export async function queryAliyunBssBalance({
   if (!accessKeyId || !accessKeySecret) {
     throw new Error('missing_aliyun_bss_credentials');
   }
+  const effectiveEndpoint = String(endpoint || 'https://business.aliyuncs.com')
+    .replace('://bssopenapi.aliyuncs.com', '://business.aliyuncs.com');
 
   async function callRpc(action, extraParams = {}) {
     const params = {
@@ -118,7 +120,7 @@ export async function queryAliyunBssBalance({
     const signature = createHmac('sha1', `${accessKeySecret}&`).update(stringToSign, 'utf8').digest('base64');
     const body = `${canonicalized}&Signature=${rfc3986Encode(signature)}`;
 
-    const base = endpoint.replace(/\/+$/, '');
+    const base = effectiveEndpoint.replace(/\/+$/, '');
     const resp = await fetchImpl(`${base}/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

@@ -77,7 +77,7 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
         input: request.body ?? {},
       });
       let calibrationReport = null;
-      if (request.body?.autoCalibrate === true) {
+      if (request.body?.autoCalibrate === true && request.body?.clearCredentials !== true) {
         const calRes = await autoCalibrateSuppliers(pool, {
           region,
           currency,
@@ -112,7 +112,7 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
         input: request.body ?? {},
       });
       let calibrationReport = null;
-      if (request.body?.autoCalibrate === true) {
+      if (request.body?.autoCalibrate === true && request.body?.clearCredentials !== true) {
         const calRes = await autoCalibrateSuppliers(pool, {
           region,
           currency,
