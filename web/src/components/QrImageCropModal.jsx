@@ -6,7 +6,6 @@ import {
   Maximize2,
   RotateCcw,
   RotateCw,
-  Scan,
   Square,
   X,
   ZoomIn,
@@ -16,7 +15,9 @@ import {
 const STAGE_W = 780;
 const STAGE_H = 560;
 const STAGE_PAD = 28;
-const MIN_VISIBLE_CANVAS_PX = 100;
+const STAGE_BOX_MARGIN = 14;
+const MIN_STAGE_BOX_SIZE = 44;
+const MIN_VISIBLE_CANVAS_PX = 80;
 const PREVIEW_SIZE = 220;
 const CORNER_HIT_RADIUS = 22;
 const EDGE_HIT_BAND = 14;
@@ -88,6 +89,110 @@ export function computeSmartDefaultCrop(imgW, imgH) {
   return { x: 0, y: 0, w: imgW, h: imgH };
 }
 
+function computeBaseScale(imgW, imgH) {
+  const availW = STAGE_W - STAGE_PAD * 2;
+  const availH = STAGE_H - STAGE_PAD * 2;
+  return Math.min(availW / imgW, availH / imgH);
+}
+
+function computeStageMetrics(imgW, imgH, view) {
+  const baseScale = computeBaseScale(imgW, imgH);
+  const zoom = view?.zoom ?? 1;
+  const panX = view?.panX ?? 0;
+  const panY = view?.panY ?? 0;
+  const scale = baseScale * zoom;
+  const drawW = imgW * scale;
+  const drawH = imgH * scale;
+  const offsetX = (STAGE_W - drawW) / 2 + panX;
+  const offsetY = (STAGE_H - drawH) / 2 + panY;
+  return { baseScale, zoom, scale, drawW, drawH, offsetX, offsetY };
+}
+
+function computeInitialStageBox(imgW, imgH) {
+  const metrics = computeStageMetrics(imgW, imgH, { zoom: 1, panX: 0, panY: 0 });
+  const smart = computeSmartDefaultCrop(imgW, imgH);
+  return {
+    rx: metrics.offsetX + smart.x * metrics.scale,
+    ry: metrics.offsetY + smart.y * metrics.scale,
+    rw: smart.w * metrics.scale,
+    rh: smart.h * metrics.scale,
+  };
+}
+
+function clampView(nextZoom, rawPanX, rawPanY, imgW, imgH) {
+  const zoom = clamp(Number(nextZoom) || 1, MIN_ZOOM, MAX_ZOOM);
+  const baseScale = computeBaseScale(imgW, imgH);
+  const scale = baseScale * zoom;
+  const drawW = imgW * scale;
+  const drawH = imgH * scale;
+  const centerOffsetX = (STAGE_W - drawW) / 2;
+  const centerOffsetY = (STAGE_H - drawH) / 2;
+
+  const minOffsetX = MIN_VISIBLE_CANVAS_PX - drawW;
+  const maxOffsetX = STAGE_W - MIN_VISIBLE_CANVAS_PX;
+  const minOffsetY = MIN_VISIBLE_CANVAS_PX - drawH;
+  const maxOffsetY = STAGE_H - MIN_VISIBLE_CANVAS_PX;
+
+  const clampedOffsetX = clamp(centerOffsetX + rawPanX, minOffsetX, maxOffsetX);
+  const clampedOffsetY = clamp(centerOffsetY + rawPanY, minOffsetY, maxOffsetY);
+
+  return {
+    zoom: Math.round(zoom * 1000) / 1000,
+    panX: clampedOffsetX - centerOffsetX,
+    panY: clampedOffsetY - centerOffsetY,
+  };
+}
+
+function zoomViewAroundImagePoint(imgW, imgH, nextZoomRaw, anchorImgX, anchorImgY, targetCanvasX, targetCanvasY) {
+  const zoom = clamp(nextZoomRaw, MIN_ZOOM, MAX_ZOOM);
+  const baseScale = computeBaseScale(imgW, imgH);
+  const nextScale = baseScale * zoom;
+  const nextDrawW = imgW * nextScale;
+  const nextDrawH = imgH * nextScale;
+  const desiredOffsetX = targetCanvasX - anchorImgX * nextScale;
+  const desiredOffsetY = targetCanvasY - anchorImgY * nextScale;
+  const rawPanX = desiredOffsetX - (STAGE_W - nextDrawW) / 2;
+  const rawPanY = desiredOffsetY - (STAGE_H - nextDrawH) / 2;
+  return clampView(zoom, rawPanX, rawPanY, imgW, imgH);
+}
+
+/**
+ * Maps the stationary on-screen `stageBox` ({ rx, ry, rw, rh }) onto the
+ * currently zoomed & panned base image to obtain exact source image pixels.
+ */
+function resolveImageCropFromStageBox(stageBox, metrics, imgW, imgH) {
+  if (!stageBox || !metrics || !imgW || !imgH) {
+    return { x: 0, y: 0, w: imgW || 1, h: imgH || 1 };
+  }
+  const imgLeft = metrics.offsetX;
+  const imgTop = metrics.offsetY;
+  const imgRight = metrics.offsetX + metrics.drawW;
+  const imgBottom = metrics.offsetY + metrics.drawH;
+
+  const interLeft = clamp(stageBox.rx, imgLeft, imgRight);
+  const interRight = clamp(stageBox.rx + stageBox.rw, imgLeft, imgRight);
+  const interTop = clamp(stageBox.ry, imgTop, imgBottom);
+  const interBottom = clamp(stageBox.ry + stageBox.rh, imgTop, imgBottom);
+
+  if (interRight <= interLeft + 0.5 || interBottom <= interTop + 0.5) {
+    // Fallback if image was panned completely away from box
+    const cx = clamp((stageBox.rx + stageBox.rw / 2 - imgLeft) / metrics.scale, 0, imgW - 1);
+    const cy = clamp((stageBox.ry + stageBox.rh / 2 - imgTop) / metrics.scale, 0, imgH - 1);
+    return { x: Math.round(cx), y: Math.round(cy), w: 1, h: 1 };
+  }
+
+  const rawX = (interLeft - imgLeft) / metrics.scale;
+  const rawY = (interTop - imgTop) / metrics.scale;
+  const rawW = (interRight - interLeft) / metrics.scale;
+  const rawH = (interBottom - interTop) / metrics.scale;
+
+  const x = clamp(Math.round(rawX), 0, Math.max(0, imgW - 1));
+  const y = clamp(Math.round(rawY), 0, Math.max(0, imgH - 1));
+  const w = clamp(Math.round(rawW), 1, imgW - x);
+  const h = clamp(Math.round(rawH), 1, imgH - y);
+  return { x, y, w, h };
+}
+
 export function exportCroppedImagePayload(imgEl, cropRect, fileName = 'qrcode.png') {
   const srcW = imgEl.naturalWidth || imgEl.width;
   const srcH = imgEl.naturalHeight || imgEl.height;
@@ -146,75 +251,9 @@ export function exportCroppedImagePayload(imgEl, cropRect, fileName = 'qrcode.pn
   throw err;
 }
 
-function computeBaseScale(imgW, imgH) {
-  const availW = STAGE_W - STAGE_PAD * 2;
-  const availH = STAGE_H - STAGE_PAD * 2;
-  return Math.min(availW / imgW, availH / imgH);
-}
-
-function clampView(nextZoom, rawPanX, rawPanY, imgW, imgH) {
-  const zoom = clamp(Number(nextZoom) || 1, MIN_ZOOM, MAX_ZOOM);
-  if (zoom <= 1.001) {
-    return { zoom: 1, panX: 0, panY: 0 };
-  }
-  const baseScale = computeBaseScale(imgW, imgH);
-  const scale = baseScale * zoom;
-  const drawW = imgW * scale;
-  const drawH = imgH * scale;
-  const centerOffsetX = (STAGE_W - drawW) / 2;
-  const centerOffsetY = (STAGE_H - drawH) / 2;
-
-  const minOffsetX = MIN_VISIBLE_CANVAS_PX - drawW;
-  const maxOffsetX = STAGE_W - MIN_VISIBLE_CANVAS_PX;
-  const minOffsetY = MIN_VISIBLE_CANVAS_PX - drawH;
-  const maxOffsetY = STAGE_H - MIN_VISIBLE_CANVAS_PX;
-
-  const clampedOffsetX = clamp(centerOffsetX + rawPanX, minOffsetX, maxOffsetX);
-  const clampedOffsetY = clamp(centerOffsetY + rawPanY, minOffsetY, maxOffsetY);
-
-  return {
-    zoom: Math.round(zoom * 1000) / 1000,
-    panX: clampedOffsetX - centerOffsetX,
-    panY: clampedOffsetY - centerOffsetY,
-  };
-}
-
-function computeStageMetrics(imgW, imgH, view) {
-  const baseScale = computeBaseScale(imgW, imgH);
-  const zoom = view?.zoom ?? 1;
-  const panX = view?.panX ?? 0;
-  const panY = view?.panY ?? 0;
-  const scale = baseScale * zoom;
-  const drawW = imgW * scale;
-  const drawH = imgH * scale;
-  const offsetX = (STAGE_W - drawW) / 2 + panX;
-  const offsetY = (STAGE_H - drawH) / 2 + panY;
-  return { baseScale, zoom, scale, drawW, drawH, offsetX, offsetY };
-}
-
-function zoomViewAroundImagePoint(imgW, imgH, nextZoomRaw, anchorImgX, anchorImgY, targetCanvasX, targetCanvasY) {
-  const zoom = clamp(nextZoomRaw, MIN_ZOOM, MAX_ZOOM);
-  if (zoom <= 1.001) {
-    return { zoom: 1, panX: 0, panY: 0 };
-  }
-  const baseScale = computeBaseScale(imgW, imgH);
-  const nextScale = baseScale * zoom;
-  const nextDrawW = imgW * nextScale;
-  const nextDrawH = imgH * nextScale;
-  const desiredOffsetX = targetCanvasX - anchorImgX * nextScale;
-  const desiredOffsetY = targetCanvasY - anchorImgY * nextScale;
-  const rawPanX = desiredOffsetX - (STAGE_W - nextDrawW) / 2;
-  const rawPanY = desiredOffsetY - (STAGE_H - nextDrawH) / 2;
-  return clampView(zoom, rawPanX, rawPanY, imgW, imgH);
-}
-
-function detectHitMode(cx, cy, crop, metrics, forcePanTool) {
+function detectStageBoxHitMode(cx, cy, stageBox, forcePanTool) {
   if (forcePanTool) return 'pan';
-
-  const rx = metrics.offsetX + crop.x * metrics.scale;
-  const ry = metrics.offsetY + crop.y * metrics.scale;
-  const rw = crop.w * metrics.scale;
-  const rh = crop.h * metrics.scale;
+  const { rx, ry, rw, rh } = stageBox;
 
   const corners = [
     ['nw', rx, ry],
@@ -251,67 +290,76 @@ function detectHitMode(cx, cy, crop, metrics, forcePanTool) {
   return 'pan';
 }
 
-function snapCropToSquare(crop, imgW, imgH) {
-  const minSide = Math.max(16, Math.min(48, imgW, imgH));
-  const maxPossible = Math.min(imgW, imgH);
-  const side = clamp(Math.round(Math.min(Math.max(crop.w, crop.h), maxPossible)), Math.min(minSide, maxPossible), maxPossible);
-  const cx = crop.x + crop.w / 2;
-  const cy = crop.y + crop.h / 2;
-  const x = clamp(Math.round(cx - side / 2), 0, imgW - side);
-  const y = clamp(Math.round(cy - side / 2), 0, imgH - side);
-  return { x, y, w: side, h: side };
+function snapStageBoxToSquare(stageBox) {
+  const minX = STAGE_BOX_MARGIN;
+  const maxX = STAGE_W - STAGE_BOX_MARGIN;
+  const minY = STAGE_BOX_MARGIN;
+  const maxY = STAGE_H - STAGE_BOX_MARGIN;
+  const maxPossible = Math.min(maxX - minX, maxY - minY);
+  const side = clamp(Math.max(stageBox.rw, stageBox.rh), MIN_STAGE_BOX_SIZE, maxPossible);
+  const cx = stageBox.rx + stageBox.rw / 2;
+  const cy = stageBox.ry + stageBox.rh / 2;
+  return {
+    rx: clamp(cx - side / 2, minX, maxX - side),
+    ry: clamp(cy - side / 2, minY, maxY - side),
+    rw: side,
+    rh: side,
+  };
 }
 
-function computeNextCrop(drag, ix, iy, imgW, imgH, aspectMode) {
-  const minSide = Math.max(16, Math.min(48, imgW, imgH));
-  const { mode, startX, startY, startCrop } = drag;
-  const dx = ix - startX;
-  const dy = iy - startY;
+function computeNextStageBox(drag, cx, cy, aspectMode) {
+  const minX = STAGE_BOX_MARGIN;
+  const maxX = STAGE_W - STAGE_BOX_MARGIN;
+  const minY = STAGE_BOX_MARGIN;
+  const maxY = STAGE_H - STAGE_BOX_MARGIN;
+  const { mode, startCx, startCy, startBox } = drag;
+  const dx = cx - startCx;
+  const dy = cy - startCy;
 
   if (mode === 'move') {
     return {
-      x: clamp(Math.round(startCrop.x + dx), 0, Math.max(0, imgW - startCrop.w)),
-      y: clamp(Math.round(startCrop.y + dy), 0, Math.max(0, imgH - startCrop.h)),
-      w: startCrop.w,
-      h: startCrop.h,
+      rx: clamp(startBox.rx + dx, minX, Math.max(minX, maxX - startBox.rw)),
+      ry: clamp(startBox.ry + dy, minY, Math.max(minY, maxY - startBox.rh)),
+      rw: startBox.rw,
+      rh: startBox.rh,
     };
   }
 
-  let left = startCrop.x;
-  let right = startCrop.x + startCrop.w;
-  let top = startCrop.y;
-  let bottom = startCrop.y + startCrop.h;
+  let left = startBox.rx;
+  let right = startBox.rx + startBox.rw;
+  let top = startBox.ry;
+  let bottom = startBox.ry + startBox.rh;
 
   if (aspectMode !== '1:1') {
-    if (mode.includes('w')) left = clamp(startCrop.x + dx, 0, right - minSide);
-    if (mode.includes('e')) right = clamp(startCrop.x + startCrop.w + dx, left + minSide, imgW);
-    if (mode.includes('n')) top = clamp(startCrop.y + dy, 0, bottom - minSide);
-    if (mode.includes('s')) bottom = clamp(startCrop.y + startCrop.h + dy, top + minSide, imgH);
+    if (mode.includes('w')) left = clamp(startBox.rx + dx, minX, right - MIN_STAGE_BOX_SIZE);
+    if (mode.includes('e')) right = clamp(startBox.rx + startBox.rw + dx, left + MIN_STAGE_BOX_SIZE, maxX);
+    if (mode.includes('n')) top = clamp(startBox.ry + dy, minY, bottom - MIN_STAGE_BOX_SIZE);
+    if (mode.includes('s')) bottom = clamp(startBox.ry + startBox.rh + dy, top + MIN_STAGE_BOX_SIZE, maxY);
     return {
-      x: Math.round(left),
-      y: Math.round(top),
-      w: Math.max(1, Math.round(right - left)),
-      h: Math.max(1, Math.round(bottom - top)),
+      rx: left,
+      ry: top,
+      rw: Math.max(MIN_STAGE_BOX_SIZE, right - left),
+      rh: Math.max(MIN_STAGE_BOX_SIZE, bottom - top),
     };
   }
 
-  // 1:1 locked aspect resize
+  // 1:1 locked aspect resize in stage canvas coordinates
   if (mode === 'se' || mode === 'nw' || mode === 'ne' || mode === 'sw') {
     const anchorX = mode.includes('w') ? right : left;
     const anchorY = mode.includes('n') ? bottom : top;
     const dirX = mode.includes('w') ? -1 : 1;
     const dirY = mode.includes('n') ? -1 : 1;
-    const maxW = dirX > 0 ? imgW - anchorX : anchorX;
-    const maxH = dirY > 0 ? imgH - anchorY : anchorY;
-    const targetW = dirX > 0 ? ix - anchorX : anchorX - ix;
-    const targetH = dirY > 0 ? iy - anchorY : anchorY - iy;
-    const maxBound = Math.min(maxW, maxH);
-    const side = clamp(Math.round(Math.max(targetW, targetH)), Math.min(minSide, maxBound), maxBound);
+    const maxW = dirX > 0 ? maxX - anchorX : anchorX - minX;
+    const maxH = dirY > 0 ? maxY - anchorY : anchorY - minY;
+    const targetW = dirX > 0 ? cx - anchorX : anchorX - cx;
+    const targetH = dirY > 0 ? cy - anchorY : anchorY - cy;
+    const maxBound = Math.max(MIN_STAGE_BOX_SIZE, Math.min(maxW, maxH));
+    const side = clamp(Math.max(targetW, targetH), MIN_STAGE_BOX_SIZE, maxBound);
     return {
-      x: Math.round(dirX > 0 ? anchorX : anchorX - side),
-      y: Math.round(dirY > 0 ? anchorY : anchorY - side),
-      w: Math.max(1, side),
-      h: Math.max(1, side),
+      rx: dirX > 0 ? anchorX : anchorX - side,
+      ry: dirY > 0 ? anchorY : anchorY - side,
+      rw: side,
+      rh: side,
     };
   }
 
@@ -319,32 +367,30 @@ function computeNextCrop(drag, ix, iy, imgW, imgH, aspectMode) {
     const anchorX = mode === 'w' ? right : left;
     const centerY = (top + bottom) / 2;
     const dirX = mode === 'w' ? -1 : 1;
-    const maxHoriz = dirX > 0 ? imgW - anchorX : anchorX;
-    const maxBound = Math.min(maxHoriz, imgH);
-    const rawSide = dirX > 0 ? ix - anchorX : anchorX - ix;
-    const side = clamp(Math.round(rawSide), Math.min(minSide, maxBound), maxBound);
-    const ny = clamp(Math.round(centerY - side / 2), 0, imgH - side);
+    const maxHoriz = dirX > 0 ? maxX - anchorX : anchorX - minX;
+    const maxBound = Math.max(MIN_STAGE_BOX_SIZE, Math.min(maxHoriz, maxY - minY));
+    const rawSide = dirX > 0 ? cx - anchorX : anchorX - cx;
+    const side = clamp(rawSide, MIN_STAGE_BOX_SIZE, maxBound);
     return {
-      x: Math.round(dirX > 0 ? anchorX : anchorX - side),
-      y: ny,
-      w: Math.max(1, side),
-      h: Math.max(1, side),
+      rx: dirX > 0 ? anchorX : anchorX - side,
+      ry: clamp(centerY - side / 2, minY, maxY - side),
+      rw: side,
+      rh: side,
     };
   }
 
   const anchorY = mode === 'n' ? bottom : top;
   const centerX = (left + right) / 2;
   const dirY = mode === 'n' ? -1 : 1;
-  const maxVert = dirY > 0 ? imgH - anchorY : anchorY;
-  const maxBound = Math.min(maxVert, imgW);
-  const rawSide = dirY > 0 ? iy - anchorY : anchorY - iy;
-  const side = clamp(Math.round(rawSide), Math.min(minSide, maxBound), maxBound);
-  const nx = clamp(Math.round(centerX - side / 2), 0, imgW - side);
+  const maxVert = dirY > 0 ? maxY - anchorY : anchorY - minY;
+  const maxBound = Math.max(MIN_STAGE_BOX_SIZE, Math.min(maxVert, maxX - minX));
+  const rawSide = dirY > 0 ? cy - anchorY : anchorY - cy;
+  const side = clamp(rawSide, MIN_STAGE_BOX_SIZE, maxBound);
   return {
-    x: nx,
-    y: Math.round(dirY > 0 ? anchorY : anchorY - side),
-    w: Math.max(1, side),
-    h: Math.max(1, side),
+    rx: clamp(centerX - side / 2, minX, maxX - side),
+    ry: dirY > 0 ? anchorY : anchorY - side,
+    rw: side,
+    rh: side,
   };
 }
 
@@ -376,8 +422,8 @@ export function QrImageCropModal({
 
   const [workDataUrl, setWorkDataUrl] = useState(sourceDataUrl);
   const [imgEl, setImgEl] = useState(null);
-  const [crop, setCrop] = useState(initialCrop);
-  const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
+  const [stageBox, setStageBox] = useState(initialCrop?.stageBox ?? null);
+  const [view, setView] = useState(initialCrop?.view ?? { zoom: 1, panX: 0, panY: 0 });
   const [aspectMode, setAspectMode] = useState('free');
   const [panToolActive, setPanToolActive] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
@@ -386,7 +432,7 @@ export function QrImageCropModal({
   const [cropError, setCropError] = useState('');
 
   const forcePanTool = panToolActive || spacePressed;
-  latestStateRef.current = { imgEl, crop, view };
+  latestStateRef.current = { imgEl, stageBox, view };
 
   useEffect(() => {
     let cancelled = false;
@@ -396,14 +442,18 @@ export function QrImageCropModal({
         const w = loaded.naturalWidth || loaded.width;
         const h = loaded.naturalHeight || loaded.height;
         setImgEl(loaded);
-        setView({ zoom: 1, panX: 0, panY: 0 });
-        setCrop((prev) => {
-          if (prev && prev.imgW === w && prev.imgH === h && prev.w > 0 && prev.h > 0) {
-            return prev;
-          }
-          const smart = computeSmartDefaultCrop(w, h);
-          return { ...smart, imgW: w, imgH: h };
-        });
+        if (
+          initialCrop?.stageBox
+          && initialCrop?.imgW === w
+          && initialCrop?.imgH === h
+          && workDataUrl === sourceDataUrl
+        ) {
+          setStageBox(initialCrop.stageBox);
+          setView(initialCrop.view ?? { zoom: 1, panX: 0, panY: 0 });
+        } else {
+          setView({ zoom: 1, panX: 0, panY: 0 });
+          setStageBox(computeInitialStageBox(w, h));
+        }
       })
       .catch(() => {
         if (!cancelled) setCropError('图片加载失败，请重新选择图片。');
@@ -438,14 +488,14 @@ export function QrImageCropModal({
     };
   }, [onCancel]);
 
-  // Wheel / trackpad pinch zoom directly over the stage canvas
+  // Wheel / trackpad pinch zoom: zooms ONLY the underlying base image; `stageBox` never changes!
   useEffect(() => {
     const canvas = stageCanvasRef.current;
     if (!canvas) return undefined;
 
     function handleWheel(e) {
       const state = latestStateRef.current;
-      if (!state?.imgEl || !state?.crop) return;
+      if (!state?.imgEl || !state?.stageBox) return;
       e.preventDefault();
 
       const imgW = state.imgEl.naturalWidth || state.imgEl.width;
@@ -469,41 +519,36 @@ export function QrImageCropModal({
     return () => canvas.removeEventListener('wheel', handleWheel);
   }, []);
 
+  const imgW = imgEl ? (imgEl.naturalWidth || imgEl.width) : 0;
+  const imgH = imgEl ? (imgEl.naturalHeight || imgEl.height) : 0;
+  const currentMetrics = imgW && imgH ? computeStageMetrics(imgW, imgH, view) : null;
+  const resolvedCrop = stageBox && currentMetrics
+    ? resolveImageCropFromStageBox(stageBox, currentMetrics, imgW, imgH)
+    : null;
+
   // Paint main interactive crop stage + live cropped preview canvas
   useEffect(() => {
     const canvas = stageCanvasRef.current;
-    if (!canvas || !imgEl || !crop) return;
+    if (!canvas || !imgEl || !stageBox || !currentMetrics || !resolvedCrop) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
-    const imgW = imgEl.naturalWidth || imgEl.width;
-    const imgH = imgEl.naturalHeight || imgEl.height;
-    const metrics = computeStageMetrics(imgW, imgH, view);
 
     ctx.clearRect(0, 0, STAGE_W, STAGE_H);
     ctx.fillStyle = '#10222A';
     ctx.fillRect(0, 0, STAGE_W, STAGE_H);
 
-    // Draw zoomed & panned base image
-    ctx.drawImage(imgEl, metrics.offsetX, metrics.offsetY, metrics.drawW, metrics.drawH);
+    // 1. Draw zoomed & panned base image
+    ctx.drawImage(imgEl, currentMetrics.offsetX, currentMetrics.offsetY, currentMetrics.drawW, currentMetrics.drawH);
 
-    // Darken area outside crop rectangle across the drawn image
-    const rx = metrics.offsetX + crop.x * metrics.scale;
-    const ry = metrics.offsetY + crop.y * metrics.scale;
-    const rw = crop.w * metrics.scale;
-    const rh = crop.h * metrics.scale;
-
+    // 2. Darken everything on stage outside the stationary `stageBox`
+    const { rx, ry, rw, rh } = stageBox;
     ctx.fillStyle = 'rgba(12, 26, 33, 0.64)';
-    ctx.fillRect(metrics.offsetX, metrics.offsetY, metrics.drawW, Math.max(0, ry - metrics.offsetY));
-    const bottomStart = ry + rh;
-    const imgBottom = metrics.offsetY + metrics.drawH;
-    ctx.fillRect(metrics.offsetX, bottomStart, metrics.drawW, Math.max(0, imgBottom - bottomStart));
-    ctx.fillRect(metrics.offsetX, ry, Math.max(0, rx - metrics.offsetX), rh);
-    const rightStart = rx + rw;
-    const imgRight = metrics.offsetX + metrics.drawW;
-    ctx.fillRect(rightStart, ry, Math.max(0, imgRight - rightStart), rh);
+    ctx.fillRect(0, 0, STAGE_W, Math.max(0, ry));
+    ctx.fillRect(0, ry + rh, STAGE_W, Math.max(0, STAGE_H - (ry + rh)));
+    ctx.fillRect(0, ry, Math.max(0, rx), rh);
+    ctx.fillRect(rx + rw, ry, Math.max(0, STAGE_W - (rx + rw)), rh);
 
-    // Rule-of-thirds subtle guide grid
+    // 3. Rule-of-thirds subtle guide grid inside `stageBox`
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -517,7 +562,7 @@ export function QrImageCropModal({
     ctx.lineTo(rx + rw, ry + (rh * 2) / 3);
     ctx.stroke();
 
-    // Crisp dual crop border
+    // 4. Crisp dual crop border (stays fixed in screen size when base image zooms!)
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 2.5;
     ctx.strokeRect(rx, ry, rw, rh);
@@ -525,7 +570,7 @@ export function QrImageCropModal({
     ctx.lineWidth = 1.5;
     ctx.strokeRect(rx - 1.5, ry - 1.5, rw + 3, rh + 3);
 
-    // 8 interactive drag handles (4 corners + 4 mid-edges)
+    // 5. 8 interactive drag handles (4 corners + 4 mid-edges)
     const handlePoints = [
       [rx, ry, true],
       [rx + rw, ry, true],
@@ -547,7 +592,7 @@ export function QrImageCropModal({
       ctx.stroke();
     }
 
-    // Paint live cropped preview
+    // 6. Paint live cropped preview from `resolvedCrop`
     const pCanvas = previewCanvasRef.current;
     if (pCanvas) {
       const pCtx = pCanvas.getContext('2d');
@@ -557,15 +602,25 @@ export function QrImageCropModal({
         pCtx.fillRect(0, 0, PREVIEW_SIZE, PREVIEW_SIZE);
         const pad = 10;
         const maxBox = PREVIEW_SIZE - pad * 2;
-        const pScale = Math.min(maxBox / Math.max(1, crop.w), maxBox / Math.max(1, crop.h));
-        const pw = crop.w * pScale;
-        const ph = crop.h * pScale;
+        const pScale = Math.min(maxBox / Math.max(1, resolvedCrop.w), maxBox / Math.max(1, resolvedCrop.h));
+        const pw = resolvedCrop.w * pScale;
+        const ph = resolvedCrop.h * pScale;
         const px = (PREVIEW_SIZE - pw) / 2;
         const py = (PREVIEW_SIZE - ph) / 2;
-        pCtx.drawImage(imgEl, crop.x, crop.y, crop.w, crop.h, px, py, pw, ph);
+        pCtx.drawImage(
+          imgEl,
+          resolvedCrop.x,
+          resolvedCrop.y,
+          resolvedCrop.w,
+          resolvedCrop.h,
+          px,
+          py,
+          pw,
+          ph,
+        );
       }
     }
-  }, [imgEl, crop, view]);
+  }, [imgEl, stageBox, view]);
 
   function pointerToCanvas(e) {
     const canvas = stageCanvasRef.current;
@@ -579,13 +634,10 @@ export function QrImageCropModal({
   }
 
   function handlePointerDown(e) {
-    if (!imgEl || !crop) return;
+    if (!imgEl || !stageBox) return;
     e.preventDefault();
-    const imgW = imgEl.naturalWidth || imgEl.width;
-    const imgH = imgEl.naturalHeight || imgEl.height;
-    const metrics = computeStageMetrics(imgW, imgH, view);
     const { cx, cy } = pointerToCanvas(e);
-    const mode = detectHitMode(cx, cy, crop, metrics, forcePanTool);
+    const mode = detectStageBoxHitMode(cx, cy, stageBox, forcePanTool);
 
     if (mode === 'pan') {
       dragRef.current = {
@@ -600,29 +652,23 @@ export function QrImageCropModal({
       return;
     }
 
-    const ix = (cx - metrics.offsetX) / metrics.scale;
-    const iy = (cy - metrics.offsetY) / metrics.scale;
-
     dragRef.current = {
       pointerId: e.pointerId,
       mode,
-      startX: ix,
-      startY: iy,
-      startCrop: { ...crop },
+      startCx: cx,
+      startCy: cy,
+      startBox: { ...stageBox },
     };
     setHoverMode(mode);
     stageCanvasRef.current?.setPointerCapture?.(e.pointerId);
   }
 
   function handlePointerMove(e) {
-    if (!imgEl || !crop) return;
-    const imgW = imgEl.naturalWidth || imgEl.width;
-    const imgH = imgEl.naturalHeight || imgEl.height;
-    const metrics = computeStageMetrics(imgW, imgH, view);
+    if (!imgEl || !stageBox) return;
     const { cx, cy } = pointerToCanvas(e);
 
     if (!dragRef.current) {
-      setHoverMode(detectHitMode(cx, cy, crop, metrics, forcePanTool));
+      setHoverMode(detectStageBoxHitMode(cx, cy, stageBox, forcePanTool));
       return;
     }
 
@@ -630,21 +676,19 @@ export function QrImageCropModal({
     if (dragRef.current.mode === 'pan') {
       const dCx = cx - dragRef.current.startCx;
       const dCy = cy - dragRef.current.startCy;
-      const nextView = clampView(
-        dragRef.current.startView.zoom,
-        dragRef.current.startView.panX + dCx,
-        dragRef.current.startView.panY + dCy,
-        imgW,
-        imgH,
+      setView(
+        clampView(
+          dragRef.current.startView.zoom,
+          dragRef.current.startView.panX + dCx,
+          dragRef.current.startView.panY + dCy,
+          imgW,
+          imgH,
+        ),
       );
-      setView(nextView);
       return;
     }
 
-    const ix = (cx - metrics.offsetX) / metrics.scale;
-    const iy = (cy - metrics.offsetY) / metrics.scale;
-    const next = computeNextCrop(dragRef.current, ix, iy, imgW, imgH, aspectMode);
-    setCrop({ ...next, imgW, imgH });
+    setStageBox(computeNextStageBox(dragRef.current, cx, cy, aspectMode));
   }
 
   function handlePointerUp(e) {
@@ -655,56 +699,23 @@ export function QrImageCropModal({
       // ignore if already released
     }
     dragRef.current = null;
-    if (imgEl && crop) {
-      const imgW = imgEl.naturalWidth || imgEl.width;
-      const imgH = imgEl.naturalHeight || imgEl.height;
-      const metrics = computeStageMetrics(imgW, imgH, view);
+    if (imgEl && stageBox) {
       const { cx, cy } = pointerToCanvas(e);
-      setHoverMode(detectHitMode(cx, cy, crop, metrics, forcePanTool));
+      setHoverMode(detectStageBoxHitMode(cx, cy, stageBox, forcePanTool));
     }
   }
 
   function applyControlZoom(nextZoomRaw) {
-    if (!imgEl || !crop) return;
-    const imgW = imgEl.naturalWidth || imgEl.width;
-    const imgH = imgEl.naturalHeight || imgEl.height;
+    if (!imgEl || !stageBox || !currentMetrics) return;
     const nextZoom = clamp(nextZoomRaw, MIN_ZOOM, MAX_ZOOM);
 
-    if (nextZoom <= 1.001) {
-      setView({ zoom: 1, panX: 0, panY: 0 });
-      return;
-    }
+    // Zoom ONLY the underlying base image, anchored right at the center of the stationary `stageBox`!
+    const boxCenterX = stageBox.rx + stageBox.rw / 2;
+    const boxCenterY = stageBox.ry + stageBox.rh / 2;
+    const anchorImgX = (boxCenterX - currentMetrics.offsetX) / currentMetrics.scale;
+    const anchorImgY = (boxCenterY - currentMetrics.offsetY) / currentMetrics.scale;
 
-    // When zooming in from 100%, automatically anchor & center onto the crop selection!
-    // When already zoomed & panned to inspect an edge, zoom smoothly around the stage center.
-    if (view.zoom <= 1.02 && Math.abs(view.panX) < 1 && Math.abs(view.panY) < 1) {
-      const cropCenterX = crop.x + crop.w / 2;
-      const cropCenterY = crop.y + crop.h / 2;
-      setView(zoomViewAroundImagePoint(imgW, imgH, nextZoom, cropCenterX, cropCenterY, STAGE_W / 2, STAGE_H / 2));
-      return;
-    }
-
-    const metrics = computeStageMetrics(imgW, imgH, view);
-    const stageCenterImgX = (STAGE_W / 2 - metrics.offsetX) / metrics.scale;
-    const stageCenterImgY = (STAGE_H / 2 - metrics.offsetY) / metrics.scale;
-    setView(zoomViewAroundImagePoint(imgW, imgH, nextZoom, stageCenterImgX, stageCenterImgY, STAGE_W / 2, STAGE_H / 2));
-  }
-
-  function handleFocusZoomSelection() {
-    if (!imgEl || !crop) return;
-    const imgW = imgEl.naturalWidth || imgEl.width;
-    const imgH = imgEl.naturalHeight || imgEl.height;
-    const baseScale = computeBaseScale(imgW, imgH);
-    const cropBaseW = Math.max(1, crop.w * baseScale);
-    const cropBaseH = Math.max(1, crop.h * baseScale);
-    const idealZoom = clamp(
-      Math.min((STAGE_W * 0.74) / cropBaseW, (STAGE_H * 0.74) / cropBaseH),
-      1.8,
-      MAX_ZOOM,
-    );
-    const cropCenterX = crop.x + crop.w / 2;
-    const cropCenterY = crop.y + crop.h / 2;
-    setView(zoomViewAroundImagePoint(imgW, imgH, idealZoom, cropCenterX, cropCenterY, STAGE_W / 2, STAGE_H / 2));
+    setView(zoomViewAroundImagePoint(imgW, imgH, nextZoom, anchorImgX, anchorImgY, boxCenterX, boxCenterY));
   }
 
   function handleResetZoom() {
@@ -714,55 +725,60 @@ export function QrImageCropModal({
 
   function handleSwitchAspect(nextMode) {
     setAspectMode(nextMode);
-    if (nextMode === '1:1' && imgEl && crop) {
-      const imgW = imgEl.naturalWidth || imgEl.width;
-      const imgH = imgEl.naturalHeight || imgEl.height;
-      setCrop({ ...snapCropToSquare(crop, imgW, imgH), imgW, imgH });
+    if (nextMode === '1:1' && stageBox) {
+      setStageBox(snapStageBoxToSquare(stageBox));
     }
   }
 
   function handleSelectSmartCenter() {
     if (!imgEl) return;
-    const imgW = imgEl.naturalWidth || imgEl.width;
-    const imgH = imgEl.naturalHeight || imgEl.height;
-    const smart = computeSmartDefaultCrop(imgW, imgH);
-    const next = aspectMode === '1:1' ? snapCropToSquare(smart, imgW, imgH) : smart;
-    setCrop({ ...next, imgW, imgH });
+    const initialBox = computeInitialStageBox(imgW, imgH);
+    setStageBox(aspectMode === '1:1' ? snapStageBoxToSquare(initialBox) : initialBox);
   }
 
   function handleSelectFullImage() {
     if (!imgEl) return;
-    const imgW = imgEl.naturalWidth || imgEl.width;
-    const imgH = imgEl.naturalHeight || imgEl.height;
     setAspectMode('free');
-    setView({ zoom: 1, panX: 0, panY: 0 });
-    setCrop({ x: 0, y: 0, w: imgW, h: imgH, imgW, imgH });
+    const resetView = { zoom: 1, panX: 0, panY: 0 };
+    const baseMetrics = computeStageMetrics(imgW, imgH, resetView);
+    setView(resetView);
+    setStageBox({
+      rx: baseMetrics.offsetX,
+      ry: baseMetrics.offsetY,
+      rw: baseMetrics.drawW,
+      rh: baseMetrics.drawH,
+    });
   }
 
   function handleRotate(direction) {
     if (!imgEl) return;
     const rotatedUrl = rotateImageQuarterTurn(imgEl, direction);
     if (!rotatedUrl) return;
-    setCrop(null);
+    setStageBox(null);
     setView({ zoom: 1, panX: 0, panY: 0 });
     setWorkDataUrl(rotatedUrl);
   }
 
   function handleConfirmCrop(useFull = false) {
-    if (!imgEl || !crop) return;
+    if (!imgEl || !stageBox || !currentMetrics || !resolvedCrop) return;
     setCropError('');
     setBusy(true);
     try {
-      const imgW = imgEl.naturalWidth || imgEl.width;
-      const imgH = imgEl.naturalHeight || imgEl.height;
       const effectiveCrop = useFull
-        ? { x: 0, y: 0, w: imgW, h: imgH, imgW, imgH }
-        : crop;
+        ? { x: 0, y: 0, w: imgW, h: imgH }
+        : resolvedCrop;
       const exported = exportCroppedImagePayload(imgEl, effectiveCrop, fileName);
       onConfirm?.({
         ...exported,
         rawSourceDataUrl: workDataUrl,
-        lastCrop: effectiveCrop,
+        lastCrop: useFull
+          ? null
+          : {
+              stageBox: { ...stageBox },
+              view: { ...view },
+              imgW,
+              imgH,
+            },
       });
     } catch {
       setCropError('裁剪导出失败，请调整裁剪范围或更换图片重试。');
@@ -774,6 +790,9 @@ export function QrImageCropModal({
   const effectiveCursorKey = forcePanTool && hoverMode !== 'panning' ? 'pan' : hoverMode;
   const cursorClass = CURSOR_CLASS_BY_MODE[effectiveCursorKey] || 'cursor-move';
   const zoomPercent = Math.round(view.zoom * 100);
+  const stageBoxAttr = stageBox
+    ? `${Math.round(stageBox.rx)},${Math.round(stageBox.ry)},${Math.round(stageBox.rw)},${Math.round(stageBox.rh)}`
+    : '';
 
   return (
     <div
@@ -789,7 +808,7 @@ export function QrImageCropModal({
               裁剪收款二维码图片
             </h3>
             <p className="mt-0.5 text-xs text-[#536D77]">
-              滚轮或下方滑块可放大底图，拖动暗区（或切换「平移底图」）移动画面，精细框选二维码主体区域。
+              滚轮或下方滑块可独立放大底图（选框尺寸保持不变），拖动暗区或切换「平移底图」将二维码移入选框。
             </p>
           </div>
           <button
@@ -852,14 +871,6 @@ export function QrImageCropModal({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={handleFocusZoomSelection}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#087F8C]/40 bg-[#087F8C]/5 px-2.5 py-1.5 text-xs font-semibold text-[#087F8C] transition hover:border-[#087F8C] hover:bg-[#087F8C]/10"
-            >
-              <Scan className="h-3.5 w-3.5" />
-              <span>放大选区</span>
-            </button>
-            <button
-              type="button"
               onClick={handleSelectSmartCenter}
               className="inline-flex items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]"
             >
@@ -907,6 +918,7 @@ export function QrImageCropModal({
               <canvas
                 ref={stageCanvasRef}
                 data-testid="qr-crop-stage"
+                data-stage-box={stageBoxAttr}
                 width={STAGE_W}
                 height={STAGE_H}
                 onPointerDown={handlePointerDown}
@@ -922,7 +934,7 @@ export function QrImageCropModal({
               <div className="flex flex-1 items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => applyControlZoom(view.zoom - 0.35)}
+                  onClick={() => applyControlZoom(view.zoom - 0.25)}
                   disabled={view.zoom <= MIN_ZOOM}
                   aria-label="缩小底图"
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#DEE8EC] bg-white text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C] disabled:opacity-40"
@@ -941,7 +953,7 @@ export function QrImageCropModal({
                 />
                 <button
                   type="button"
-                  onClick={() => applyControlZoom(view.zoom + 0.35)}
+                  onClick={() => applyControlZoom(view.zoom + 0.25)}
                   disabled={view.zoom >= MAX_ZOOM}
                   aria-label="放大底图"
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#DEE8EC] bg-white text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C] disabled:opacity-40"
@@ -979,15 +991,15 @@ export function QrImageCropModal({
                   className="h-36 w-36 rounded object-contain"
                 />
               </div>
-              {crop && (
-                <p className="mt-2 text-[11px] text-[#536D77]">
-                  选区像素：{Math.round(crop.w)} × {Math.round(crop.h)} px
+              {resolvedCrop && (
+                <p data-testid="qr-crop-pixel-size" className="mt-2 text-[11px] text-[#536D77]">
+                  选区像素：{resolvedCrop.w} × {resolvedCrop.h} px
                 </p>
               )}
             </div>
 
             <p className="mt-3 text-center text-[11px] leading-relaxed text-[#536D77]">
-              提示：点击「放大选区」或滚动滚轮放大底图后，拖拽边框更容易精准对齐二维码白边。
+              提示：放大底图将二维码充满选框，拖动暗区或边角控制点对齐二维码四周白边。
             </p>
           </div>
         </div>

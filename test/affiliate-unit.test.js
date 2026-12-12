@@ -1796,50 +1796,47 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
 
   // Verify initial zoom is 100% and zero inline styles exist anywhere in the DOM
   const zoomBadge = cropDialog.getByTestId('qr-crop-zoom-value');
+  const stageCanvas = cropDialog.getByTestId('qr-crop-stage');
+  const pixelSizeEl = cropDialog.getByTestId('qr-crop-pixel-size');
   assert.equal(await zoomBadge.textContent(), '100%');
   assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
-  // Test 1-click "放大选区" zoom-to-selection + mouse wheel zoom + pan tool!
-  await cropDialog.getByRole('button', { name: '放大选区' }).click();
-  const focusZoomPct = parseInt((await zoomBadge.textContent()).replace('%', ''), 10);
-  assert.ok(focusZoomPct >= 180, `expected focus zoom >= 180%, got ${focusZoomPct}%`);
+  const initialStageBoxAttr = await stageCanvas.getAttribute('data-stage-box');
+  assert.ok(initialStageBoxAttr && initialStageBoxAttr.split(',').length === 4);
 
-  const stageCanvas = cropDialog.getByTestId('qr-crop-stage');
+  // Zoom base image via "+" button x2 (100% -> 150%) AND mouse wheel -> stageBox on screen MUST NOT change!
+  await cropDialog.getByRole('button', { name: '放大底图' }).click();
+  await cropDialog.getByRole('button', { name: '放大底图' }).click();
+  assert.equal(await zoomBadge.textContent(), '150%');
+  assert.equal(await stageCanvas.getAttribute('data-stage-box'), initialStageBoxAttr);
+
   const stageBox = await stageCanvas.boundingBox();
   assert.ok(stageBox);
 
-  // Mouse wheel zoom-in directly over the stage canvas
+  // Mouse wheel zoom-in directly over the stage canvas (150% -> >200%) -> stageBox STILL must not grow!
   await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
   await page.mouse.wheel(0, -250);
   const wheelZoomPct = parseInt((await zoomBadge.textContent()).replace('%', ''), 10);
-  assert.ok(wheelZoomPct > focusZoomPct, `expected wheel zoom > ${focusZoomPct}%, got ${wheelZoomPct}%`);
+  assert.ok(wheelZoomPct >= 200, `expected wheel zoom >= 200%, got ${wheelZoomPct}%`);
+  assert.equal(await stageCanvas.getAttribute('data-stage-box'), initialStageBoxAttr);
 
-  // Toggle "平移底图" hand mode -> dragging pans the base image without modifying the 702x702 crop pixels!
+  // Because base image zoomed >200% underneath stationary stageBox, captured source pixels tightened (< 400 px)!
+  const zoomedPixelMatch = /^选区像素：(\d+) × (\d+) px$/.exec((await pixelSizeEl.textContent()).trim());
+  assert.ok(zoomedPixelMatch, `unexpected pixel text: ${await pixelSizeEl.textContent()}`);
+  const zoomedCropW = Number(zoomedPixelMatch[1]);
+  const zoomedCropH = Number(zoomedPixelMatch[2]);
+  assert.ok(zoomedCropW < 450 && zoomedCropW === zoomedCropH, `expected tightened square < 450px, got ${zoomedCropW}x${zoomedCropH}`);
+
+  // Toggle "平移底图" hand mode -> dragging pans the base image while stageBox stays 100% stationary!
   await cropDialog.getByRole('button', { name: '平移底图' }).click();
   await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
   await page.mouse.down();
-  await page.mouse.move(stageBox.x + stageBox.width / 2 + 40, stageBox.y + stageBox.height / 2 + 30, { steps: 4 });
+  await page.mouse.move(stageBox.x + stageBox.width / 2 + 25, stageBox.y + stageBox.height / 2 + 20, { steps: 4 });
   await page.mouse.up();
-  await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
-
-  // Verify zero inline styles even while zoomed & panned
+  assert.equal(await stageCanvas.getAttribute('data-stage-box'), initialStageBoxAttr);
   assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
-  // Reset zoom to 100% and test interactive crop drag + 1:1 square toggle + 90-degree rotation round-trip
-  await cropDialog.getByRole('button', { name: '复位 100%' }).click();
-  assert.equal(await zoomBadge.textContent(), '100%');
-
-  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2 + 25, { steps: 4 });
-  await page.mouse.up();
-
-  await cropDialog.getByRole('button', { name: '1:1 正方形' }).click();
-  await cropDialog.getByRole('button', { name: '向右旋转 90 度' }).click();
-  await cropDialog.getByRole('button', { name: '向左旋转 90 度' }).click();
-  await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
-
-  // Confirm crop -> closes modal, shows square cropped preview & 重新裁剪 button
+  // Confirm while zoomed in -> exported cropped QR image has exact tightened dimensions!
   await cropDialog.getByRole('button', { name: '确认裁剪并使用' }).click();
   await cropDialog.waitFor({ state: 'hidden' });
 
@@ -1854,15 +1851,21 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   }));
   assert.equal(previewMetrics.complete, true);
   assert.equal(previewMetrics.isDataUrl, true);
-  assert.equal(previewMetrics.w, 702);
-  assert.equal(previewMetrics.h, 702);
+  assert.equal(previewMetrics.w, zoomedCropW);
+  assert.equal(previewMetrics.h, zoomedCropH);
 
-  // Re-open cropper via 重新裁剪 -> full original 900x1950 image is preserved!
+  // Re-open cropper via 重新裁剪 -> preserves BOTH zoomed view AND stationary stageBox, and supports reset/rotate!
   await page.getByRole('button', { name: '重新裁剪' }).click();
   await cropDialog.waitFor({ state: 'visible' });
+  assert.equal(parseInt((await zoomBadge.textContent()).replace('%', ''), 10), wheelZoomPct);
+  assert.equal(await stageCanvas.getAttribute('data-stage-box'), initialStageBoxAttr);
+
+  await cropDialog.getByRole('button', { name: '复位 100%' }).click();
+  assert.equal(await zoomBadge.textContent(), '100%');
   await cropDialog.getByRole('button', { name: '全选原图' }).click();
   await cropDialog.getByText('选区像素：900 × 1950 px').waitFor({ state: 'visible' });
-  await cropDialog.getByRole('button', { name: '居中框选' }).click();
+  await cropDialog.getByRole('button', { name: '向右旋转 90 度' }).click();
+  await cropDialog.getByRole('button', { name: '向左旋转 90 度' }).click();
   await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
   await cropDialog.getByRole('button', { name: '确认裁剪并使用' }).click();
   await cropDialog.waitFor({ state: 'hidden' });
