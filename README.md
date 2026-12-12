@@ -34,7 +34,7 @@
 
 ### 1. Web 应用登录交接与门户 Handoff
 
-- **应用登记**：平台管理员通过运营后台 `/admin/apps` 或 `POST /api/admin/apps` 提交 `name`、`description`、`redirectUris` 和 `enabled`，获取应用 UUID 与一次性 `clientSecret`（由应用后端安全保存，支持 `POST /api/admin/apps/:appId/rotate-secret` 轮换；无商品草稿、已发布版本、订单账本、API Key 及用户授权记录的测试应用可通过 `DELETE /api/admin/apps/:appId` 彻底删除）。使用 `PUT/DELETE /api/admin/apps/:appId/operators/:userId` 或 `POST /api/admin/apps/:appId/operators` 分配单应用运营权限。
+- **应用登记**：平台管理员通过运营后台 `/admin/apps` 或 `POST /api/admin/apps` 提交 `name`、`description`、`redirectUris` 和 `enabled`，获取应用 UUID 与一次性 `clientSecret`（由应用后端安全保存，支持 `POST /api/admin/apps/:appId/rotate-secret` 轮换；已停用且无历史订单、订阅、企业席位与积分账本记录的应用可通过 `DELETE /api/admin/apps/:appId` 一并清理配置版本与密钥后彻底删除）。使用 `PUT/DELETE /api/admin/apps/:appId/operators/:userId` 或 `POST /api/admin/apps/:appId/operators` 分配单应用运营权限。
 - **统一登录**：应用生成随机 `state` 绑定浏览器登录会话，重定向至 `GET /login?app_id=<uuid>&redirect_uri=<uri>&state=<state>`（注册可用 `/register`）。回调须逐字匹配已登记白名单（HTTPS 或回环 HTTP，禁止凭据、fragment 及预设 `code`/`state`）。
 - **兑换用户 ID**：回调校验 `state` 后，应用后端使用 HTTP Basic（`appId:clientSecret`）向 `POST /api/apps/login/exchange` 提交 `{"code":"...","redirectUri":"..."}`。授权码 2 分钟内一次性有效，返回 UniHub `userId`（老系统迁移场景同时返回 `localUserId`）。
 - **业务交接（Handoff）**：应用可重定向至 `GET /handoff?app_id=...&redirect_uri=...&action=<checkout|recharge|issue_key>&state=...`（可选 `sku_id`、`tier_id`），引导用户在 UniHub 门户完成购买、充值或签发 API Key 后携带原 `state` 返回应用。

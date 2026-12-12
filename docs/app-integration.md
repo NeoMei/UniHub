@@ -129,7 +129,7 @@ X-CSRF-Token: <csrf_token>
 | 操作 | 接口 | 说明 |
 | --- | --- | --- |
 | 更新应用配置 | `PUT /api/admin/apps/:appId` | 需提交完整的 `name`、`description`、`redirectUris`、`enabled`。停用应用或移除某个回调后，关联的未使用登录码会立即清除。 |
-| 删除测试应用 | `DELETE /api/admin/apps/:appId` | 仅允许删除非内置设备端且无商品草稿、已发布版本、订单/订阅、积分账本、企业席位、模型 API Key 及用户登录/设备授权记录的应用；已有引用的正式应用返回 `409 app_in_use`（含 `reasons`），应改用 `enabled: false` 停用。 |
+| 删除应用 | `DELETE /api/admin/apps/:appId` | 空白应用可直接删除；已配置商品草稿、发布版本、API Key 或登录授权的应用须先设为 `enabled: false` 停用，只要无历史订单、订阅、企业席位与积分账本记录且非内置设备端应用，即可一并清理配置与密钥后彻底删除（含历史账务记录的应用返回 `409 app_in_use`）。 |
 | 轮换客户端密钥 | `POST /api/admin/apps/:appId/rotate-secret` | 立即生成新 `clientSecret`（仅返回一次），旧密钥立刻失效。 |
 | 分配应用运营人员 | `POST /api/admin/apps/:appId/operators`（`{"email": "..."}`）或 `PUT /api/admin/apps/:appId/operators/:userId` | 授权指定用户管理该应用的商品卡、模型路由与售价；移除使用 `DELETE .../operators/:userId`。 |
 
