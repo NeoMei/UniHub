@@ -525,10 +525,13 @@ export async function queryCustomHttpProbeBalance({
 /**
  * 9. Fetch LLMRouter Native Channel Snapshot via Scoped PAT (channel:read [+ channel:operate])
  */
+const NATIVE_BALANCE_CHANNEL_TYPES = new Set([20, 25, 43, 44]); // OpenRouter, Moonshot, DeepSeek, SiliconFlow
+
 export async function fetchLlmRouterChannelsSnapshot({
   baseUrl,
   pat,
   userId,
+  refreshBalances = false,
   refreshChannelIds = [],
   fetchImpl = fetch,
 }) {
@@ -539,15 +542,6 @@ export async function fetchLlmRouterChannelsSnapshot({
     Accept: 'application/json',
     ...(userId ? { 'New-Api-User': String(userId) } : {}),
   };
-
-  for (const chId of refreshChannelIds) {
-    if (!Number.isInteger(chId) || chId <= 0) continue;
-    await fetchImpl(`${root}/api/channel/update_balance/${chId}`, {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(20_000),
-    }).catch(() => {});
-  }
 
   const [listResp, statusResp] = await Promise.all([
     fetchImpl(`${root}/api/channel/?p=1&page_size=200`, {
@@ -585,22 +579,66 @@ export async function fetchLlmRouterChannelsSnapshot({
     if (fx && fx > 0) usdExchangeRate = fx;
   }
 
+  const channels = items.map((ch) => ({
+    id: Number(ch.id),
+    name: String(ch.name ?? `#${ch.id}`),
+    type: Number(ch.type ?? 0),
+    status: Number(ch.status ?? 0), // 1=enabled, 2=manual_disabled, 3=auto_disabled
+    balanceUsd: parseCleanNumber(ch.balance) ?? 0,
+    balanceDetail: ch.balance_detail ?? null,
+    balanceUpdatedTime: Number(ch.balance_updated_time ?? 0),
+    usedQuota: parseCleanNumber(ch.used_quota) ?? 0,
+    models: typeof ch.models === 'string' ? ch.models.split(',').map((s) => s.trim()).filter(Boolean) : [],
+    autoDisabledReason: ch.other_info?.admin_reason || ch.channel_info?.auto_disabled_reason || ch.reason || '',
+  }));
+
+  const targetRefreshIds = new Set(
+    (Array.isArray(refreshChannelIds) ? refreshChannelIds : [])
+      .map(Number)
+      .filter((id) => Number.isInteger(id) && id > 0),
+  );
+  if (refreshBalances) {
+    for (const ch of channels) {
+      if (ch.status === 1 && NATIVE_BALANCE_CHANNEL_TYPES.has(ch.type)) {
+        targetRefreshIds.add(ch.id);
+      }
+    }
+  }
+
+  for (const chId of targetRefreshIds) {
+    const updResp = await fetchImpl(`${root}/api/channel/update_balance/${chId}`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(20_000),
+    }).catch(() => null);
+    if (updResp?.ok) {
+      const updJson = await updResp.json().catch(() => null);
+      const refreshedBal = parseCleanNumber(updJson?.balance ?? updJson?.data?.balance);
+      if (refreshedBal !== null) {
+        const target = channels.find((c) => c.id === chId);
+        if (target) {
+          target.balanceUsd = refreshedBal;
+          target.balanceDetail = updJson?.balance_detail ?? target.balanceDetail;
+          target.balanceUpdatedTime = Math.floor(Date.now() / 1000);
+        }
+      }
+    }
+  }
+
   return {
     quotaPerUnit,
     usdExchangeRate,
-    channels: items.map((ch) => ({
-      id: Number(ch.id),
-      name: String(ch.name ?? `#${ch.id}`),
-      type: Number(ch.type ?? 0),
-      status: Number(ch.status ?? 0), // 1=enabled, 2=manual_disabled, 3=auto_disabled
-      balanceUsd: parseCleanNumber(ch.balance) ?? 0,
-      balanceDetail: ch.balance_detail ?? null,
-      balanceUpdatedTime: Number(ch.balance_updated_time ?? 0),
-      usedQuota: parseCleanNumber(ch.used_quota) ?? 0,
-      models: typeof ch.models === 'string' ? ch.models.split(',').map((s) => s.trim()).filter(Boolean) : [],
-      autoDisabledReason: ch.other_info?.admin_reason || ch.channel_info?.auto_disabled_reason || ch.reason || '',
-    })),
+    channels,
   };
+}
+
+function isLoopbackUrl(rawUrl) {
+  try {
+    const h = new URL(rawUrl).hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -608,30 +646,57 @@ export async function fetchLlmRouterChannelsSnapshot({
  */
 export async function fetchApiRouterProvidersSnapshot({
   baseUrl,
-  adminToken,
+  adminToken = '',
+  operatorSubject = '',
   refreshQuotas = false,
   fetchImpl = fetch,
 }) {
-  if (!baseUrl || !adminToken) return null;
+  if (!baseUrl) return null;
+  const loopback = isLoopbackUrl(baseUrl);
+  const proxySubjectB64 = loopback && operatorSubject
+    ? Buffer.from(String(operatorSubject), 'utf8').toString('base64url')
+    : '';
+  if (!adminToken && !proxySubjectB64) return null;
+
   const root = baseUrl.replace(/\/+$/, '');
-  const headers = {
-    'X-APIRouter-Admin-Token': adminToken,
+  const makeHeaders = (useProxyHeader) => ({
+    ...(useProxyHeader
+      ? { 'X-UniHub-Operator-Subject': proxySubjectB64 }
+      : { 'X-APIRouter-Admin-Token': adminToken }),
     Accept: 'application/json',
-  };
+  });
+
+  let useProxy = !adminToken && Boolean(proxySubjectB64);
 
   if (refreshQuotas) {
-    await fetchImpl(`${root}/api/admin/quotas/probe`, {
+    const probeResp = await fetchImpl(`${root}/api/admin/quotas/probe`, {
       method: 'POST',
-      headers,
+      headers: makeHeaders(useProxy),
       signal: AbortSignal.timeout(20_000),
-    }).catch(() => {});
+    }).catch(() => null);
+    if (probeResp?.status === 401 && !useProxy && proxySubjectB64) {
+      useProxy = true;
+      await fetchImpl(`${root}/api/admin/quotas/probe`, {
+        method: 'POST',
+        headers: makeHeaders(true),
+        signal: AbortSignal.timeout(20_000),
+      }).catch(() => {});
+    }
   }
 
-  const resp = await fetchImpl(`${root}/api/admin/overview`, {
+  let resp = await fetchImpl(`${root}/api/admin/overview`, {
     method: 'GET',
-    headers,
+    headers: makeHeaders(useProxy),
     signal: AbortSignal.timeout(15_000),
   });
+  if (resp.status === 401 && !useProxy && proxySubjectB64) {
+    useProxy = true;
+    resp = await fetchImpl(`${root}/api/admin/overview`, {
+      method: 'GET',
+      headers: makeHeaders(true),
+      signal: AbortSignal.timeout(15_000),
+    });
+  }
   if (!resp.ok) {
     throw new Error(`apirouter_admin_HTTP_${resp.status}`);
   }
@@ -664,8 +729,9 @@ export function extractNumericRemainingFromQuotaJson(quotaJson, customPath = '')
   }
 
   const candidateKeys = [
+    'packageRemainingQuota', 'packageRemainQuota', 'remainPackageQuota',
     'remainingCount', 'remainCount', 'remainingQuota', 'remainQuota',
-    'remaining', 'surplus', 'surplusCount', 'availableCount',
+    'availableQuota', 'remaining', 'surplus', 'surplusCount', 'availableCount',
     'available', 'leftCount', 'balance', 'totalRemaining', 'quota',
   ];
   for (const key of candidateKeys) {

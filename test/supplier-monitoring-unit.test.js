@@ -288,6 +288,8 @@ function createSupplierMemoryPool() {
           last_synced_at: params[10],
           last_sync_error: params[11],
           updated_at: params[12],
+          anchor_balance: params[13] ?? row.anchor_balance,
+          anchor_at: params[14] ?? row.anchor_at,
         };
         suppliers.set(row.id, updated);
         return { rows: [{ ...updated }], rowCount: 1 };
@@ -756,18 +758,36 @@ test('全套官方高稳额度采集器签名与响应解析（阿里云 BSS、�
 
   const apirSnap = await fetchApiRouterProvidersSnapshot({
     baseUrl: 'http://127.0.0.1:14200',
-    adminToken: 'apir_adm_tok',
+    adminToken: 'stale_token',
+    operatorSubject: 'op-sub',
     refreshQuotas: true,
-    fetchImpl: async (url) => {
+    fetchImpl: async (url, init) => {
+      if (!init.headers['X-UniHub-Operator-Subject']) {
+        return new Response(JSON.stringify({ error: 'operator_auth_required' }), { status: 401 });
+      }
       if (url.endsWith('/quotas/probe')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
       return new Response(JSON.stringify({
         providers: [{ id: 'shibo', name: '世舶科技', enabled: true }],
-        keys: [{ id: 'k1', providerId: 'shibo', label: 'Shibo Primary', status: 'active', remainingQuota: { remainingCount: '46,820' } }],
+        keys: [{
+          id: 'k1',
+          providerId: 'shibo',
+          label: 'Shibo Primary',
+          status: 'active',
+          remainingQuota: {
+            amountUnit: '分',
+            balanceAmount: 0,
+            couponAmount: 0,
+            packageRemainingQuota: 5487,
+            packageTotalQuota: 5600,
+            packageUnlimited: false,
+            quotaUnit: '次',
+          },
+        }],
         routes: [],
       }), { status: 200 });
     },
   });
-  assert.equal(extractNumericRemainingFromQuotaJson(apirSnap.keys[0].remainingQuota), 46820);
+  assert.equal(extractNumericRemainingFromQuotaJson(apirSnap.keys[0].remainingQuota), 5487);
 
   // 6. Custom HTTP JSONPath Probe (MCP supplier) & SSRF protection
   assert.throws(() => validateProbeUrl('http://169.254.169.254/latest/meta-data'), /probe_url_private_ip_blocked/);
@@ -873,6 +893,7 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
     if (req.headers['x-csrf-token'] !== req.auth.csrf) return reply.code(403).send({ error: 'invalid_request' });
   };
 
+  let mockDeepSeekBalance = 860.5;
   registerAdminSupplierRoutes(
     app,
     pool,
@@ -897,8 +918,14 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
         if (String(url).includes('apirouter.internal/api/admin/overview')) {
           return new Response(JSON.stringify({
             providers: [{ id: 'shibo', name: '世舶科技', enabled: true }],
-            keys: [{ id: 'k1', providerId: 'shibo', label: 'Shibo Primary', status: 'active', remainingQuota: { remainingCount: 46820 } }],
+            keys: [{ id: 'k1', providerId: 'shibo', label: 'Shibo Primary', status: 'active', remainingQuota: { packageRemainingQuota: 46820, packageTotalQuota: 50000 } }],
             routes: [],
+          }), { status: 200 });
+        }
+        if (String(url).includes('api.deepseek.com/user/balance')) {
+          return new Response(JSON.stringify({
+            is_available: true,
+            balance_infos: [{ currency: 'CNY', total_balance: String(mockDeepSeekBalance), granted_balance: '0', topped_up_balance: String(mockDeepSeekBalance) }],
           }), { status: 200 });
         }
         if (String(url).includes('https://mcp.example.test/credits')) {
@@ -1146,6 +1173,59 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.ok(proj2x.recommendedTopupQuota > proj1x.recommendedTopupQuota);
   assert.ok(proj2x.recommendedTopupCashCurrency > 0);
 
+  // 6c. One-Click Auto-Calibration & Save-and-Calibrate & Official-Site Auto-Topup Detection
+  const dsSupplier = dash1.suppliers.find((s) => s.slug === 'deepseek-official');
+  assert.equal(dsSupplier.supportsApiCalibration, true);
+  assert.equal(dsSupplier.autoCalibrateReady, false);
+  assert.equal(shiboSupplier.supportsApiCalibration, true);
+  assert.equal(shiboSupplier.autoCalibrateReady, true);
+  assert.equal(ocrSupplier.supportsApiCalibration, false);
+
+  // Mount DeepSeek API key with autoCalibrate=true -> immediately calibrates to 860.5 CNY in 1 step!
+  const patchDsRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/admin/suppliers/${dsSupplier.id}`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {
+      credentials: { apiKey: 'sk-deepseek-live-key' },
+      autoCalibrate: true,
+    },
+  });
+  assert.equal(patchDsRes.statusCode, 200);
+  assert.equal(patchDsRes.json().supplier.latestBalance, 860.5);
+  assert.equal(patchDsRes.json().supplier.autoCalibrateReady, true);
+  assert.equal(patchDsRes.json().calibrationReport.calibrated[0].latestBalance, 860.5);
+
+  // Simulate manual placeholder 50,000 on Shibo, then click One-Click Auto-Calibrate -> overwrites with live 46,820!
+  await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${shiboSupplier.id}/topups`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { actionType: 'calibrate', addedQuota: 50000, paidAmountMinor: 0 },
+  });
+  const autoCalAllRes = await app.inject({
+    method: 'POST',
+    url: '/api/admin/suppliers/auto-calibrate',
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {},
+  });
+  assert.equal(autoCalAllRes.statusCode, 200);
+  const calReport = autoCalAllRes.json().calibrationReport;
+  assert.ok(calReport.calibrated.some((c) => c.slug === 'shibo-tender-api' && c.previousBalance === 50000 && c.latestBalance === 46820));
+  assert.ok(calReport.needsCredentials.some((c) => c.slug === 'aliyun-bailian'));
+  assert.ok(calReport.manualOnly.some((c) => c.slug === 'baidu-paddleocr'));
+
+  // Simulate external recharge on DeepSeek official console (860.5 -> 2860.5 CNY) -> routine sync auto-detects & logs arrival!
+  mockDeepSeekBalance = 2860.5;
+  await app.inject({
+    method: 'POST',
+    url: '/api/admin/suppliers/sync-all',
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {},
+  });
+  const afterAutoTopup = (await app.inject({ method: 'GET', url: '/api/admin/suppliers/topups?category=llm' })).json().topups;
+  assert.ok(afterAutoTopup.some((t) => t.paymentMethod === '接口自动感知到账' && t.balanceAfter === 2860.5));
+
   // 7. SSR rendering of /admin/suppliers must contain zero inline style="..." attributes (strict CSP style-src 'self')
   const ssrHtml = renderPage({
     session: {
@@ -1251,7 +1331,27 @@ test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、
       currency: 'CNY',
       get origin() { return originUrl; },
       sessionKey: randomBytes(32),
+      apiRouterAdminConfig: { baseUrl: 'http://127.0.0.1:14200', token: '' },
       sendMailTransport: async () => ({ detail: 'sent' }),
+      supplierFetchImpl: async (url) => {
+        if (String(url).includes('127.0.0.1:14200/api/admin/quotas/probe')) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (String(url).includes('127.0.0.1:14200/api/admin/overview')) {
+          return new Response(JSON.stringify({
+            providers: [{ id: 'shibo', name: '世舶科技', enabled: true }],
+            keys: [{
+              id: 'pk_1',
+              providerId: 'shibo',
+              label: 'Shibo Primary',
+              status: 'active',
+              remainingQuota: { packageRemainingQuota: 5487, packageTotalQuota: 5600, quotaUnit: '次' },
+            }],
+            routes: [],
+          }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      },
     },
   );
 
@@ -1313,6 +1413,12 @@ test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、
   await page.locator('section[aria-label="LLM 模型供应商分区"]').waitFor({ state: 'visible' });
   await page.locator('section[aria-label="API 与 MCP 供应商分区"]').waitFor({ state: 'visible' });
   assert.ok(await page.getByText('邮件预警：ffdeml@gmail.com').isVisible());
+
+  // Click One-Click Auto-Calibrate button and verify Shibo auto-calibrates to live 5,487 次 without opening manual input dialog!
+  await page.getByRole('button', { name: '一键自动校准' }).click();
+  await page.locator('[role="status"]', { hasText: '一键自动校准完成' }).waitFor({ state: 'visible' });
+  const shiboCard = page.locator('article.sup-card', { hasText: '世舶科技' });
+  assert.match(await shiboCard.textContent(), /5,487 次/);
 
   // Filter to API / MCP section only, then switch back to All
   await page.getByRole('tab', { name: /API \/ MCP 供应商/ }).click();

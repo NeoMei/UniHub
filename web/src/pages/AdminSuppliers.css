@@ -1315,3 +1315,42 @@
   color: #58707b;
   font-size: .69rem;
 }
+
+.sup-fc-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .32rem;
+}
+
+.sup-auto-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: .08rem .4rem;
+  border-radius: 999px;
+  font-size: .67rem;
+  font-weight: 620;
+  border: 1px solid #d5e3e8;
+  background: #f5f9fb;
+  color: #48626e;
+}
+
+.sup-auto-tag[data-mode=ready] {
+  background: #e3f6f8;
+  border-color: #9bd7de;
+  color: #06636e;
+}
+
+.sup-auto-tag[data-mode=pending] {
+  background: #fff7e6;
+  border-color: #ebd09d;
+  color: #8a4f08;
+}
+
+.sup-fc-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .35rem;
+}
