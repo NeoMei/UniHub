@@ -129,13 +129,18 @@ class Provider(BaseHTTPRequestHandler):
 def check_navigation(native, edge):
     legacy = {'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'}
 
-    # Public landing, docs, about, and legal pages remain directly accessible on llmrouter.quukk.com.
-    for public_path in ['/', '/?utm=mail', '/?ref=UH7K9M2P', '/docs', '/about', '/privacy-policy', '/user-agreement']:
+    # Public landing, docs, about, brand, and legal pages remain directly accessible on llmrouter.quukk.com.
+    for public_path in ['/', '/?utm=mail', '/?ref=UH7K9M2P', '/docs', '/about', '/privacy-policy', '/user-agreement',
+                        '/brand.html']:
         for client in (NAV, legacy):
             status, h, page = request(edge, public_path, headers=client)
             assert status == 200 and '<html' in page.decode(), (public_path, status)
             assert h['Content-Security-Policy'] == CSP
-    assert request(edge, '/docs/', headers=NAV)[0] == request(native, '/docs/', headers=NAV)[0]
+    for brand_path in ['/docs/', '/brand', '/brand/', '/en/brand', '/en/brand/', '/brand-guide']:
+        es, eh, _ = request(edge, brand_path, headers=NAV)
+        ns, nh, _ = request(native, brand_path, headers=NAV)
+        assert (es, eh['Location']) == (ns, nh['Location']), (brand_path, es, eh['Location'], ns, nh['Location'])
+        assert 'unihub.quukk.com' not in (eh['Location'] or ''), (brand_path, eh['Location'])
 
     # Auth, keys, pricing/store, models, wallet, and native user console routes hand off to UniHub.
     destinations = {
@@ -158,7 +163,6 @@ def check_navigation(native, edge):
         '/dashboard/overview?utm=mail': handoff_url('issue_key', 'llmrouter-console'),
         '/usage-logs': handoff_url('issue_key', 'llmrouter-console'),
         '/usage-logs/?pay=success': handoff_url('issue_key', 'llmrouter-console'),
-        '/brand': handoff_url('issue_key', 'llmrouter-console'),
         '/new-ui/deep/page?token=fixture': handoff_url('issue_key', 'llmrouter-console'),
     }
     for path, destination in destinations.items():
