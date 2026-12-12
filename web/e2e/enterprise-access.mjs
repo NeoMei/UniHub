@@ -13,9 +13,7 @@ export async function verifyEnterpriseAccess(page, origin, operator) {
   await page.getByRole('link', { name: '企业席位', exact: true }).click();
   await page.getByRole('combobox', { name: '成员类型 operator' }).selectOption('paid');
   await page.getByRole('button', { name: '分配席位' }).first().waitFor();
-  await page.getByRole('link', { name: 'API Key', exact: true }).click();
-  assert.equal(await page.getByRole('button', { name: '创建 API Key' }).isDisabled(), false);
-  const select = page.locator('main select').first();
+  const select = page.getByRole('combobox', { name: '邀请成员类型' });
   const appearance = await select.evaluate(element => {
     const style = getComputedStyle(element);
     return { appearance: style.appearance, arrow: style.backgroundImage, paddingRight: style.paddingRight };
@@ -23,6 +21,9 @@ export async function verifyEnterpriseAccess(page, origin, operator) {
   assert.equal(appearance.appearance, 'none');
   assert.match(appearance.arrow, /data:image\/svg\+xml/);
   assert.equal(appearance.paddingRight, '36px');
+  await page.getByRole('link', { name: 'API Key', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: '创建 API Key' }).isDisabled(), false);
+  await page.getByRole('radiogroup', { name: '选择接入应用' }).getByRole('radio').first().waitFor();
   const headerPayer = page.getByRole('combobox', { name: '切换付款账户' });
   const headerMetrics = await headerPayer.evaluate(element => {
     const style = getComputedStyle(element);
