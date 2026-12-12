@@ -624,6 +624,26 @@ export async function savePartnerPayoutMethod(pool, {
         [partner.id, channel],
       );
       partner = updatedPartner;
+    } else if (partner.default_payout_channel === channel) {
+      const { rows: configuredMethods } = await connection.query(
+        `SELECT channel, recipient_name, account_identifier,
+                (qr_image_bytes IS NOT NULL) AS has_qr, updated_at
+         FROM affiliate_payout_methods
+         WHERE partner_id = $1
+         ORDER BY channel ASC`,
+        [partner.id],
+      );
+      const fallback = configuredMethods.find((m) => m.channel !== channel);
+      if (fallback) {
+        const { rows: [updatedPartner] } = await connection.query(
+          `UPDATE affiliate_partners
+           SET default_payout_channel = $2, updated_at = statement_timestamp()
+           WHERE id = $1
+           RETURNING *`,
+          [partner.id, fallback.channel],
+        );
+        partner = updatedPartner;
+      }
     }
 
     return partner;
