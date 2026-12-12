@@ -6,10 +6,10 @@ import {
   createSupplierAccount,
   deleteSupplierAccount,
   getSupplierAlertSettings,
-  listSupplierAlertEvents,
   listSupplierSnapshots,
-  listSupplierTopups,
+  readSupplierAlertEventsPage,
   readSuppliersDashboard,
+  readSupplierTopupsPage,
   readSupplyDemandForecast,
   recordSupplierTopup,
   runSupplierMonitoringCycle,
@@ -268,14 +268,17 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
 
   app.get('/api/admin/suppliers/topups', auth, async (request, reply) => {
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    reply.header('cache-control', 'no-store');
     try {
-      const topups = await listSupplierTopups(pool, {
+      return await readSupplierTopupsPage(pool, {
         category: request.query?.category,
         supplierId: request.query?.supplierId,
         invoiceStatus: request.query?.invoiceStatus,
+        actionType: request.query?.actionType,
+        page: request.query?.page,
+        pageSize: request.query?.pageSize,
         limit: request.query?.limit,
       });
-      return { topups };
     } catch (error) {
       return sendBillingError(reply, error);
     }
@@ -356,12 +359,17 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
 
   app.get('/api/admin/suppliers/alerts', auth, async (request, reply) => {
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    reply.header('cache-control', 'no-store');
     try {
-      const events = await listSupplierAlertEvents(pool, {
+      return await readSupplierAlertEventsPage(pool, {
         category: request.query?.category,
+        supplierId: request.query?.supplierId,
+        level: request.query?.level,
+        status: request.query?.status,
+        page: request.query?.page,
+        pageSize: request.query?.pageSize,
         limit: request.query?.limit,
       });
-      return { events };
     } catch (error) {
       return sendBillingError(reply, error);
     }

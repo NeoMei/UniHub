@@ -99,13 +99,15 @@ export default function App({ initialPage, location = window.location }) {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  function navigate(nextPath) {
+  function navigate(nextPath, options = {}) {
     const nextUrl = new URL(nextPath, window.location.origin);
     window.history.pushState({}, '', nextPath);
     setRoute(nextUrl.pathname || '/');
     setLocationSearch(nextUrl.search);
     syncHandoff(nextUrl.search);
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    if (!options?.preserveScroll) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
   }
 
   async function switchAccount(accountId) {
@@ -197,7 +199,7 @@ export default function App({ initialPage, location = window.location }) {
     const searchParams = new URLSearchParams(locationSearch);
     const kind = searchParams.get('kind') === 'enterprise' ? 'enterprise' : 'personal';
     const initialGateway = searchParams.get('gateway') || '';
-    const props = { session, enterpriseId, onNavigate: navigate, onRefreshSession: refreshSession, appId: appId ?? defaultId, kind, initialGateway,
+    const props = { session, enterpriseId, locationSearch, onNavigate: navigate, onRefreshSession: refreshSession, appId: appId ?? defaultId, kind, initialGateway,
       onAppChange: id => navigate(appAdminPath(page, id, kind)),
       onKindChange: (value, id) => navigate(appAdminPath(page, id || appId, value)),
     };

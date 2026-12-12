@@ -495,7 +495,6 @@ function createSupplierMemoryPool() {
         return { rows: [{ added }], rowCount: 1 };
       }
       if (sql.includes('FROM supplier_topup_records t JOIN supplier_accounts s')) {
-        const limit = params[params.length - 1];
         let list = [...topups.values()].map((t) => {
           const s = suppliers.get(t.supplier_id) || {};
           const u = users.get(t.created_by);
@@ -508,11 +507,35 @@ function createSupplierMemoryPool() {
             operator_name: u?.name || u?.email || null,
           };
         });
-        if (sql.includes('s.category = $1')) {
-          list = list.filter((r) => r.supplier_category === params[0]);
+        const catMatch = /s\.category = \$(\d+)/.exec(sql);
+        if (catMatch) list = list.filter((r) => r.supplier_category === params[Number(catMatch[1]) - 1]);
+        const supMatch = /t\.supplier_id = \$(\d+)/.exec(sql);
+        if (supMatch) list = list.filter((r) => r.supplier_id === params[Number(supMatch[1]) - 1]);
+        const invMatch = /t\.invoice_status = \$(\d+)/.exec(sql);
+        if (invMatch) list = list.filter((r) => r.invoice_status === params[Number(invMatch[1]) - 1]);
+        const actMatch = /t\.action_type = \$(\d+)/.exec(sql);
+        if (actMatch) list = list.filter((r) => r.action_type === params[Number(actMatch[1]) - 1]);
+
+        if (sql.includes('COUNT(*)::int AS total_count')) {
+          const totalPaid = list.reduce((acc, r) => acc + BigInt(r.paid_amount_minor || 0), 0n);
+          const pendingInv = list.filter((r) => r.invoice_status === 'pending').length;
+          return {
+            rows: [{
+              total_count: list.length,
+              total_paid_minor: totalPaid.toString(),
+              pending_invoice_count: pendingInv,
+            }],
+            rowCount: 1,
+          };
         }
-        list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-        return { rows: list.slice(0, limit), rowCount: Math.min(list.length, limit) };
+
+        list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at) || String(b.id).localeCompare(String(a.id)));
+        const limMatch = /LIMIT \$(\d+)/.exec(sql);
+        const offMatch = /OFFSET \$(\d+)/.exec(sql);
+        const limit = limMatch ? Number(params[Number(limMatch[1]) - 1]) : list.length;
+        const offset = offMatch ? Number(params[Number(offMatch[1]) - 1]) : 0;
+        const sliced = list.slice(offset, offset + limit);
+        return { rows: sliced, rowCount: sliced.length };
       }
       if (sql.startsWith('UPDATE supplier_topup_records t SET invoice_status = $2')) {
         const row = topups.get(params[0]);
@@ -616,16 +639,39 @@ function createSupplierMemoryPool() {
         return { rows: [updated], rowCount: 1 };
       }
       if (sql.includes('FROM supplier_alert_events e JOIN supplier_accounts s')) {
-        const limit = params[params.length - 1];
         let list = [...alertEvents.values()].map((e) => ({
           ...e,
           supplier_name: suppliers.get(e.supplier_id)?.name || '',
         }));
-        if (sql.includes('WHERE e.category = $1')) {
-          list = list.filter((e) => e.category === params[0]);
+        const catMatch = /e\.category = \$(\d+)/.exec(sql);
+        if (catMatch) list = list.filter((e) => e.category === params[Number(catMatch[1]) - 1]);
+        const supMatch = /e\.supplier_id = \$(\d+)/.exec(sql);
+        if (supMatch) list = list.filter((e) => e.supplier_id === params[Number(supMatch[1]) - 1]);
+        const lvlMatch = /e\.level = \$(\d+)/.exec(sql);
+        if (lvlMatch) list = list.filter((e) => e.level === params[Number(lvlMatch[1]) - 1]);
+        const stMatch = /e\.status = \$(\d+)/.exec(sql);
+        if (stMatch) list = list.filter((e) => e.status === params[Number(stMatch[1]) - 1]);
+
+        if (sql.includes('COUNT(*)::int AS total_count')) {
+          const activeCount = list.filter((e) => e.status === 'active').length;
+          const criticalActiveCount = list.filter((e) => e.status === 'active' && e.level === 'critical').length;
+          return {
+            rows: [{
+              total_count: list.length,
+              active_count: activeCount,
+              critical_active_count: criticalActiveCount,
+            }],
+            rowCount: 1,
+          };
         }
-        list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-        return { rows: list.slice(0, limit), rowCount: Math.min(list.length, limit) };
+
+        list.sort((a, b) => new Date(b.created_at) - new Date(a.created_at) || String(b.id).localeCompare(String(a.id)));
+        const limMatch = /LIMIT \$(\d+)/.exec(sql);
+        const offMatch = /OFFSET \$(\d+)/.exec(sql);
+        const limit = limMatch ? Number(params[Number(limMatch[1]) - 1]) : list.length;
+        const offset = offMatch ? Number(params[Number(offMatch[1]) - 1]) : 0;
+        const sliced = list.slice(offset, offset + limit);
+        return { rows: sliced, rowCount: sliced.length };
       }
       if (sql.startsWith('UPDATE supplier_alert_events SET status = \'acked\'')) {
         const ev = alertEvents.get(params[0]);
@@ -1271,8 +1317,45 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   const afterDelDash = (await app.inject({ method: 'GET', url: '/api/admin/suppliers' })).json();
   assert.equal(afterDelDash.suppliers.some((s) => s.id === addedMcpId), false);
 
-  // 7. SSR rendering of /admin/suppliers must contain zero inline style="..." attributes (strict CSP style-src 'self')
-  const ssrHtml = renderPage({
+  // 6e. Server-side pagination & multi-dimensional filtering for topups & alert events
+  const pagedTopupsP1 = (await app.inject({
+    method: 'GET',
+    url: '/api/admin/suppliers/topups?category=llm&page=1&pageSize=2',
+  })).json();
+  assert.equal(pagedTopupsP1.page, 1);
+  assert.equal(pagedTopupsP1.pageSize, 2);
+  assert.equal(pagedTopupsP1.topups.length, 2);
+  assert.ok(pagedTopupsP1.total >= 4);
+  assert.equal(pagedTopupsP1.hasNext, true);
+  assert.ok(Number(pagedTopupsP1.summary.filteredPaidMinor) >= 90000);
+
+  const pagedTopupsP2 = (await app.inject({
+    method: 'GET',
+    url: '/api/admin/suppliers/topups?category=llm&page=2&pageSize=2',
+  })).json();
+  assert.equal(pagedTopupsP2.page, 2);
+  assert.ok(pagedTopupsP2.topups.length >= 2);
+  assert.notEqual(pagedTopupsP1.topups[0].id, pagedTopupsP2.topups[0].id);
+
+  const onlyPackTopups = (await app.inject({
+    method: 'GET',
+    url: `/api/admin/suppliers/topups?supplierId=${ocrSupplier.id}&actionType=pack_purchase&invoiceStatus=received`,
+  })).json();
+  assert.equal(onlyPackTopups.total, 1);
+  assert.equal(onlyPackTopups.topups[0].externalRef, 'BD-20261212');
+
+  const pagedAlertsP1 = (await app.inject({
+    method: 'GET',
+    url: '/api/admin/suppliers/alerts?page=1&pageSize=1',
+  })).json();
+  assert.equal(pagedAlertsP1.page, 1);
+  assert.equal(pagedAlertsP1.pageSize, 1);
+  assert.equal(pagedAlertsP1.events.length, 1);
+  assert.ok(pagedAlertsP1.total >= 2);
+  assert.equal(pagedAlertsP1.hasNext, true);
+
+  // 7. SSR rendering of /admin/suppliers and all ?tab= subpages must contain zero inline style="..." attributes (strict CSP style-src 'self')
+  const ssrPageData = {
     session: {
       csrf: 'csrf-tok-1',
       region: 'cn',
@@ -1283,7 +1366,8 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
     },
     publicApps: [],
     regionInfo: { region: 'cn', currency: 'CNY' },
-  }, new URL('https://unihub.quukk.com/admin/suppliers'));
+  };
+  const ssrHtml = renderPage(ssrPageData, new URL('https://unihub.quukk.com/admin/suppliers'));
 
   assert.match(ssrHtml, /供货商额度与充值/);
   assert.match(ssrHtml, /前端消耗 vs 后端供应/);
@@ -1291,9 +1375,20 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.match(ssrHtml, /API 与 MCP 供应商/);
   assert.match(ssrHtml, /ffdeml@gmail\.com/);
   assert.doesNotMatch(ssrHtml, /\sstyle=/i);
+
+  for (const [subTab, expectedHeading] of [
+    ['replenish', /后端货源补货时机排期表/],
+    ['forecast', /动态供需推演与补货时机预测/],
+    ['ledger', /供货商充值与采购台账/],
+    ['alerts', /供货商邮件预警通道设置/],
+  ]) {
+    const subHtml = renderPage(ssrPageData, new URL(`https://unihub.quukk.com/admin/suppliers?tab=${subTab}`));
+    assert.match(subHtml, expectedHeading, `Expected heading for ?tab=${subTab}`);
+    assert.doesNotMatch(subHtml, /\sstyle=/i, `Inline style detected on ?tab=${subTab}`);
+  }
 });
 
-test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、登记充值与水位重算零 CSP 违规', async (t) => {
+test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表分页、补货排期与水位重算零 CSP 违规', async (t) => {
   let chromium;
   try {
     ({ chromium } = await import('../web/node_modules/playwright/index.mjs'));
@@ -1454,10 +1549,32 @@ test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、
   await page.goto(`${address}/admin/suppliers`, { waitUntil: 'networkidle' });
   await page.locator('h1', { hasText: '供货商额度与充值' }).waitFor({ state: 'visible' });
 
-  // Verify both categorized sections render distinctly
-  await page.locator('section[aria-label="LLM 模型供应商分区"]').waitFor({ state: 'visible' });
-  await page.locator('section[aria-label="API 与 MCP 供应商分区"]').waitFor({ state: 'visible' });
+  // Verify both categorized sections render immediately on the default Accounts subpage, with active 4-per-page pagination on LLM section
+  const llmSection = page.locator('section[aria-label="LLM 模型供应商分区"]');
+  const apiSection = page.locator('section[aria-label="API 与 MCP 供应商分区"]');
+  await llmSection.waitFor({ state: 'visible' });
+  await apiSection.waitFor({ state: 'visible' });
   assert.ok(await page.getByText('邮件预警：ffdeml@gmail.com').isVisible());
+  assert.equal(await llmSection.locator('article.sup-card').count(), 4);
+
+  // Navigate LLM section pager to Page 2 (shows remaining 2 of 6 LLM suppliers) and back to Page 1
+  const llmPager = llmSection.locator('nav[aria-label="LLM 模型供应商分页"]');
+  assert.match(await llmPager.textContent(), /第 1 \/ 2 页/);
+  await llmPager.getByRole('button', { name: '下一页' }).click();
+  assert.equal(await llmSection.locator('article.sup-card').count(), 2);
+  assert.ok(await llmSection.locator('article.sup-card', { hasText: '智谱 AI' }).isVisible());
+  await llmPager.getByRole('button', { name: '上一页' }).click();
+  assert.equal(await llmSection.locator('article.sup-card').count(), 4);
+
+  // Test progressive route & channel disclosure inside a card and compact table layout mode
+  const ocrCard = page.locator('article.sup-card', { hasText: '百度飞桨 AI Studio' });
+  await ocrCard.getByRole('button', { name: /展开路由与渠道/ }).click();
+  assert.match(await ocrCard.textContent(), /PaddleOCR-VL-1\.6/);
+  await ocrCard.getByRole('button', { name: /收起明细/ }).click();
+
+  await page.locator('div[aria-label="展示布局切换"]').getByRole('button', { name: '列表' }).click();
+  await page.locator('section[aria-label="供货商紧凑列表视图"]').waitFor({ state: 'visible' });
+  await page.locator('div[aria-label="展示布局切换"]').getByRole('button', { name: '卡片' }).click();
 
   // Click One-Click Auto-Calibrate button and verify Shibo auto-calibrates to live 5,487 次 without opening manual input dialog!
   await page.getByRole('button', { name: '一键自动校准' }).click();
@@ -1466,13 +1583,12 @@ test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、
   assert.match(await shiboCard.textContent(), /5,487 次/);
 
   // Filter to API / MCP section only, then switch back to All
-  await page.getByRole('tab', { name: /API \/ MCP 供应商/ }).click();
+  await page.locator('div[aria-label="按供应商类别切换"]').getByRole('tab', { name: /API \/ MCP 供应商/ }).click();
   assert.equal(await page.locator('section[aria-label="LLM 模型供应商分区"]').count(), 0);
   assert.equal(await page.locator('section[aria-label="API 与 MCP 供应商分区"]').count(), 1);
-  await page.getByRole('tab', { name: /全部分区视图/ }).click();
+  await page.locator('div[aria-label="按供应商类别切换"]').getByRole('tab', { name: /全部分区视图/ }).click();
 
   // Calibrate/Topup Baidu OCR via modal and verify live update + trend chart modal
-  const ocrCard = page.locator('article.sup-card', { hasText: '百度飞桨 AI Studio' });
   await ocrCard.getByRole('button', { name: '登记充值 / 校准' }).click();
   const dialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
   await dialog.waitFor({ state: 'visible' });
@@ -1484,33 +1600,50 @@ test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、
   await page.getByRole('button', { name: '立即全量巡检' }).click();
   await page.locator('[role="status"]', { hasText: '已完成全量巡检' }).waitFor({ state: 'visible' });
 
-  // Verify Dynamic Supply-Demand Forecast Panel & SVG Dual-Zone Chart render with zero CSP violations
-  const forecastPanel = page.locator('section[aria-label="前端消耗与后端供应动态预测"]');
-  await forecastPanel.waitFor({ state: 'visible' });
-  await forecastPanel.locator('svg[aria-label="前后端供需历史与未来14天补货推演图"]').waitFor({ state: 'visible' });
+  // Switch to Subpage 2: Replenishment Schedule (?tab=replenish), simulate 2.0x growth, test 1-click recommended replenishment, then jump to Forecast curve
+  const subnav = page.locator('nav[aria-label="供货商管理功能分页"]');
+  await subnav.getByRole('tab', { name: /补货排期与建议/ }).click();
+  assert.match(page.url(), /\?tab=replenish/);
+  const replenishPanel = page.locator('section[aria-label="后端货源补货时机排期与建议"]');
+  await replenishPanel.waitFor({ state: 'visible' });
+  await replenishPanel.getByRole('button', { name: '2.0x' }).click();
+  assert.match(await replenishPanel.textContent(), /2\.0x \(\+100%\)/);
 
-  // Simulate 2.0x frontend traffic growth and focus Baidu OCR single-supplier native curve
-  await forecastPanel.getByRole('button', { name: '2.0x' }).click();
-  assert.match(await forecastPanel.textContent(), /2\.0x \(\+100%\)/);
-  await forecastPanel.locator('.sup-fc-plan-row', { hasText: '百度飞桨 AI Studio' }).getByRole('button', { name: /百度飞桨 AI Studio/ }).click();
-  assert.match(await forecastPanel.textContent(), /原生单位：页/);
-
-  // Click 1-click recommended replenishment button and verify modal pre-fills recommended quota
-  await forecastPanel.locator('.sup-fc-plan-row', { hasText: '百度飞桨 AI Studio' }).getByRole('button', { name: '按建议补货' }).click();
+  const ocrPlanRow = replenishPanel.locator('.sup-fc-plan-row', { hasText: '百度飞桨 AI Studio' });
+  await ocrPlanRow.getByRole('button', { name: '按建议补货' }).click();
   const prefilledDialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
   await prefilledDialog.waitFor({ state: 'visible' });
   const prefilledVal = await prefilledDialog.locator('input[type="number"]').first().inputValue();
   assert.ok(Number(prefilledVal) > 50000, `Expected prefilled recommended quota > 50000, got ${prefilledVal}`);
   await prefilledDialog.getByRole('button', { name: '取消' }).click();
 
-  // Open trend & config modal (renders SVG trend line without CSP inline style violations)
+  // Click supplier name in Replenishment Schedule -> jumps directly to Subpage 3: Dynamic Supply-Demand Forecast (?tab=forecast) focused on native unit curve!
+  await ocrPlanRow.getByRole('button', { name: '百度飞桨 AI Studio' }).click();
+  assert.match(page.url(), /\?tab=forecast/);
+  const forecastPanel = page.locator('section[aria-label="前端消耗与后端供应动态预测"]');
+  await forecastPanel.waitFor({ state: 'visible' });
+  await forecastPanel.locator('svg[aria-label="前后端供需历史与未来14天补货推演图"]').waitFor({ state: 'visible' });
+  assert.match(await forecastPanel.textContent(), /原生单位：页/);
+
+  // Switch to Subpage 4: Topup & Procurement Ledger (?tab=ledger) and Subpage 5: Email Alerts & Settings (?tab=alerts)
+  await subnav.getByRole('tab', { name: /充值与采购台账/ }).click();
+  assert.match(page.url(), /\?tab=ledger/);
+  await page.locator('nav[aria-label="充值与采购台账分页"]').waitFor({ state: 'visible' });
+
+  await subnav.getByRole('tab', { name: /邮件预警与通知/ }).click();
+  assert.match(page.url(), /\?tab=alerts/);
+  await page.getByRole('button', { name: '编辑发信与收件配置' }).click();
+  await page.getByRole('button', { name: '收起通道配置' }).click();
+
+  // Return to Subpage 1: Supplier Accounts, verify trend & config modal, and delete unused zero-paid supplier on Page 2
+  await subnav.getByRole('tab', { name: /供货商账户与水位/ }).click();
   await ocrCard.getByRole('button', { name: '配置与趋势' }).click();
   const cfgDialog = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
   await cfgDialog.waitFor({ state: 'visible' });
   await cfgDialog.locator('svg[aria-label="供货商剩余额度变化趋势图"]').waitFor({ state: 'visible' });
   await cfgDialog.getByRole('button', { name: '关闭', exact: true }).click();
 
-  // Delete an unused zero-paid supplier via two-step inline confirmation in Config modal
+  await llmPager.getByRole('button', { name: '下一页' }).click();
   const zhipuCard = page.locator('article.sup-card', { hasText: '智谱 AI' });
   await zhipuCard.getByRole('button', { name: '配置与趋势' }).click();
   const delDialog = page.getByRole('dialog', { name: '供货商采集配置与趋势' });

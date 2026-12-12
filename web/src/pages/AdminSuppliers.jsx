@@ -1,5 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Mail, Plus, RefreshCw, X, Zap } from 'lucide-react';
+import {
+  Bell,
+  CalendarClock,
+  ChevronDown,
+  ChevronUp,
+  FileSpreadsheet,
+  LayoutGrid,
+  List,
+  Mail,
+  Plus,
+  RefreshCw,
+  TrendingUp,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react';
 import { apiRequest, formatDateTime, formatMoney } from '../lib/api.js';
 import { Header, Panel, PlatformPage } from './AdminOperations.jsx';
 import './AdminSuppliers.css';
@@ -40,14 +55,32 @@ const COLLECTOR_LABELS = {
   subscription_watch: '订阅套餐到期与通道熔断监控',
 };
 
-const HEALTH_RANK = {
+const ALERT_TIER = {
   critical: 0,
   sync_error: 1,
   warning: 2,
+  healthy: 3,
   unconfigured: 3,
-  healthy: 4,
   disabled: 5,
 };
+
+const URGENCY_LABELS = {
+  immediate: '立即下单补货',
+  soon: '7天内需下单',
+  watch: '14天内关注',
+  ample: '库存安全充裕',
+  unconfigured: '待首次校准',
+};
+
+const URGENCY_RANK = {
+  immediate: 0,
+  soon: 1,
+  watch: 2,
+  ample: 3,
+  unconfigured: 4,
+};
+
+const VALID_SUBPAGES = new Set(['accounts', 'replenish', 'forecast', 'ledger', 'alerts']);
 
 const ERROR_MESSAGES = {
   invalid_supplier_slug: '供货商标识仅允许小写字母、数字、连字符或下划线（2-64位）。',
@@ -61,6 +94,12 @@ const ERROR_MESSAGES = {
   operator_required: '需要平台管理员权限。',
 };
 
+function parseSubpageFromSearch(locationSearch) {
+  if (!locationSearch) return 'accounts';
+  const tab = new URLSearchParams(locationSearch).get('tab');
+  return tab && VALID_SUBPAGES.has(tab) ? tab : 'accounts';
+}
+
 function formatQuotaValue(val, unit) {
   if (val == null || Number.isNaN(Number(val))) return '待首次同步 / 校准';
   const num = Number(val);
@@ -69,15 +108,133 @@ function formatQuotaValue(val, unit) {
   return `${Math.round(num).toLocaleString('zh-CN')} ${unit}`;
 }
 
-export function AdminSuppliersPage({ session, onNavigate }) {
-  return <PlatformPage session={session} onNavigate={onNavigate} view={SuppliersAdminView} />;
+function buildPageNumbers(current, totalPages) {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, idx) => idx + 1);
+  }
+  const pages = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(totalPages - 1, current + 1);
+  if (start > 2) pages.push('ellipsis-start');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < totalPages - 1) pages.push('ellipsis-end');
+  pages.push(totalPages);
+  return pages;
 }
 
-function SuppliersAdminView({ session }) {
+function SupplierPager({
+  page,
+  pageSize,
+  total,
+  unitLabel = '条',
+  pageSizeOptions = [],
+  onPageChange,
+  onPageSizeChange,
+  ariaLabel = '列表分页导航',
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = total === 0 ? 0 : (safePage - 1) * pageSize + 1;
+  const endIdx = Math.min(total, safePage * pageSize);
+  const pageItems = buildPageNumbers(safePage, totalPages);
+
+  return (
+    <nav className="sup-pager" aria-label={ariaLabel}>
+      <div className="sup-pager-info">
+        <span>
+          共 <strong>{total}</strong> {unitLabel}
+          {total > 0 ? ` · 当前显示第 ${startIdx}–${endIdx} ${unitLabel}` : ''}
+        </span>
+        <span className="sup-pager-sep">第 {safePage} / {totalPages} 页</span>
+      </div>
+
+      <div className="sup-pager-controls">
+        {pageSizeOptions.length > 0 && onPageSizeChange && (
+          <select
+            className="sup-select sup-pager-size"
+            aria-label={`每页显示${unitLabel}数`}
+            value={pageSize}
+            onChange={(e) => {
+              onPageSizeChange(Number(e.target.value));
+              onPageChange(1);
+            }}
+          >
+            {pageSizeOptions.map((opt) => (
+              <option key={opt} value={opt}>每页 {opt} {unitLabel}</option>
+            ))}
+          </select>
+        )}
+
+        <button
+          type="button"
+          className="admin-action sup-btn-sm"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(safePage - 1)}
+        >
+          上一页
+        </button>
+
+        <div className="sup-pager-nums">
+          {pageItems.map((item) => (
+            typeof item === 'string' ? (
+              <span key={item} className="sup-pager-ellipsis" aria-hidden="true">…</span>
+            ) : (
+              <button
+                key={item}
+                type="button"
+                className="sup-pager-num"
+                aria-current={item === safePage ? 'page' : undefined}
+                onClick={() => onPageChange(item)}
+              >
+                {item}
+              </button>
+            )
+          ))}
+        </div>
+
+        <button
+          type="button"
+          className="admin-action sup-btn-sm"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(safePage + 1)}
+        >
+          下一页
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+export function AdminSuppliersPage({ session, onNavigate, locationSearch = '' }) {
+  return (
+    <PlatformPage
+      session={session}
+      onNavigate={onNavigate}
+      locationSearch={locationSearch}
+      view={SuppliersAdminView}
+    />
+  );
+}
+
+function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
+  const [subpage, setSubpage] = useState(() => parseSubpageFromSearch(locationSearch));
+
+  useEffect(() => {
+    setSubpage(parseSubpageFromSearch(locationSearch));
+  }, [locationSearch]);
+
+  function switchSubpage(nextTab) {
+    if (!VALID_SUBPAGES.has(nextTab)) return;
+    setSubpage(nextTab);
+    if (onNavigate) {
+      const targetHref = nextTab === 'accounts' ? '/admin/suppliers' : `/admin/suppliers?tab=${nextTab}`;
+      onNavigate(targetHref, { preserveScroll: true });
+    }
+  }
+
+  // Core datasets
   const [dashboard, setDashboard] = useState(null);
   const [supplyDemand, setSupplyDemand] = useState(null);
-  const [topups, setTopups] = useState([]);
-  const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [syncingAll, setSyncingAll] = useState(false);
   const [calibratingAll, setCalibratingAll] = useState(false);
@@ -86,22 +243,81 @@ function SuppliersAdminView({ session }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
-  // Categorized filters
+  // Subpage 1 (Accounts) filters, layout & pagination
   const [categoryTab, setCategoryTab] = useState('all'); // 'all' | 'llm' | 'api_mcp' | 'data_api' | 'mcp_server'
   const [riskFilter, setRiskFilter] = useState('all'); // 'all' | 'alert' | 'p0' | 'unconfigured'
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('risk');
+  const [accountsViewMode, setAccountsViewMode] = useState('cards'); // 'cards' | 'table'
+  const [llmPage, setLlmPage] = useState(1);
+  const [apiPage, setApiPage] = useState(1);
+  const [sectionPageSize, setSectionPageSize] = useState(4);
+  const [singleCatPage, setSingleCatPage] = useState(1);
+  const [singleCatPageSize, setSingleCatPageSize] = useState(6);
+  const [tablePage, setTablePage] = useState(1);
+  const [tablePageSize, setTablePageSize] = useState(8);
 
-  // Bottom ledger & alert tabs
-  const [bottomTab, setBottomTab] = useState('ledger');
+  // Shared Scenario Simulator State (Subpage 2 Replenish & Subpage 3 Forecast)
+  const [forecastScope, setForecastScope] = useState('scope:all');
+  const [growthMultiplier, setGrowthMultiplier] = useState(1.0);
+  const [leadTimeDays, setLeadTimeDays] = useState(3);
+  const [targetBufferDays, setTargetBufferDays] = useState(30);
+  const [burnBasis, setBurnBasis] = useState('peak');
+  const [activeSlotIdx, setActiveSlotIdx] = useState(null);
+
+  // Subpage 2 (Replenishment Schedule) filters & pagination
+  const [replenishUrgency, setReplenishUrgency] = useState('all');
+  const [replenishCat, setReplenishCat] = useState('all');
+  const [replenishQuery, setReplenishQuery] = useState('');
+  const [replenishPage, setReplenishPage] = useState(1);
+  const [replenishPageSize, setReplenishPageSize] = useState(6);
+
+  // Subpage 3 (Forecast App Drivers) pagination
+  const [appDriversPage, setAppDriversPage] = useState(1);
+  const [appDriversPageSize, setAppDriversPageSize] = useState(6);
+
+  // Subpage 4 (Topup & Procurement Ledger) server-side filters & pagination
   const [ledgerCatFilter, setLedgerCatFilter] = useState('');
+  const [ledgerSupplierFilter, setLedgerSupplierFilter] = useState('');
+  const [ledgerInvoiceFilter, setLedgerInvoiceFilter] = useState('');
+  const [ledgerActionFilter, setLedgerActionFilter] = useState('');
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerPageSize, setLedgerPageSize] = useState(10);
+  const [topupPageData, setTopupPageData] = useState({
+    topups: [],
+    total: 0,
+    page: 1,
+    pageSize: 10,
+    totalPages: 1,
+    hasNext: false,
+    summary: { filteredPaidMinor: '0', pendingInvoiceCount: 0 },
+  });
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+
+  // Subpage 5 (Email Alerts & Channel Config) server-side filters & pagination
+  const [alertCatFilter, setAlertCatFilter] = useState('');
+  const [alertSupplierFilter, setAlertSupplierFilter] = useState('');
+  const [alertLevelFilter, setAlertLevelFilter] = useState('');
+  const [alertStatusFilter, setAlertStatusFilter] = useState('');
+  const [alertsPage, setAlertsPage] = useState(1);
+  const [alertsPageSize, setAlertsPageSize] = useState(10);
+  const [alertPageData, setAlertPageData] = useState({
+    events: [],
+    total: 0,
+    page: 1,
+    pageSize: 10,
+    totalPages: 1,
+    hasNext: false,
+    summary: { activeCount: 0, criticalActiveCount: 0 },
+  });
+  const [alertsLoading, setAlertsLoading] = useState(false);
+  const [mailConfigOpen, setMailConfigOpen] = useState(false);
 
   // Modals
   const [topupModal, setTopupModal] = useState(null);
   const [configModal, setConfigModal] = useState(null);
   const [configSnapshots, setConfigSnapshots] = useState([]);
   const [addModalOpen, setAddModalOpen] = useState(false);
-  const [mailModalOpen, setMailModalOpen] = useState(false);
   const [modalBusy, setModalBusy] = useState(false);
 
   // Topup form state
@@ -179,20 +395,96 @@ function SuppliersAdminView({ session }) {
     warningRepeatMinutes: '1440',
   });
 
+  function hydrateMailFormFromSettings(s) {
+    setMailForm({
+      enabled: s ? s.enabled : true,
+      recipients: s?.recipients || 'ffdeml@gmail.com',
+      driver: s?.driver || 'smtp',
+      senderAddress: s?.senderAddress || '',
+      senderName: s?.senderName || 'UniHub 供货商额度监控',
+      smtpHost: s?.driverConfig?.host || '',
+      smtpPort: String(s?.driverConfig?.port || 465),
+      smtpUsername: s?.driverConfig?.username || '',
+      secretValue: '',
+      directMailAk: s?.driverConfig?.accessKeyId || '',
+      criticalRepeatMinutes: String(s?.criticalRepeatMinutes || 120),
+      warningRepeatMinutes: String(s?.warningRepeatMinutes || 1440),
+    });
+  }
+
+  async function loadLedgerPage(silent = false) {
+    if (!silent) setLedgerLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (ledgerCatFilter) qs.set('category', ledgerCatFilter);
+      if (ledgerSupplierFilter) qs.set('supplierId', ledgerSupplierFilter);
+      if (ledgerInvoiceFilter) qs.set('invoiceStatus', ledgerInvoiceFilter);
+      if (ledgerActionFilter) qs.set('actionType', ledgerActionFilter);
+      qs.set('page', String(ledgerPage));
+      qs.set('pageSize', String(ledgerPageSize));
+      const res = await apiRequest(`/api/admin/suppliers/topups?${qs.toString()}`);
+      const d = res.data || {};
+      const rows = d.topups ?? [];
+      setTopupPageData({
+        topups: rows,
+        total: d.total ?? rows.length,
+        page: d.page ?? ledgerPage,
+        pageSize: d.pageSize ?? ledgerPageSize,
+        totalPages: d.totalPages ?? 1,
+        hasNext: Boolean(d.hasNext),
+        summary: d.summary ?? { filteredPaidMinor: '0', pendingInvoiceCount: 0 },
+      });
+    } catch (err) {
+      setError(ERROR_MESSAGES[err?.code] || '读取采购台账数据失败，请刷新重试。');
+    } finally {
+      if (!silent) setLedgerLoading(false);
+    }
+  }
+
+  async function loadAlertsPage(silent = false) {
+    if (!silent) setAlertsLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (alertCatFilter) qs.set('category', alertCatFilter);
+      if (alertSupplierFilter) qs.set('supplierId', alertSupplierFilter);
+      if (alertLevelFilter) qs.set('level', alertLevelFilter);
+      if (alertStatusFilter) qs.set('status', alertStatusFilter);
+      qs.set('page', String(alertsPage));
+      qs.set('pageSize', String(alertsPageSize));
+      const res = await apiRequest(`/api/admin/suppliers/alerts?${qs.toString()}`);
+      const d = res.data || {};
+      const rows = d.events ?? [];
+      setAlertPageData({
+        events: rows,
+        total: d.total ?? rows.length,
+        page: d.page ?? alertsPage,
+        pageSize: d.pageSize ?? alertsPageSize,
+        totalPages: d.totalPages ?? 1,
+        hasNext: Boolean(d.hasNext),
+        summary: d.summary ?? { activeCount: 0, criticalActiveCount: 0 },
+      });
+    } catch (err) {
+      setError(ERROR_MESSAGES[err?.code] || '读取邮件预警记录失败，请刷新重试。');
+    } finally {
+      if (!silent) setAlertsLoading(false);
+    }
+  }
+
   async function loadAll(silent = false) {
     if (!silent) setLoading(true);
     setError('');
     try {
-      const [dashRes, sdRes, topupRes, eventRes] = await Promise.all([
+      const [dashRes, sdRes] = await Promise.all([
         apiRequest('/api/admin/suppliers'),
         apiRequest('/api/admin/suppliers/supply-demand?days=14').catch(() => ({ data: null })),
-        apiRequest(`/api/admin/suppliers/topups${ledgerCatFilter ? `?category=${encodeURIComponent(ledgerCatFilter)}` : ''}`),
-        apiRequest('/api/admin/suppliers/alerts'),
+        loadLedgerPage(true),
+        loadAlertsPage(true),
       ]);
       setDashboard(dashRes.data);
+      if (!mailConfigOpen) {
+        hydrateMailFormFromSettings(dashRes.data?.alertSettings);
+      }
       if (sdRes?.data) setSupplyDemand(sdRes.data);
-      setTopups(topupRes.data?.topups ?? []);
-      setEvents(eventRes.data?.events ?? []);
     } catch (err) {
       setError(ERROR_MESSAGES[err?.code] || '读取供货商监控数据失败，请刷新重试。');
     } finally {
@@ -202,7 +494,31 @@ function SuppliersAdminView({ session }) {
 
   useEffect(() => {
     loadAll();
-  }, [ledgerCatFilter]);
+  }, []);
+
+  useEffect(() => {
+    if (!loading) {
+      loadLedgerPage();
+    }
+  }, [ledgerCatFilter, ledgerSupplierFilter, ledgerInvoiceFilter, ledgerActionFilter, ledgerPage, ledgerPageSize]);
+
+  useEffect(() => {
+    if (!loading) {
+      loadAlertsPage();
+    }
+  }, [alertCatFilter, alertSupplierFilter, alertLevelFilter, alertStatusFilter, alertsPage, alertsPageSize]);
+
+  // Reset client pages whenever filters change
+  useEffect(() => {
+    setLlmPage(1);
+    setApiPage(1);
+    setSingleCatPage(1);
+    setTablePage(1);
+  }, [categoryTab, riskFilter, searchQuery, sortBy]);
+
+  useEffect(() => {
+    setReplenishPage(1);
+  }, [replenishUrgency, replenishCat, replenishQuery, growthMultiplier, leadTimeDays, targetBufferDays, burnBasis]);
 
   const suppliers = dashboard?.suppliers ?? [];
   const currency = dashboard?.currency || session.currency || 'CNY';
@@ -244,13 +560,18 @@ function SuppliersAdminView({ session }) {
     return filtered.sort((a, b) => {
       if (sortBy === 'burn') return (b.cost24hCurrency || 0) - (a.cost24hCurrency || 0);
       if (sortBy === 'name') return a.name.localeCompare(b.name, 'zh-CN');
-      const ra = HEALTH_RANK[a.healthStatus] ?? 9;
-      const rb = HEALTH_RANK[b.healthStatus] ?? 9;
-      if (ra !== rb) return ra - rb;
+      const ta = ALERT_TIER[a.healthStatus] ?? 4;
+      const tb = ALERT_TIER[b.healthStatus] ?? 4;
+      if (ta !== tb) return ta - tb;
+      const riskCmp = (a.riskLevel || 'p2').localeCompare(b.riskLevel || 'p2');
+      if (riskCmp !== 0) return riskCmp;
       const da = a.estimatedRunwayDays ?? 99999;
       const db = b.estimatedRunwayDays ?? 99999;
       if (da !== db) return da - db;
-      return a.riskLevel.localeCompare(b.riskLevel);
+      if (a.healthStatus !== b.healthStatus) {
+        return a.healthStatus === 'healthy' ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name, 'zh-CN');
     });
   }
 
@@ -268,6 +589,49 @@ function SuppliersAdminView({ session }) {
     });
     return filterAndSort(base);
   }, [suppliers, categoryTab, riskFilter, searchQuery, sortBy]);
+
+  const combinedTableFiltered = useMemo(() => {
+    const base = suppliers.filter((s) => {
+      if (categoryTab === 'llm') return s.category === 'llm';
+      if (categoryTab === 'api_mcp') return s.category === 'api_mcp';
+      if (categoryTab === 'data_api') return s.category === 'api_mcp' && s.subtype === 'data_api';
+      if (categoryTab === 'mcp_server') return s.category === 'api_mcp' && s.subtype === 'mcp_server';
+      return true;
+    });
+    return filterAndSort(base);
+  }, [suppliers, categoryTab, riskFilter, searchQuery, sortBy]);
+
+  // Live Replenishment Projections (shared across KPI badges, Replenish Subpage, and Forecast Subpage)
+  const baseIso = supplyDemand?.generatedAt || '';
+  const supplierForecasts = supplyDemand?.supplierForecasts ?? [];
+
+  const allEvaluatedSuppliers = useMemo(() => {
+    const source = supplierForecasts.length > 0 ? supplierForecasts : suppliers.filter((s) => s.enabled !== false);
+    const list = source.map((s) => ({
+      ...s,
+      liveProj: computeClientReplenishment(s, {
+        growthMultiplier,
+        leadTimeDays,
+        targetBufferDays,
+        burnBasis,
+        baseIso,
+      }),
+    }));
+    list.sort((a, b) => {
+      const ua = URGENCY_RANK[a.liveProj.urgency] ?? 9;
+      const ub = URGENCY_RANK[b.liveProj.urgency] ?? 9;
+      if (ua !== ub) return ua - ub;
+      const da = a.liveProj.recommendedOrderInDays ?? 9999;
+      const db = b.liveProj.recommendedOrderInDays ?? 9999;
+      if (da !== db) return da - db;
+      return a.name.localeCompare(b.name, 'zh-CN');
+    });
+    return list;
+  }, [supplierForecasts, suppliers, growthMultiplier, leadTimeDays, targetBufferDays, burnBasis, baseIso]);
+
+  const urgentReplenishCount = allEvaluatedSuppliers.filter((s) => s.liveProj.urgency === 'immediate').length;
+  const soonReplenishCount = allEvaluatedSuppliers.filter((s) => s.liveProj.urgency === 'soon').length;
+  const needActionReplenishCount = urgentReplenishCount + soonReplenishCount;
 
   async function handleSyncAll() {
     setSyncingAll(true);
@@ -369,15 +733,17 @@ function SuppliersAdminView({ session }) {
   }
 
   function openTopup(supplier, prefill = null) {
-    const defaultQuota = supplier.unit === '页' ? '20000' : supplier.unit === '次' ? '50000' : supplier.unit === 'Credits' ? '30000' : '3000';
-    setTopupModal(supplier);
+    const target = supplier || suppliers[0] || null;
+    if (!target) return;
+    const defaultQuota = target.unit === '页' ? '20000' : target.unit === '次' ? '50000' : target.unit === 'Credits' ? '30000' : '3000';
+    setTopupModal(target);
     setTopupForm({
-      actionType: prefill?.actionType || (supplier.latestBalance == null ? 'calibrate' : 'topup'),
+      actionType: prefill?.actionType || (target.latestBalance == null ? 'calibrate' : 'topup'),
       addedQuota: prefill?.addedQuota ? String(prefill.addedQuota) : defaultQuota,
-      paidMajor: prefill?.paidMajor != null ? String(prefill.paidMajor) : (supplier.latestBalance == null ? '0' : '3000'),
+      paidMajor: prefill?.paidMajor != null ? String(prefill.paidMajor) : (target.latestBalance == null ? '0' : '3000'),
       paymentMethod: '企业支付宝',
       externalRef: '',
-      newExpiresAt: supplier.expiresAt ? supplier.expiresAt.slice(0, 10) : '',
+      newExpiresAt: target.expiresAt ? target.expiresAt.slice(0, 10) : '',
       invoiceStatus: 'pending',
       note: prefill?.note || '',
     });
@@ -602,23 +968,10 @@ function SuppliersAdminView({ session }) {
     }
   }
 
-  function openMailSettings() {
-    const s = dashboard?.alertSettings;
-    setMailForm({
-      enabled: s ? s.enabled : true,
-      recipients: s?.recipients || 'ffdeml@gmail.com',
-      driver: s?.driver || 'smtp',
-      senderAddress: s?.senderAddress || '',
-      senderName: s?.senderName || 'UniHub 供货商额度监控',
-      smtpHost: s?.driverConfig?.host || '',
-      smtpPort: String(s?.driverConfig?.port || 465),
-      smtpUsername: s?.driverConfig?.username || '',
-      secretValue: '',
-      directMailAk: s?.driverConfig?.accessKeyId || '',
-      criticalRepeatMinutes: String(s?.criticalRepeatMinutes || 120),
-      warningRepeatMinutes: String(s?.warningRepeatMinutes || 1440),
-    });
-    setMailModalOpen(true);
+  function jumpToMailSettings() {
+    hydrateMailFormFromSettings(dashboard?.alertSettings);
+    setMailConfigOpen(true);
+    switchSubpage('alerts');
   }
 
   async function submitMailSettings(e) {
@@ -660,7 +1013,7 @@ function SuppliersAdminView({ session }) {
           ...(Object.keys(secret).length > 0 ? { secret } : {}),
         },
       });
-      setMailModalOpen(false);
+      setMailConfigOpen(false);
       await loadAll(true);
       setNotice(`邮件预警设置已保存（告警收件人：${mailForm.recipients}）。`);
     } catch (err) {
@@ -696,7 +1049,7 @@ function SuppliersAdminView({ session }) {
         csrf: session.csrf,
         body: { invoiceStatus: nextStatus },
       });
-      await loadAll(true);
+      await loadLedgerPage(true);
     } catch {
       setError('更新进项发票状态失败。');
     }
@@ -709,27 +1062,55 @@ function SuppliersAdminView({ session }) {
         csrf: session.csrf,
         body: {},
       });
-      await loadAll(true);
+      await loadAlertsPage(true);
       setNotice(`已确认静默「${ev.supplierName}」的当前告警，24 小时内不再重复发信。`);
     } catch {
       setError('确认告警状态失败。');
     }
   }
 
+  function jumpToSupplierForecast(supId) {
+    setForecastScope(`supplier:${supId}`);
+    setActiveSlotIdx(null);
+    switchSubpage('forecast');
+  }
+
+  function jumpToSupplierLedger(supId) {
+    setLedgerSupplierFilter(supId);
+    setLedgerCatFilter('');
+    setLedgerPage(1);
+    switchSubpage('ledger');
+  }
+
+  function triggerQuickReplenish(supBase, rec) {
+    const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
+    if (fullSup.latestBalance == null) {
+      openTopup(fullSup);
+      return;
+    }
+    openTopup(fullSup, {
+      actionType: fullSup.quotaKind === 'unit_pack' ? 'pack_purchase' : 'topup',
+      addedQuota: rec.recommendedTopupQuota || '',
+      paidMajor: rec.recommendedTopupCashCurrency || 0,
+      note: `按动态供需预测补足 ${rec.targetBufferDays} 天安全库存（流量预期 ${rec.growthMultiplier}x）`,
+    });
+  }
+
   const summary = dashboard?.summary;
   const shortest = summary?.shortestRunway;
-  const showLlmSection = categoryTab === 'all' || categoryTab === 'llm';
-  const showApiMcpSection = ['all', 'api_mcp', 'data_api', 'mcp_server'].includes(categoryTab);
+  const recipientsLabel = dashboard?.alertSettings?.recipients || 'ffdeml@gmail.com';
+  const pendingInvoicesCount = topupPageData.summary?.pendingInvoiceCount ?? 0;
+  const activeAlertsCount = alertPageData.summary?.activeCount ?? 0;
 
   return (
     <div className="admin-page ops-page sup-page">
       <Header
         title="供货商额度与充值"
-        description={`当前部署区 ${session.region} / ${currency} · 分类监控 LLM 模型供应商与 API / MCP 供应商的官方余额水位、消耗速率及采购台账`}
+        description={`当前部署区 ${session.region} / ${currency} · 分层分页管理供货商水位、补货排期、供需推演、采购台账与邮件预警`}
       >
-        <button type="button" className="admin-action" onClick={openMailSettings}>
+        <button type="button" className="admin-action" onClick={jumpToMailSettings}>
           <Mail size={15} aria-hidden="true" />
-          <span>邮件预警：{dashboard?.alertSettings?.recipients || 'ffdeml@gmail.com'}</span>
+          <span>邮件预警：{recipientsLabel}</span>
         </button>
         <button type="button" className="admin-action" disabled={calibratingAll} onClick={handleAutoCalibrateAll}>
           <Zap size={15} aria-hidden="true" />
@@ -748,9 +1129,18 @@ function SuppliersAdminView({ session }) {
       {error && <p role="alert" className="ops-feedback warn">{error}</p>}
       {notice && <p role="status" className="ops-feedback">{notice}</p>}
 
-      {/* 4 Categorized KPI Summary Cards */}
+      {/* Level 1: Interactive Executive KPI Overview Strip */}
       <section className="sup-kpi-grid" aria-label="供货商分类核心指标">
-        <div className="sup-kpi-card" data-cat="llm">
+        <button
+          type="button"
+          className="sup-kpi-card sup-kpi-btn"
+          data-cat="llm"
+          data-active={subpage === 'accounts' && categoryTab === 'llm'}
+          onClick={() => {
+            setCategoryTab('llm');
+            switchSubpage('accounts');
+          }}
+        >
           <div className="sup-kpi-head">
             <span>LLM 模型供应商</span>
             <span className="sup-tag" data-kind="llm_model">{summary?.llm?.total ?? '—'} 家</span>
@@ -759,11 +1149,22 @@ function SuppliersAdminView({ session }) {
             {summary ? `${summary.llm.healthy} 正常 · ${summary.llm.warning + summary.llm.critical} 待关注` : '读取中…'}
           </div>
           <div className="sup-kpi-sub">
-            {summary ? `近 24h 模型算力采购实耗 ${formatMoney(Math.round((summary.llm.burn24hCurrency || 0) * 100), currency)}` : '推理 / 向量 / 生图 / 视频 / OCR'}
+            {summary
+              ? `近 24h 模型算力采购实耗 ${formatMoney(Math.round((summary.llm.burn24hCurrency || 0) * 100), currency)}`
+              : '推理 / 向量 / 生图 / 视频 / OCR'}
           </div>
-        </div>
+        </button>
 
-        <div className="sup-kpi-card" data-cat="api_mcp">
+        <button
+          type="button"
+          className="sup-kpi-card sup-kpi-btn"
+          data-cat="api_mcp"
+          data-active={subpage === 'accounts' && categoryTab === 'api_mcp'}
+          onClick={() => {
+            setCategoryTab('api_mcp');
+            switchSubpage('accounts');
+          }}
+        >
           <div className="sup-kpi-head">
             <span>API 与 MCP 供应商</span>
             <span className="sup-tag" data-kind="data_api">{summary?.apiMcp?.total ?? '—'} 家</span>
@@ -772,339 +1173,309 @@ function SuppliersAdminView({ session }) {
             {summary ? `${summary.apiMcp.healthy} 正常 · ${summary.apiMcp.warning + summary.apiMcp.critical} 待关注` : '读取中…'}
           </div>
           <div className="sup-kpi-sub">
-            {summary ? `近 24h 数据与 MCP 实耗 ${formatMoney(Math.round((summary.apiMcp.burn24hCurrency || 0) * 100), currency)}` : '第三方数据 API 与托管 MCP 服务'}
+            {summary
+              ? `近 24h 数据与 MCP 实耗 ${formatMoney(Math.round((summary.apiMcp.burn24hCurrency || 0) * 100), currency)}`
+              : '第三方数据 API 与托管 MCP 服务'}
           </div>
-        </div>
+        </button>
 
-        <div className="sup-kpi-card">
+        <button
+          type="button"
+          className="sup-kpi-card sup-kpi-btn"
+          data-active={subpage === 'replenish'}
+          onClick={() => switchSubpage('replenish')}
+        >
           <div className="sup-kpi-head">
-            <span>最短预计可用时长（木桶短板）</span>
+            <span>最短可用时长 &amp; 补货预警</span>
+            {needActionReplenishCount > 0 && (
+              <span className="sup-tag" data-health={urgentReplenishCount > 0 ? 'critical' : 'warning'}>
+                {needActionReplenishCount} 家需补
+              </span>
+            )}
           </div>
           <div className="sup-kpi-val" data-tone={shortest?.healthStatus === 'critical' ? 'critical' : shortest?.healthStatus === 'warning' ? 'warning' : undefined}>
             {shortest ? `${shortest.estimatedRunwayDays} 天` : '待采样'}
           </div>
-          <div className="sup-kpi-sub" title={shortest ? shortest.name : ''}>
+          <div className="sup-kpi-sub">
             {shortest
               ? `[${shortest.category === 'llm' ? 'LLM' : 'API/MCP'}] ${shortest.name}（余 ${formatQuotaValue(shortest.latestBalance, shortest.unit)}）`
-              : '完成凭据配置或首次余额校准后自动计算'}
+              : '点击进入补货排期表查看各货源建议补货日'}
           </div>
-        </div>
+        </button>
 
-        <div className="sup-kpi-card">
+        <button
+          type="button"
+          className="sup-kpi-card sup-kpi-btn"
+          data-active={subpage === 'ledger'}
+          onClick={() => switchSubpage('ledger')}
+        >
           <div className="sup-kpi-head">
-            <span>分类累计登记充值</span>
+            <span>分类累计充值 &amp; 进项票</span>
+            {pendingInvoicesCount > 0 && (
+              <span className="sup-tag" data-health="warning">{pendingInvoicesCount} 待收票</span>
+            )}
           </div>
           <div className="sup-kpi-val">
             {summary
-              ? `${formatMoney(summary.topupPaidMinorByCategory.llm || 0, currency)} / ${formatMoney(summary.topupPaidMinorByCategory.api_mcp || 0, currency)}`
+              ? formatMoney((summary.topupPaidMinorByCategory.llm || 0) + (summary.topupPaidMinorByCategory.api_mcp || 0), currency)
               : '读取中…'}
           </div>
           <div className="sup-kpi-sub">
-            左：LLM 算力充值 · 右：API / MCP 采购充值
+            {summary
+              ? `LLM ${formatMoney(summary.topupPaidMinorByCategory.llm || 0, currency)} · API/MCP ${formatMoney(summary.topupPaidMinorByCategory.api_mcp || 0, currency)}`
+              : '点击查看分类充值与采购发票台账'}
           </div>
-        </div>
+        </button>
       </section>
 
-      {/* Dynamic Frontend Consumption vs Backend Supply & Replenishment Forecast Panel */}
-      <SupplyDemandForecastSection
-        supplyDemand={supplyDemand}
-        suppliers={suppliers}
-        currency={currency}
-        categoryTab={categoryTab}
-        calibratingAll={calibratingAll}
-        calibratingId={calibratingId}
-        onAutoCalibrateAll={handleAutoCalibrateAll}
-        onAutoCalibrateOne={(supBase) => {
-          const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
-          handleAutoCalibrateOne(fullSup);
-        }}
-        onOpenConfig={(supBase) => {
-          const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
-          openConfig(fullSup);
-        }}
-        onQuickReplenish={(supBase, rec) => {
-          const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
-          if (fullSup.latestBalance == null) {
-            openTopup(fullSup);
-            return;
-          }
-          openTopup(fullSup, {
-            actionType: fullSup.quotaKind === 'unit_pack' ? 'pack_purchase' : 'topup',
-            addedQuota: rec.recommendedTopupQuota || '',
-            paidMajor: rec.recommendedTopupCashCurrency || 0,
-            note: `按动态供需预测补足 ${rec.targetBufferDays} 天安全库存（流量预期 ${rec.growthMultiplier}x）`,
-          });
-        }}
-      />
-
-      {/* Category Tabs & Risk Filter Bar */}
-      <section className="sup-toolbar" aria-label="供货商分类筛选与排序">
-        <div className="sup-toolbar-row">
-          <div className="sup-cat-tabs" role="tablist" aria-label="按供应商类别切换">
-            {[
-              ['all', '全部分区视图', counts.all],
-              ['llm', 'LLM 模型供应商', counts.llm],
-              ['api_mcp', 'API / MCP 供应商', counts.apiMcp],
-              ['data_api', '仅 API 数据', counts.dataApi],
-              ['mcp_server', '仅 MCP 工具', counts.mcpServer],
-            ].map(([id, label, count]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                data-cat={id}
-                aria-selected={categoryTab === id}
-                className="sup-cat-tab"
-                onClick={() => setCategoryTab(id)}
-              >
-                <span>{label}</span>
-                <span className="admin-count">{count}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="sup-controls">
-            <input
-              type="search"
-              className="sup-search"
-              aria-label="搜索供货商"
-              placeholder="搜索供应商、模型、API 或 MCP…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <select
-              className="sup-select"
-              aria-label="排序方式"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-            >
-              <option value="risk">区内排序：断服风险 &amp; 可用天数优先</option>
-              <option value="burn">区内排序：近 24h 采购成本降序</option>
-              <option value="name">区内排序：按供货商名称</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="sup-pill-bar">
-          <span>状态快筛：</span>
-          {[
-            ['all', '全部状态'],
-            ['alert', `需关注预警 (${counts.alert})`],
-            ['p0', `P0 独占必保 (${counts.p0})`],
-            ['unconfigured', `待配凭据/首校 (${counts.unconf})`],
-          ].map(([id, label]) => (
+      {/* Level 2: Primary 5-Subpage Tab Navigation Bar */}
+      <nav className="sup-subnav" role="tablist" aria-label="供货商管理功能分页">
+        {[
+          {
+            id: 'accounts',
+            icon: Wallet,
+            title: '供货商账户与水位',
+            subtitle: '分类监控余额、实耗与直达充值',
+            badge: counts.alert > 0 ? `${counts.alert} 预警` : `${counts.all} 家`,
+            badgeTone: counts.alert > 0 ? 'warning' : 'muted',
+          },
+          {
+            id: 'replenish',
+            icon: CalendarClock,
+            title: '补货排期与建议',
+            subtitle: '21 天安全库存排期与一键补货',
+            badge: needActionReplenishCount > 0 ? `${needActionReplenishCount} 需补` : '排期平稳',
+            badgeTone: urgentReplenishCount > 0 ? 'critical' : soonReplenishCount > 0 ? 'warning' : 'healthy',
+          },
+          {
+            id: 'forecast',
+            icon: TrendingUp,
+            title: '供需动态推演',
+            subtitle: '前端消耗 vs 后端供应趋势模拟',
+            badge: '14d+14d',
+            badgeTone: 'muted',
+          },
+          {
+            id: 'ledger',
+            icon: FileSpreadsheet,
+            title: '充值与采购台账',
+            subtitle: '实付采购分账、盘点流水与发票',
+            badge: pendingInvoicesCount > 0 ? `${pendingInvoicesCount} 待收票` : `${topupPageData.total} 笔`,
+            badgeTone: pendingInvoicesCount > 0 ? 'warning' : 'muted',
+          },
+          {
+            id: 'alerts',
+            icon: Bell,
+            title: '邮件预警与通知',
+            subtitle: '告警回执、静默确认与发信设置',
+            badge: activeAlertsCount > 0 ? `${activeAlertsCount} 活跃` : '正常',
+            badgeTone: activeAlertsCount > 0 ? 'critical' : 'healthy',
+          },
+        ].map((item) => {
+          const Icon = item.icon;
+          const selected = subpage === item.id;
+          return (
             <button
-              key={id}
+              key={item.id}
               type="button"
-              className="sup-pill"
-              aria-pressed={riskFilter === id}
-              onClick={() => setRiskFilter(id)}
+              role="tab"
+              aria-selected={selected}
+              className="sup-subnav-tab"
+              onClick={() => switchSubpage(item.id)}
             >
-              {label}
+              <div className="sup-subnav-top">
+                <span className="sup-subnav-title">
+                  <Icon size={15} aria-hidden="true" />
+                  <span>{item.title}</span>
+                </span>
+                <span
+                  className="sup-tag"
+                  data-health={item.badgeTone !== 'muted' ? item.badgeTone : undefined}
+                  data-tone={item.badgeTone === 'muted' ? 'muted' : undefined}
+                >
+                  {item.badge}
+                </span>
+              </div>
+              <span className="sup-subnav-desc">{item.subtitle}</span>
             </button>
-          ))}
-        </div>
-      </section>
+          );
+        })}
+      </nav>
 
-      {loading && <p role="status" className="ops-state">正在读取供货商额度与分类账本…</p>}
-
-      {/* Section 1: LLM Model Suppliers */}
-      {!loading && showLlmSection && (
-        <section className="sup-section" data-cat="llm" aria-label="LLM 模型供应商分区">
-          <header className="sup-section-head">
-            <div className="sup-section-title">
-              <span className="sup-tag" data-kind="llm_model">第一分区 · LLM 模型供应商</span>
-              <h2>大模型推理、向量重排、语音、生图视频与视觉文档解析（OCR）</h2>
-              <span className="admin-count">{llmFiltered.length}</span>
-            </div>
-            <small>对接网关：LLMRouter &amp; wanliubilling 独立模型桥</small>
-          </header>
-          {llmFiltered.length === 0 ? (
-            <p className="admin-empty">当前筛选条件下没有匹配的 LLM 模型供应商。</p>
-          ) : (
-            <div className="sup-grid">
-              {llmFiltered.map((s) => (
-                <SupplierCard
-                  key={s.id}
-                  supplier={s}
-                  syncing={syncingId === s.id}
-                  calibrating={calibratingId === s.id}
-                  onSync={() => handleSyncOne(s)}
-                  onAutoCalibrate={() => handleAutoCalibrateOne(s)}
-                  onOpenTopup={() => openTopup(s)}
-                  onOpenConfig={() => openConfig(s)}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+      {/* ==================== SUBPAGE 1: SUPPLIER ACCOUNTS & QUOTA ==================== */}
+      {subpage === 'accounts' && (
+        <AccountsSubpage
+          loading={loading}
+          counts={counts}
+          categoryTab={categoryTab}
+          setCategoryTab={setCategoryTab}
+          riskFilter={riskFilter}
+          setRiskFilter={setRiskFilter}
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+          sortBy={sortBy}
+          setSortBy={setSortBy}
+          viewMode={accountsViewMode}
+          setViewMode={setAccountsViewMode}
+          llmFiltered={llmFiltered}
+          apiMcpFiltered={apiMcpFiltered}
+          combinedTableFiltered={combinedTableFiltered}
+          llmPage={llmPage}
+          setLlmPage={setLlmPage}
+          apiPage={apiPage}
+          setApiPage={setApiPage}
+          sectionPageSize={sectionPageSize}
+          setSectionPageSize={setSectionPageSize}
+          singleCatPage={singleCatPage}
+          setSingleCatPage={setSingleCatPage}
+          singleCatPageSize={singleCatPageSize}
+          setSingleCatPageSize={setSingleCatPageSize}
+          tablePage={tablePage}
+          setTablePage={setTablePage}
+          tablePageSize={tablePageSize}
+          setTablePageSize={setTablePageSize}
+          syncingId={syncingId}
+          calibratingId={calibratingId}
+          onSyncOne={handleSyncOne}
+          onAutoCalibrateOne={handleAutoCalibrateOne}
+          onOpenTopup={openTopup}
+          onOpenConfig={openConfig}
+          onOpenAdd={() => setAddModalOpen(true)}
+          onJumpForecast={jumpToSupplierForecast}
+          onJumpLedger={jumpToSupplierLedger}
+        />
       )}
 
-      {/* Section 2: API & MCP Suppliers */}
-      {!loading && showApiMcpSection && (
-        <section className="sup-section" data-cat="api_mcp" aria-label="API 与 MCP 供应商分区">
-          <header className="sup-section-head">
-            <div className="sup-section-title">
-              <span className="sup-tag" data-kind="data_api">第二分区 · API 与 MCP 供应商</span>
-              <h2>第三方行业数据 API（APIRouter）与托管收费 MCP 工具服务</h2>
-              <span className="admin-count">{apiMcpFiltered.length}</span>
-            </div>
-            <small>对接网关：APIRouter &amp; MCP 外部工具接入层</small>
-          </header>
-          {apiMcpFiltered.length === 0 ? (
-            <p className="admin-empty">当前筛选条件下没有匹配的 API / MCP 供应商，可点击右上角「新增供货商账户」接入新的 API 或 MCP 服务商。</p>
-          ) : (
-            <div className="sup-grid">
-              {apiMcpFiltered.map((s) => (
-                <SupplierCard
-                  key={s.id}
-                  supplier={s}
-                  syncing={syncingId === s.id}
-                  calibrating={calibratingId === s.id}
-                  onSync={() => handleSyncOne(s)}
-                  onAutoCalibrate={() => handleAutoCalibrateOne(s)}
-                  onOpenTopup={() => openTopup(s)}
-                  onOpenConfig={() => openConfig(s)}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+      {/* ==================== SUBPAGE 2: REPLENISHMENT SCHEDULE & PLANNER ==================== */}
+      {subpage === 'replenish' && (
+        <ReplenishmentSubpage
+          evaluatedSuppliers={allEvaluatedSuppliers}
+          suppliers={suppliers}
+          currency={currency}
+          growthMultiplier={growthMultiplier}
+          setGrowthMultiplier={setGrowthMultiplier}
+          leadTimeDays={leadTimeDays}
+          setLeadTimeDays={setLeadTimeDays}
+          targetBufferDays={targetBufferDays}
+          setTargetBufferDays={setTargetBufferDays}
+          burnBasis={burnBasis}
+          setBurnBasis={setBurnBasis}
+          urgencyFilter={replenishUrgency}
+          setUrgencyFilter={setReplenishUrgency}
+          catFilter={replenishCat}
+          setCatFilter={setReplenishCat}
+          query={replenishQuery}
+          setQuery={setReplenishQuery}
+          page={replenishPage}
+          setPage={setReplenishPage}
+          pageSize={replenishPageSize}
+          setPageSize={setReplenishPageSize}
+          calibratingAll={calibratingAll}
+          calibratingId={calibratingId}
+          onAutoCalibrateAll={handleAutoCalibrateAll}
+          onAutoCalibrateOne={(supBase) => {
+            const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
+            handleAutoCalibrateOne(fullSup);
+          }}
+          onOpenConfig={(supBase) => {
+            const fullSup = suppliers.find((s) => s.id === supBase.id) || supBase;
+            openConfig(fullSup);
+          }}
+          onQuickReplenish={triggerQuickReplenish}
+          onJumpForecast={jumpToSupplierForecast}
+        />
       )}
 
-      {/* Bottom Panel: Categorized Topup Ledger & Email Alert History */}
-      <Panel
-        title={bottomTab === 'ledger' ? '供货商充值与采购台账' : '邮件预警与渠道熔断记录'}
-        note={bottomTab === 'ledger'
-          ? '支持按 LLM 供应商与 API / MCP 供应商分账核对采购支出及进项发票状态'
-          : `所有 P0 紧急、P1 预警与恢复回执默认投递至 ${dashboard?.alertSettings?.recipients || 'ffdeml@gmail.com'}`}
-        action={
-          <div className="ops-actions">
-            <div className="admin-segments" role="tablist">
-              <label>
-                <input type="radio" name="sup-bottom-tab" checked={bottomTab === 'ledger'} onChange={() => setBottomTab('ledger')} />
-                <span>充值与采购台账 <small className="admin-count">{topups.length}</small></span>
-              </label>
-              <label>
-                <input type="radio" name="sup-bottom-tab" checked={bottomTab === 'events'} onChange={() => setBottomTab('events')} />
-                <span>邮件预警记录 <small className="admin-count">{events.length}</small></span>
-              </label>
-            </div>
-            {bottomTab === 'ledger' && (
-              <select
-                className="sup-select"
-                aria-label="台账供应商分类筛选"
-                value={ledgerCatFilter}
-                onChange={(e) => setLedgerCatFilter(e.target.value)}
-              >
-                <option value="">全部分类台账</option>
-                <option value="llm">仅 LLM 模型供应商</option>
-                <option value="api_mcp">仅 API / MCP 供应商</option>
-              </select>
-            )}
-          </div>
-        }
-      >
-        {bottomTab === 'ledger' ? (
-          topups.length === 0 ? (
-            <p className="ops-state">暂无供货商充值或校准记录。在任一供货商卡片点击「登记充值 / 校准」即可记入台账。</p>
-          ) : (
-            <div className="sup-table-wrap">
-              <table className="sup-table">
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>类别</th>
-                    <th>供货商账户</th>
-                    <th>登记类型</th>
-                    <th>实付现金</th>
-                    <th>入账 / 校准额度</th>
-                    <th>操作后余量</th>
-                    <th>付款方式 &amp; 单号</th>
-                    <th>进项发票</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {topups.map((r) => (
-                    <tr key={r.id}>
-                      <td>{formatDateTime(r.createdAt)}</td>
-                      <td>
-                        <span className="sup-tag" data-kind={r.subtype}>
-                          {SUBTYPE_LABELS[r.subtype] || '供应商'}
-                        </span>
-                      </td>
-                      <td><strong>{r.supplierName}</strong></td>
-                      <td>{r.actionType === 'calibrate' ? '盘点校准锚点' : r.actionType === 'pack_purchase' ? '增购资源包' : '账户充值'}</td>
-                      <td><strong>{formatMoney(r.paidAmountMinor, r.paidCurrency)}</strong></td>
-                      <td>{r.actionType === 'calibrate' ? '校准为 ' : '+ '}{formatQuotaValue(r.addedQuota, r.unit)}</td>
-                      <td>{formatQuotaValue(r.balanceAfter, r.unit)}</td>
-                      <td>{[r.paymentMethod, r.externalRef].filter(Boolean).join(' · ') || '—'}</td>
-                      <td>
-                        {r.invoiceStatus === 'na' ? (
-                          <span className="sup-tag" data-tone="muted">无需开票</span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="admin-action sup-btn-sm"
-                            onClick={() => handleToggleInvoice(r)}
-                          >
-                            {r.invoiceStatus === 'received' ? '已收票 ✓' : '待收票（点击标记）'}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )
-        ) : events.length === 0 ? (
-          <p className="ops-state">暂无触发的预警或熔断事件。</p>
-        ) : (
-          <div className="sup-table-wrap">
-            <table className="sup-table">
-              <thead>
-                <tr>
-                  <th>时间</th>
-                  <th>级别</th>
-                  <th>类别</th>
-                  <th>供货商</th>
-                  <th>预警原因</th>
-                  <th>邮件投递回执</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {events.map((ev) => (
-                  <tr key={ev.id}>
-                    <td>{formatDateTime(ev.createdAt)}</td>
-                    <td>
-                      <span className="sup-tag" data-health={ev.level === 'recovered' ? 'healthy' : ev.level}>
-                        {ev.level === 'critical' ? 'P0 紧急' : ev.level === 'warning' ? 'P1 预警' : ev.level === 'recovered' ? '已恢复' : '巡检异常'}
-                      </span>
-                    </td>
-                    <td><span className="sup-tag" data-kind={ev.subtype}>{SUBTYPE_LABELS[ev.subtype]}</span></td>
-                    <td><strong>{ev.supplierName}</strong></td>
-                    <td>{ev.reason}</td>
-                    <td>{ev.deliveryDetail || ev.deliveryStatus}</td>
-                    <td>
-                      {ev.status === 'active' ? (
-                        <button type="button" className="admin-action sup-btn-sm" onClick={() => handleAckAlert(ev)}>
-                          确认静默 (Ack)
-                        </button>
-                      ) : (
-                        <span className="sup-tag" data-tone="muted">{ev.status === 'acked' ? '已确认静默' : '已闭环'}</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
+      {/* ==================== SUBPAGE 3: DYNAMIC SUPPLY-DEMAND FORECAST ==================== */}
+      {subpage === 'forecast' && (
+        <SupplyDemandForecastSubpage
+          supplyDemand={supplyDemand}
+          evaluatedSuppliers={allEvaluatedSuppliers}
+          currency={currency}
+          targetScope={forecastScope}
+          setTargetScope={setForecastScope}
+          growthMultiplier={growthMultiplier}
+          setGrowthMultiplier={setGrowthMultiplier}
+          leadTimeDays={leadTimeDays}
+          setLeadTimeDays={setLeadTimeDays}
+          targetBufferDays={targetBufferDays}
+          setTargetBufferDays={setTargetBufferDays}
+          burnBasis={burnBasis}
+          setBurnBasis={setBurnBasis}
+          activeSlotIdx={activeSlotIdx}
+          setActiveSlotIdx={setActiveSlotIdx}
+          appDriversPage={appDriversPage}
+          setAppDriversPage={setAppDriversPage}
+          appDriversPageSize={appDriversPageSize}
+          setAppDriversPageSize={setAppDriversPageSize}
+          onSwitchToReplenish={() => switchSubpage('replenish')}
+        />
+      )}
 
-      {/* Modal 1: Record Topup / Calibrate */}
+      {/* ==================== SUBPAGE 4: TOPUP & PROCUREMENT LEDGER ==================== */}
+      {subpage === 'ledger' && (
+        <LedgerSubpage
+          summary={summary}
+          suppliers={suppliers}
+          currency={currency}
+          loading={ledgerLoading}
+          pageData={topupPageData}
+          catFilter={ledgerCatFilter}
+          setCatFilter={(v) => { setLedgerCatFilter(v); setLedgerPage(1); }}
+          supplierFilter={ledgerSupplierFilter}
+          setSupplierFilter={(v) => { setLedgerSupplierFilter(v); setLedgerPage(1); }}
+          invoiceFilter={ledgerInvoiceFilter}
+          setInvoiceFilter={(v) => { setLedgerInvoiceFilter(v); setLedgerPage(1); }}
+          actionFilter={ledgerActionFilter}
+          setActionFilter={(v) => { setLedgerActionFilter(v); setLedgerPage(1); }}
+          page={ledgerPage}
+          setPage={setLedgerPage}
+          pageSize={ledgerPageSize}
+          setPageSize={setLedgerPageSize}
+          onToggleInvoice={handleToggleInvoice}
+          onOpenRecordTopup={() => {
+            const preselected = ledgerSupplierFilter
+              ? suppliers.find((s) => s.id === ledgerSupplierFilter)
+              : suppliers[0];
+            openTopup(preselected);
+          }}
+        />
+      )}
+
+      {/* ==================== SUBPAGE 5: EMAIL ALERTS & NOTIFICATION SETTINGS ==================== */}
+      {subpage === 'alerts' && (
+        <AlertsSubpage
+          alertSettings={dashboard?.alertSettings}
+          suppliers={suppliers}
+          loading={alertsLoading}
+          pageData={alertPageData}
+          catFilter={alertCatFilter}
+          setCatFilter={(v) => { setAlertCatFilter(v); setAlertsPage(1); }}
+          supplierFilter={alertSupplierFilter}
+          setSupplierFilter={(v) => { setAlertSupplierFilter(v); setAlertsPage(1); }}
+          levelFilter={alertLevelFilter}
+          setLevelFilter={(v) => { setAlertLevelFilter(v); setAlertsPage(1); }}
+          statusFilter={alertStatusFilter}
+          setStatusFilter={(v) => { setAlertStatusFilter(v); setAlertsPage(1); }}
+          page={alertsPage}
+          setPage={setAlertsPage}
+          pageSize={alertsPageSize}
+          setPageSize={setAlertsPageSize}
+          mailConfigOpen={mailConfigOpen}
+          setMailConfigOpen={(open) => {
+            if (open) hydrateMailFormFromSettings(dashboard?.alertSettings);
+            setMailConfigOpen(open);
+          }}
+          mailForm={mailForm}
+          setMailForm={setMailForm}
+          modalBusy={modalBusy}
+          onSubmitMailSettings={submitMailSettings}
+          onSendTestMail={handleSendTestMail}
+          onAckAlert={handleAckAlert}
+        />
+      )}
+
+      {/* Modal 1: Record Topup / Calibrate (with inline supplier switcher when needed) */}
       {topupModal && (
         <div className="sup-modal-backdrop" role="dialog" aria-modal="true" aria-label="登记供货商充值或校准">
           <form className="sup-modal" onSubmit={submitTopup}>
@@ -1115,6 +1486,25 @@ function SuppliersAdminView({ session }) {
               </div>
               <button type="button" className="admin-action quiet sup-btn-sm" onClick={() => setTopupModal(null)} aria-label="关闭弹窗"><X size={16} /></button>
             </div>
+            {suppliers.length > 1 && (
+              <label className="admin-field">
+                <span>目标供货商账户</span>
+                <select
+                  className="sup-select"
+                  value={topupModal.id}
+                  onChange={(e) => {
+                    const nextSup = suppliers.find((s) => s.id === e.target.value);
+                    if (nextSup) openTopup(nextSup);
+                  }}
+                >
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      [{s.category === 'llm' ? 'LLM' : 'API/MCP'}] {s.name}（{s.unit}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div className="sup-form-grid">
               <label className="admin-field">
                 <span>登记类型</span>
@@ -1174,6 +1564,15 @@ function SuppliersAdminView({ session }) {
                 />
               </label>
             </div>
+            <label className="admin-field">
+              <span>采购 / 盘点备注（可选，记入台账）</span>
+              <input
+                type="text"
+                placeholder="如季度框架增购、财务对公打款说明"
+                value={topupForm.note}
+                onChange={(e) => setTopupForm({ ...topupForm, note: e.target.value })}
+              />
+            </label>
             <div className="sup-modal-foot">
               <button type="button" className="admin-action" onClick={() => setTopupModal(null)}>取消</button>
               <button type="submit" className="admin-action primary" disabled={modalBusy}>
@@ -1439,95 +1838,430 @@ function SuppliersAdminView({ session }) {
           </form>
         </div>
       )}
+    </div>
+  );
+}
 
-      {/* Modal 4: Email Alert Settings (default ffdeml@gmail.com) */}
-      {mailModalOpen && (
-        <div className="sup-modal-backdrop" role="dialog" aria-modal="true" aria-label="邮件预警设置">
-          <form className="sup-modal" onSubmit={submitMailSettings}>
-            <div className="sup-modal-head">
-              <div>
-                <h3>供货商邮件预警通道设置</h3>
-                <p>默认收件人已设为 <code>ffdeml@gmail.com</code>；邮件标题自动区分 [LLM 供应商]、[API 供应商] 与 [MCP 供应商]。</p>
-              </div>
-              <button type="button" className="admin-action quiet sup-btn-sm" onClick={() => setMailModalOpen(false)} aria-label="关闭弹窗"><X size={16} /></button>
+/* ==================== SUBPAGE 1: SUPPLIER ACCOUNTS & QUOTA ==================== */
+function AccountsSubpage({
+  loading,
+  counts,
+  categoryTab,
+  setCategoryTab,
+  riskFilter,
+  setRiskFilter,
+  searchQuery,
+  setSearchQuery,
+  sortBy,
+  setSortBy,
+  viewMode,
+  setViewMode,
+  llmFiltered,
+  apiMcpFiltered,
+  combinedTableFiltered,
+  llmPage,
+  setLlmPage,
+  apiPage,
+  setApiPage,
+  sectionPageSize,
+  setSectionPageSize,
+  singleCatPage,
+  setSingleCatPage,
+  singleCatPageSize,
+  setSingleCatPageSize,
+  tablePage,
+  setTablePage,
+  tablePageSize,
+  setTablePageSize,
+  syncingId,
+  calibratingId,
+  onSyncOne,
+  onAutoCalibrateOne,
+  onOpenTopup,
+  onOpenConfig,
+  onOpenAdd,
+  onJumpForecast,
+  onJumpLedger,
+}) {
+  const showLlmSection = categoryTab === 'all' || categoryTab === 'llm';
+  const showApiMcpSection = ['all', 'api_mcp', 'data_api', 'mcp_server'].includes(categoryTab);
+  const isSplitAllView = categoryTab === 'all';
+  const hasActiveFilter = categoryTab !== 'all' || riskFilter !== 'all' || Boolean(searchQuery.trim());
+
+  const llmPageSize = isSplitAllView ? sectionPageSize : singleCatPageSize;
+  const activeLlmPage = Math.min(isSplitAllView ? llmPage : singleCatPage, Math.max(1, Math.ceil(llmFiltered.length / llmPageSize)));
+  const pagedLlm = llmFiltered.slice((activeLlmPage - 1) * llmPageSize, activeLlmPage * llmPageSize);
+
+  const apiPageSize = isSplitAllView ? sectionPageSize : singleCatPageSize;
+  const activeApiPage = Math.min(isSplitAllView ? apiPage : singleCatPage, Math.max(1, Math.ceil(apiMcpFiltered.length / apiPageSize)));
+  const pagedApiMcp = apiMcpFiltered.slice((activeApiPage - 1) * apiPageSize, activeApiPage * apiPageSize);
+
+  const activeTablePage = Math.min(tablePage, Math.max(1, Math.ceil(combinedTableFiltered.length / tablePageSize)));
+  const pagedTableRows = combinedTableFiltered.slice((activeTablePage - 1) * tablePageSize, activeTablePage * tablePageSize);
+
+  return (
+    <div className="sup-subpage-stack">
+      <section className="sup-toolbar" aria-label="供货商分类筛选与排序">
+        <div className="sup-toolbar-row">
+          <div className="sup-cat-tabs" role="tablist" aria-label="按供应商类别切换">
+            {[
+              ['all', '全部分区视图', counts.all],
+              ['llm', 'LLM 模型供应商', counts.llm],
+              ['api_mcp', 'API / MCP 供应商', counts.apiMcp],
+              ['data_api', '仅 API 数据', counts.dataApi],
+              ['mcp_server', '仅 MCP 工具', counts.mcpServer],
+            ].map(([id, label, count]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                data-cat={id}
+                aria-selected={categoryTab === id}
+                className="sup-cat-tab"
+                onClick={() => setCategoryTab(id)}
+              >
+                <span>{label}</span>
+                <span className="admin-count">{count}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="sup-controls">
+            <input
+              type="search"
+              className="sup-search"
+              aria-label="搜索供货商"
+              placeholder="搜索供应商、模型、API 或账号备注…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <select
+              className="sup-select"
+              aria-label="排序方式"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+            >
+              <option value="risk">排序：断服风险 &amp; 可用天数优先</option>
+              <option value="burn">排序：近 24h 采购成本降序</option>
+              <option value="name">排序：按供货商名称</option>
+            </select>
+
+            <div className="sup-view-switch" role="group" aria-label="展示布局切换">
+              <button
+                type="button"
+                className="sup-view-btn"
+                aria-pressed={viewMode === 'cards'}
+                onClick={() => setViewMode('cards')}
+              >
+                <LayoutGrid size={14} aria-hidden="true" />
+                <span>卡片</span>
+              </button>
+              <button
+                type="button"
+                className="sup-view-btn"
+                aria-pressed={viewMode === 'table'}
+                onClick={() => setViewMode('table')}
+              >
+                <List size={14} aria-hidden="true" />
+                <span>列表</span>
+              </button>
             </div>
-            <div className="sup-form-grid">
-              <label className="admin-field">
-                <span>告警接收邮箱（可填多个，逗号分隔）</span>
-                <input type="text" required value={mailForm.recipients} onChange={(e) => setMailForm({ ...mailForm, recipients: e.target.value })} />
-              </label>
-              <label className="admin-field">
-                <span>发信驱动方式</span>
-                <select className="sup-select" value={mailForm.driver} onChange={(e) => setMailForm({ ...mailForm, driver: e.target.value })}>
-                  <option value="smtp">标准 SMTP over TLS / STARTTLS</option>
-                  <option value="aliyun_directmail">阿里云邮件推送 DirectMail HTTPS API</option>
-                  <option value="resend_api">Resend HTTPS Email API</option>
-                </select>
-              </label>
-              <label className="admin-field">
-                <span>发件人邮箱地址（From）</span>
-                <input type="email" placeholder="noreply@quukk.com" value={mailForm.senderAddress} onChange={(e) => setMailForm({ ...mailForm, senderAddress: e.target.value })} />
-              </label>
-              <label className="admin-field">
-                <span>发件人显示名称</span>
-                <input type="text" value={mailForm.senderName} onChange={(e) => setMailForm({ ...mailForm, senderName: e.target.value })} />
-              </label>
-
-              {mailForm.driver === 'smtp' && (
-                <>
-                  <label className="admin-field">
-                    <span>SMTP 服务器主机 &amp; 端口</span>
-                    <div className="ops-actions">
-                      <input type="text" placeholder="smtp.qiye.aliyun.com" value={mailForm.smtpHost} onChange={(e) => setMailForm({ ...mailForm, smtpHost: e.target.value })} />
-                      <input type="number" value={mailForm.smtpPort} onChange={(e) => setMailForm({ ...mailForm, smtpPort: e.target.value })} aria-label="SMTP端口" />
-                    </div>
-                  </label>
-                  <label className="admin-field">
-                    <span>SMTP 登录账号</span>
-                    <input type="text" value={mailForm.smtpUsername} onChange={(e) => setMailForm({ ...mailForm, smtpUsername: e.target.value })} />
-                  </label>
-                </>
-              )}
-
-              {mailForm.driver === 'aliyun_directmail' && (
-                <label className="admin-field">
-                  <span>阿里云 DirectMail AccessKeyId</span>
-                  <input type="text" value={mailForm.directMailAk} onChange={(e) => setMailForm({ ...mailForm, directMailAk: e.target.value })} />
-                </label>
-              )}
-
-              <label className="admin-field">
-                <span>发信密码 / 密钥（加密保存，留空保持原值）</span>
-                <input type="password" placeholder={dashboard?.alertSettings?.secretHint || 'SMTP 密码或 API Secret'} value={mailForm.secretValue} onChange={(e) => setMailForm({ ...mailForm, secretValue: e.target.value })} />
-              </label>
-
-              <label className="admin-field">
-                <span>P0 紧急重发间隔 / P1 预警间隔（分钟）</span>
-                <div className="ops-actions">
-                  <input type="number" min="15" value={mailForm.criticalRepeatMinutes} onChange={(e) => setMailForm({ ...mailForm, criticalRepeatMinutes: e.target.value })} aria-label="P0重发分钟" />
-                  <input type="number" min="60" value={mailForm.warningRepeatMinutes} onChange={(e) => setMailForm({ ...mailForm, warningRepeatMinutes: e.target.value })} aria-label="P1重发分钟" />
-                </div>
-              </label>
-            </div>
-            <div className="sup-modal-foot">
-              <button type="button" className="admin-action" disabled={modalBusy} onClick={handleSendTestMail}>发送测试邮件</button>
-              <button type="button" className="admin-action" onClick={() => setMailModalOpen(false)}>取消</button>
-              <button type="submit" className="admin-action primary" disabled={modalBusy}>保存邮件预警设置</button>
-            </div>
-          </form>
+          </div>
         </div>
+
+        <div className="sup-pill-bar">
+          <span>状态快筛：</span>
+          {[
+            ['all', '全部状态'],
+            ['alert', `需关注预警 (${counts.alert})`],
+            ['p0', `P0 独占必保 (${counts.p0})`],
+            ['unconfigured', `待配凭据/首校 (${counts.unconf})`],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className="sup-pill"
+              aria-pressed={riskFilter === id}
+              onClick={() => setRiskFilter(id)}
+            >
+              {label}
+            </button>
+          ))}
+          {hasActiveFilter && (
+            <button
+              type="button"
+              className="sup-reset-link"
+              onClick={() => {
+                setCategoryTab('all');
+                setRiskFilter('all');
+                setSearchQuery('');
+              }}
+            >
+              重置筛选
+            </button>
+          )}
+        </div>
+      </section>
+
+      {loading && <p role="status" className="ops-state">正在读取供货商额度与分类账本…</p>}
+
+      {!loading && viewMode === 'table' && (
+        <section className="sup-section" aria-label="供货商紧凑列表视图">
+          <header className="sup-section-head">
+            <div className="sup-section-title">
+              <h2>供货商水位与快捷操作总表</h2>
+              <span className="admin-count">{combinedTableFiltered.length}</span>
+            </div>
+            <small>一屏横向对比各上游账户余量、24h/7d 实耗与直达操作</small>
+          </header>
+
+          {combinedTableFiltered.length === 0 ? (
+            <p className="admin-empty">当前筛选条件下没有匹配的供货商账户。</p>
+          ) : (
+            <>
+              <div className="sup-table-wrap">
+                <table className="sup-table">
+                  <thead>
+                    <tr>
+                      <th>供货商账户 &amp; 主体备注</th>
+                      <th>类别 / 风险</th>
+                      <th>采集与校准模式</th>
+                      <th>当前可用余量</th>
+                      <th>24h / 7d 消耗</th>
+                      <th>预计可用 / 状态</th>
+                      <th>直接操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedTableRows.map((s) => (
+                      <tr key={s.id}>
+                        <td>
+                          <div className="sup-tbl-primary">
+                            <strong>{s.name}</strong>
+                            {s.subjectNote && <small>{s.subjectNote}</small>}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="sup-badges">
+                            <span className="sup-tag" data-kind={s.subtype}>{SUBTYPE_LABELS[s.subtype]}</span>
+                            <span className="sup-tag" data-risk={s.riskLevel}>{RISK_LABELS[s.riskLevel]}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="sup-tbl-primary">
+                            <span
+                              className="sup-auto-tag"
+                              data-mode={s.autoCalibrateReady ? 'ready' : s.supportsApiCalibration ? 'pending' : 'manual'}
+                            >
+                              {s.autoCalibrateReady ? '⚡ 接口自动校准' : s.supportsApiCalibration ? '待配接口密钥' : '锚点自动核减'}
+                            </span>
+                            <small>{COLLECTOR_LABELS[s.collectorType] || s.collectorType}</small>
+                          </div>
+                        </td>
+                        <td><strong>{formatQuotaValue(s.latestBalance, s.unit)}</strong></td>
+                        <td>
+                          <div className="sup-tbl-primary">
+                            <span>24h：{formatQuotaValue(s.burn24h, s.unit)}</span>
+                            <small>7d 均：{formatQuotaValue(s.burn7dAvg, s.unit)}</small>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="sup-tbl-primary">
+                            <span className="sup-tag" data-health={s.healthStatus}>{HEALTH_LABELS[s.healthStatus] || s.healthStatus}</span>
+                            <small>
+                              {s.estimatedRunwayDays != null
+                                ? `约 ${s.estimatedRunwayDays} 天`
+                                : s.daysToExpiry != null
+                                  ? `距到期 ${s.daysToExpiry} 天`
+                                  : '—'}
+                            </small>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="sup-tbl-actions">
+                            {s.autoCalibrateReady ? (
+                              <button
+                                type="button"
+                                className="admin-action sup-btn-sm"
+                                disabled={calibratingId === s.id || syncingId === s.id}
+                                onClick={() => onAutoCalibrateOne(s)}
+                              >
+                                {calibratingId === s.id ? '校准中…' : '一键校准'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="admin-action sup-btn-sm"
+                                disabled={syncingId === s.id}
+                                onClick={() => onSyncOne(s)}
+                              >
+                                {syncingId === s.id ? '同步中…' : '刷新'}
+                              </button>
+                            )}
+                            <button type="button" className="admin-action primary sup-btn-sm" onClick={() => onOpenTopup(s)}>
+                              登记充值 / 校准
+                            </button>
+                            <button type="button" className="admin-action sup-btn-sm" onClick={() => onOpenConfig(s)}>
+                              配置与趋势
+                            </button>
+                            {s.rechargeUrl && (
+                              <a href={s.rechargeUrl} target="_blank" rel="noopener noreferrer" className="admin-action sup-btn-sm">
+                                官网 ↗
+                              </a>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <SupplierPager
+                page={activeTablePage}
+                pageSize={tablePageSize}
+                total={combinedTableFiltered.length}
+                unitLabel="家"
+                pageSizeOptions={[8, 16, 32]}
+                onPageChange={setTablePage}
+                onPageSizeChange={setTablePageSize}
+                ariaLabel="供货商总表分页"
+              />
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Section 1: LLM Model Suppliers (Card View) */}
+      {!loading && viewMode === 'cards' && showLlmSection && (
+        <section className="sup-section" data-cat="llm" aria-label="LLM 模型供应商分区">
+          <header className="sup-section-head">
+            <div className="sup-section-title">
+              <span className="sup-tag" data-kind="llm_model">第一分区 · LLM 模型供应商</span>
+              <h2>大模型推理、向量重排、语音、生图视频与视觉文档解析（OCR）</h2>
+              <span className="admin-count">{llmFiltered.length}</span>
+            </div>
+            <small>对接网关：LLMRouter &amp; wanliubilling 独立模型桥</small>
+          </header>
+          {llmFiltered.length === 0 ? (
+            <p className="admin-empty">当前筛选条件下没有匹配的 LLM 模型供应商。</p>
+          ) : (
+            <>
+              <div className="sup-grid">
+                {pagedLlm.map((s) => (
+                  <SupplierCard
+                    key={s.id}
+                    supplier={s}
+                    searchQuery={searchQuery}
+                    syncing={syncingId === s.id}
+                    calibrating={calibratingId === s.id}
+                    onSync={() => onSyncOne(s)}
+                    onAutoCalibrate={() => onAutoCalibrateOne(s)}
+                    onOpenTopup={() => onOpenTopup(s)}
+                    onOpenConfig={() => onOpenConfig(s)}
+                    onJumpForecast={() => onJumpForecast(s.id)}
+                    onJumpLedger={() => onJumpLedger(s.id)}
+                  />
+                ))}
+              </div>
+              <SupplierPager
+                page={activeLlmPage}
+                pageSize={llmPageSize}
+                total={llmFiltered.length}
+                unitLabel="家"
+                pageSizeOptions={isSplitAllView ? [4, 6, 12] : [6, 12, 24]}
+                onPageChange={isSplitAllView ? setLlmPage : setSingleCatPage}
+                onPageSizeChange={isSplitAllView ? setSectionPageSize : setSingleCatPageSize}
+                ariaLabel="LLM 模型供应商分页"
+              />
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Section 2: API & MCP Suppliers (Card View) */}
+      {!loading && viewMode === 'cards' && showApiMcpSection && (
+        <section className="sup-section" data-cat="api_mcp" aria-label="API 与 MCP 供应商分区">
+          <header className="sup-section-head">
+            <div className="sup-section-title">
+              <span className="sup-tag" data-kind="data_api">第二分区 · API 与 MCP 供应商</span>
+              <h2>第三方行业数据 API（APIRouter）与托管收费 MCP 工具服务</h2>
+              <span className="admin-count">{apiMcpFiltered.length}</span>
+            </div>
+            <small>对接网关：APIRouter &amp; MCP 外部工具接入层</small>
+          </header>
+          {apiMcpFiltered.length === 0 ? (
+            <div className="admin-empty sup-empty-row">
+              <span>当前筛选条件下没有匹配的 API / MCP 供应商。</span>
+              <button type="button" className="admin-action sup-btn-sm" onClick={onOpenAdd}>
+                + 新增 API / MCP 供货商
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="sup-grid">
+                {pagedApiMcp.map((s) => (
+                  <SupplierCard
+                    key={s.id}
+                    supplier={s}
+                    searchQuery={searchQuery}
+                    syncing={syncingId === s.id}
+                    calibrating={calibratingId === s.id}
+                    onSync={() => onSyncOne(s)}
+                    onAutoCalibrate={() => onAutoCalibrateOne(s)}
+                    onOpenTopup={() => onOpenTopup(s)}
+                    onOpenConfig={() => onOpenConfig(s)}
+                    onJumpForecast={() => onJumpForecast(s.id)}
+                    onJumpLedger={() => onJumpLedger(s.id)}
+                  />
+                ))}
+              </div>
+              <SupplierPager
+                page={activeApiPage}
+                pageSize={apiPageSize}
+                total={apiMcpFiltered.length}
+                unitLabel="家"
+                pageSizeOptions={isSplitAllView ? [4, 6, 12] : [6, 12, 24]}
+                onPageChange={isSplitAllView ? setApiPage : setSingleCatPage}
+                onPageSizeChange={isSplitAllView ? setSectionPageSize : setSingleCatPageSize}
+                ariaLabel="API 与 MCP 供应商分页"
+              />
+            </>
+          )}
+        </section>
       )}
     </div>
   );
 }
 
-function SupplierCard({ supplier, syncing, calibrating, onSync, onAutoCalibrate, onOpenTopup, onOpenConfig }) {
+function SupplierCard({
+  supplier,
+  searchQuery = '',
+  syncing,
+  calibrating,
+  onSync,
+  onAutoCalibrate,
+  onOpenTopup,
+  onOpenConfig,
+  onJumpForecast,
+  onJumpLedger,
+}) {
   const exclusiveRoutes = Array.isArray(supplier.collectorConfig?.exclusiveRoutes)
     ? supplier.collectorConfig.exclusiveRoutes
     : [];
   const sharedRoutes = Array.isArray(supplier.collectorConfig?.sharedRoutes)
     ? supplier.collectorConfig.sharedRoutes
     : [];
+  const channels = Array.isArray(supplier.channels) ? supplier.channels : [];
+
+  const q = searchQuery.trim().toLowerCase();
+  const routeMatchesSearch = Boolean(
+    q && [...exclusiveRoutes, ...sharedRoutes, ...channels.map((c) => c.name)].some((item) => String(item).toLowerCase().includes(q)),
+  );
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const showTechDetails = detailsOpen || routeMatchesSearch;
+  const hasTechDetails = exclusiveRoutes.length > 0 || sharedRoutes.length > 0 || channels.length > 0;
+
   const safeCap = Math.max((supplier.warnThreshold || 1) * 3, supplier.latestBalance || 0, 1);
   const progressVal = supplier.latestBalance == null
     ? 0
@@ -1535,12 +2269,18 @@ function SupplierCard({ supplier, syncing, calibrating, onSync, onAutoCalibrate,
 
   return (
     <article className="sup-card" data-health={supplier.healthStatus}>
-      <div>
+      <div className="sup-card-body">
         <div className="sup-card-top">
-          <div>
+          <div className="sup-card-title-wrap">
             <div className="sup-badges">
               <span className="sup-tag" data-kind={supplier.subtype}>{SUBTYPE_LABELS[supplier.subtype]}</span>
               <span className="sup-tag" data-risk={supplier.riskLevel}>{RISK_LABELS[supplier.riskLevel]}</span>
+              <span
+                className="sup-auto-tag"
+                data-mode={supplier.autoCalibrateReady ? 'ready' : supplier.supportsApiCalibration ? 'pending' : 'manual'}
+              >
+                {supplier.autoCalibrateReady ? '⚡ 接口自动校准' : supplier.supportsApiCalibration ? '待配密钥' : '锚点核减'}
+              </span>
             </div>
             <h3 className="sup-card-name">{supplier.name}</h3>
             <div className="sup-meta-line">
@@ -1586,46 +2326,81 @@ function SupplierCard({ supplier, syncing, calibrating, onSync, onAutoCalibrate,
           </div>
         </div>
 
-        {(exclusiveRoutes.length > 0 || sharedRoutes.length > 0) && (
-          <div className="sup-routes-list">
-            {exclusiveRoutes.length > 0 && (
-              <div className="sup-route-row">
-                <small>独占能力：</small>
-                {exclusiveRoutes.map((r) => (
-                  <span key={r} className="sup-route-chip" data-exclusive="true">★ {r}</span>
-                ))}
-              </div>
-            )}
-            {sharedRoutes.length > 0 && (
-              <div className="sup-route-row">
-                <small>互备路由：</small>
-                {sharedRoutes.map((r) => (
-                  <span key={r} className="sup-route-chip">{r}</span>
-                ))}
-              </div>
-            )}
-          </div>
+        {supplier.subjectNote && (
+          <p className="sup-subject-note">{supplier.subjectNote}</p>
         )}
 
-        {supplier.channels.length > 0 && (
-          <div className="sup-channels">
-            {supplier.channels.map((ch) => (
-              <div key={ch.id || ch.name} className="sup-ch-row">
-                <span className="sup-ch-name">
-                  <span className="sup-dot" data-status={ch.status} />
-                  <span>{ch.name}</span>
-                </span>
-                <small>{ch.note}</small>
+        {hasTechDetails && (
+          <div className="sup-details-drawer">
+            <button
+              type="button"
+              className="sup-details-toggle"
+              aria-expanded={showTechDetails}
+              onClick={() => setDetailsOpen((v) => !v)}
+            >
+              <span>
+                绑定能力与渠道：
+                {exclusiveRoutes.length > 0 ? ` 独占 ${exclusiveRoutes.length} 项` : ''}
+                {sharedRoutes.length > 0 ? `${exclusiveRoutes.length > 0 ? ' ·' : ''} 互备 ${sharedRoutes.length} 项` : ''}
+                {channels.length > 0 ? ` · 网关渠道 ${channels.length} 个` : ''}
+              </span>
+              <span className="sup-details-toggle-act">
+                {showTechDetails ? '收起明细' : '展开路由与渠道'}
+                {showTechDetails ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+              </span>
+            </button>
+
+            {showTechDetails && (
+              <div className="sup-details-content">
+                {(exclusiveRoutes.length > 0 || sharedRoutes.length > 0) && (
+                  <div className="sup-routes-list">
+                    {exclusiveRoutes.length > 0 && (
+                      <div className="sup-route-row">
+                        <small>独占能力：</small>
+                        {exclusiveRoutes.map((r) => (
+                          <span key={r} className="sup-route-chip" data-exclusive="true">★ {r}</span>
+                        ))}
+                      </div>
+                    )}
+                    {sharedRoutes.length > 0 && (
+                      <div className="sup-route-row">
+                        <small>互备路由：</small>
+                        {sharedRoutes.map((r) => (
+                          <span key={r} className="sup-route-chip">{r}</span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {channels.length > 0 && (
+                  <div className="sup-channels">
+                    {channels.map((ch) => (
+                      <div key={ch.id || ch.name} className="sup-ch-row">
+                        <span className="sup-ch-name">
+                          <span className="sup-dot" data-status={ch.status} />
+                          <span>{ch.name}</span>
+                        </span>
+                        <small>{ch.note}</small>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>
 
       <div className="sup-card-foot">
-        <span className="sup-foot-note" title={supplier.subjectNote}>
-          {supplier.lastSyncedAt ? `同步于 ${formatDateTime(supplier.lastSyncedAt)}` : supplier.subjectNote}
-        </span>
+        <div className="sup-foot-meta">
+          <span>{supplier.lastSyncedAt ? `同步于 ${formatDateTime(supplier.lastSyncedAt)}` : '尚未执行巡检同步'}</span>
+          <div className="sup-foot-links">
+            <button type="button" className="sup-inline-link" onClick={onJumpForecast}>推演曲线</button>
+            <span aria-hidden="true">·</span>
+            <button type="button" className="sup-inline-link" onClick={onJumpLedger}>充值台账</button>
+          </div>
+        </div>
         <div className="ops-actions">
           {supplier.autoCalibrateReady ? (
             <button type="button" className="admin-action sup-btn-sm" disabled={calibrating || syncing} onClick={onAutoCalibrate}>
@@ -1653,6 +2428,1382 @@ function SupplierCard({ supplier, syncing, calibrating, onSync, onAutoCalibrate,
   );
 }
 
+/* ==================== SHARED SCENARIO SIMULATOR BAR ==================== */
+function ScenarioSimulatorControls({
+  growthMultiplier,
+  setGrowthMultiplier,
+  leadTimeDays,
+  setLeadTimeDays,
+  targetBufferDays,
+  setTargetBufferDays,
+  burnBasis,
+  setBurnBasis,
+}) {
+  return (
+    <div className="sup-fc-controls" role="group" aria-label="补货情景推演参数">
+      <div className="sup-fc-ctrl">
+        <div className="sup-fc-ctrl-label">
+          <span>预期前端消耗流量倍率</span>
+          <strong>
+            {growthMultiplier.toFixed(1)}x{' '}
+            {growthMultiplier > 1
+              ? `(+${Math.round((growthMultiplier - 1) * 100)}%)`
+              : growthMultiplier < 1
+                ? `(${Math.round((growthMultiplier - 1) * 100)}%)`
+                : '(当前实测)'}
+          </strong>
+        </div>
+        <div className="sup-fc-slider-row">
+          <input
+            type="range"
+            min="0.5"
+            max="3.0"
+            step="0.1"
+            className="sup-fc-range"
+            aria-label="预期前端消耗增长倍率"
+            value={growthMultiplier}
+            onChange={(e) => setGrowthMultiplier(Number(e.target.value))}
+          />
+          <div className="sup-fc-presets">
+            {[
+              [0.8, '0.8x'],
+              [1.0, '1.0x'],
+              [1.5, '1.5x'],
+              [2.0, '2.0x'],
+            ].map(([val, label]) => (
+              <button
+                key={label}
+                type="button"
+                className="sup-fc-preset-btn"
+                aria-pressed={Math.abs(growthMultiplier - val) < 0.04}
+                onClick={() => setGrowthMultiplier(val)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <label className="sup-fc-ctrl">
+        <span className="sup-fc-ctrl-label">采购审批到账提前期</span>
+        <select
+          className="sup-select"
+          aria-label="采购到账提前期"
+          value={leadTimeDays}
+          onChange={(e) => setLeadTimeDays(Number(e.target.value))}
+        >
+          <option value={1}>1 天（支付宝/微信秒到）</option>
+          <option value={3}>3 天（常规财务审批）</option>
+          <option value={5}>5 天（公对公银行打款）</option>
+          <option value={7}>7 天（合同走账跨周）</option>
+        </select>
+      </label>
+
+      <label className="sup-fc-ctrl">
+        <span className="sup-fc-ctrl-label">建议补货目标周期</span>
+        <select
+          className="sup-select"
+          aria-label="目标补足安全天数"
+          value={targetBufferDays}
+          onChange={(e) => setTargetBufferDays(Number(e.target.value))}
+        >
+          <option value={14}>补足至 14 天安全库存</option>
+          <option value={30}>补足至 30 天安全库存</option>
+          <option value={60}>补足至 60 天安全库存</option>
+        </select>
+      </label>
+
+      <label className="sup-fc-ctrl">
+        <span className="sup-fc-ctrl-label">日耗测算基线</span>
+        <select
+          className="sup-select"
+          aria-label="日耗测算基线"
+          value={burnBasis}
+          onChange={(e) => setBurnBasis(e.target.value)}
+        >
+          <option value="peak">峰值保守基线 max(24h, 7d)</option>
+          <option value="avg7d">近 7 日平滑日均消耗</option>
+        </select>
+      </label>
+    </div>
+  );
+}
+
+/* ==================== SUBPAGE 2: REPLENISHMENT SCHEDULE & PLANNER ==================== */
+function ReplenishmentSubpage({
+  evaluatedSuppliers,
+  suppliers,
+  currency,
+  growthMultiplier,
+  setGrowthMultiplier,
+  leadTimeDays,
+  setLeadTimeDays,
+  targetBufferDays,
+  setTargetBufferDays,
+  burnBasis,
+  setBurnBasis,
+  urgencyFilter,
+  setUrgencyFilter,
+  catFilter,
+  setCatFilter,
+  query,
+  setQuery,
+  page,
+  setPage,
+  pageSize,
+  setPageSize,
+  calibratingAll,
+  calibratingId,
+  onAutoCalibrateAll,
+  onAutoCalibrateOne,
+  onOpenConfig,
+  onQuickReplenish,
+  onJumpForecast,
+}) {
+  const urgencyCounts = useMemo(() => ({
+    all: evaluatedSuppliers.length,
+    immediate: evaluatedSuppliers.filter((s) => s.liveProj.urgency === 'immediate').length,
+    soon: evaluatedSuppliers.filter((s) => s.liveProj.urgency === 'soon').length,
+    watch: evaluatedSuppliers.filter((s) => s.liveProj.urgency === 'watch').length,
+    ample: evaluatedSuppliers.filter((s) => s.liveProj.urgency === 'ample').length,
+    unconfigured: evaluatedSuppliers.filter((s) => s.liveProj.urgency === 'unconfigured').length,
+  }), [evaluatedSuppliers]);
+
+  const recommendedBudgetCurrency = useMemo(() => (
+    Math.round(
+      evaluatedSuppliers
+        .filter((s) => ['immediate', 'soon'].includes(s.liveProj.urgency))
+        .reduce((acc, s) => acc + (s.liveProj.recommendedTopupCashCurrency || 0), 0) * 100,
+    ) / 100
+  ), [evaluatedSuppliers]);
+
+  const readyAutoCount = evaluatedSuppliers.filter((s) => s.autoCalibrateReady).length;
+
+  const filteredList = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return evaluatedSuppliers.filter((s) => {
+      if (urgencyFilter !== 'all' && s.liveProj.urgency !== urgencyFilter) return false;
+      if (catFilter !== 'all' && s.category !== catFilter) return false;
+      if (q && ![s.name, s.slug, SUBTYPE_LABELS[s.subtype]].join(' ').toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [evaluatedSuppliers, urgencyFilter, catFilter, query]);
+
+  const safePage = Math.min(page, Math.max(1, Math.ceil(filteredList.length / pageSize)));
+  const pagedRows = filteredList.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  return (
+    <section className="sup-forecast-panel" aria-label="后端货源补货时机排期与建议">
+      <header className="sup-fc-head">
+        <div className="sup-fc-title-group">
+          <div className="sup-fc-title-row">
+            <span className="sup-tag" data-kind="llm_model">采购排期专页</span>
+            <h2>后端货源补货时机排期表（按最晚下单日与紧急度排序）</h2>
+          </div>
+          <p className="sup-fc-sub">
+            全宽展示每一家上游货源的 21 天安全库存进度、采购审批提前期倒推下单日与建议补货额度；支持余额接口的货源可直接一键校准。
+          </p>
+        </div>
+
+        <div className="sup-fc-head-actions">
+          <button
+            type="button"
+            className="admin-action primary sup-btn-sm"
+            disabled={calibratingAll}
+            onClick={onAutoCalibrateAll}
+          >
+            <Zap size={14} aria-hidden="true" />
+            <span>{calibratingAll ? '校准中…' : '一键校准接口货源'}</span>
+          </button>
+        </div>
+      </header>
+
+      <ScenarioSimulatorControls
+        growthMultiplier={growthMultiplier}
+        setGrowthMultiplier={setGrowthMultiplier}
+        leadTimeDays={leadTimeDays}
+        setLeadTimeDays={setLeadTimeDays}
+        targetBufferDays={targetBufferDays}
+        setTargetBufferDays={setTargetBufferDays}
+        burnBasis={burnBasis}
+        setBurnBasis={setBurnBasis}
+      />
+
+      <div className="sup-fc-metrics">
+        <div className="sup-fc-metric">
+          <span>需立即下单补货</span>
+          <strong data-tone={urgencyCounts.immediate > 0 ? 'critical' : 'healthy'}>
+            {urgencyCounts.immediate} 家
+          </strong>
+          <small>已进入 {leadTimeDays} 天采购审批提前期或低于紧急红线</small>
+        </div>
+        <div className="sup-fc-metric">
+          <span>7 天内建议发起采购</span>
+          <strong data-tone={urgencyCounts.soon > 0 ? 'warning' : 'healthy'}>
+            {urgencyCounts.soon} 家
+          </strong>
+          <small>建议提前安排公对公打款或资源包续购</small>
+        </div>
+        <div className="sup-fc-metric">
+          <span>近期建议采购资金预算</span>
+          <strong>{formatMoney(Math.round(recommendedBudgetCurrency * 100), currency)}</strong>
+          <small>按 {growthMultiplier.toFixed(1)}x 流量补足至 {targetBufferDays} 天安全库存测算</small>
+        </div>
+        <div className="sup-fc-metric">
+          <span>接口自动校准覆盖度</span>
+          <strong data-tone={readyAutoCount > 0 ? 'healthy' : undefined}>
+            {readyAutoCount} / {evaluatedSuppliers.length} 家已就绪
+          </strong>
+          <small>后台每 15 分钟亦自动同步上游真实余量</small>
+        </div>
+      </div>
+
+      <div className="sup-toolbar-row">
+        <div className="sup-pill-bar">
+          <span>紧急度筛选：</span>
+          {[
+            ['all', `全部 (${urgencyCounts.all})`],
+            ['immediate', `立即补货 (${urgencyCounts.immediate})`],
+            ['soon', `7天内需补 (${urgencyCounts.soon})`],
+            ['watch', `14天内关注 (${urgencyCounts.watch})`],
+            ['ample', `库存充裕 (${urgencyCounts.ample})`],
+            ['unconfigured', `待首次校准 (${urgencyCounts.unconfigured})`],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className="sup-pill"
+              aria-pressed={urgencyFilter === id}
+              onClick={() => setUrgencyFilter(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="sup-controls">
+          <select
+            className="sup-select"
+            aria-label="补货排期分类筛选"
+            value={catFilter}
+            onChange={(e) => setCatFilter(e.target.value)}
+          >
+            <option value="all">全部供应商分类</option>
+            <option value="llm">仅 LLM 模型供应商</option>
+            <option value="api_mcp">仅 API / MCP 供应商</option>
+          </select>
+          <input
+            type="search"
+            className="sup-search"
+            aria-label="搜索排期供货商"
+            placeholder="搜索供货商名称…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {filteredList.length === 0 ? (
+        <p className="admin-empty">当前筛选条件下没有匹配的供货商补货排期记录。</p>
+      ) : (
+        <>
+          <div className="sup-fc-plan-list-full">
+            {pagedRows.map((sup) => {
+              const p = sup.liveProj;
+              const isCalibratingThis = calibratingId === sup.id;
+              const fullSup = suppliers.find((s) => s.id === sup.id) || sup;
+              return (
+                <div
+                  key={sup.id}
+                  className="sup-fc-plan-row sup-fc-plan-row-wide"
+                  data-urgency={p.urgency}
+                >
+                  <div className="sup-fc-plan-name">
+                    <div className="sup-fc-plan-name-line">
+                      <span className="sup-tag" data-kind={sup.subtype}>
+                        {sup.category === 'llm' ? 'LLM' : sup.subtype === 'mcp_server' ? 'MCP' : 'API'}
+                      </span>
+                      <span className="sup-tag" data-risk={sup.riskLevel}>{RISK_LABELS[sup.riskLevel]}</span>
+                      <button
+                        type="button"
+                        className="sup-fc-link-btn"
+                        onClick={() => onJumpForecast(sup.id)}
+                      >
+                        {sup.name}
+                      </button>
+                    </div>
+                    <div className="sup-fc-badge-row">
+                      <span className="sup-fc-urgency-badge" data-urgency={p.urgency}>
+                        {p.urgency === 'immediate' && p.recommendedOrderDate
+                          ? `立即补货（已进 ${leadTimeDays}d 提前期）`
+                          : p.recommendedOrderDate && p.recommendedOrderInDays !== null && p.recommendedOrderInDays <= 14
+                            ? `${p.recommendedOrderDate} 前下单（剩 ${p.recommendedOrderInDays}d）`
+                            : URGENCY_LABELS[p.urgency]}
+                      </span>
+                      <span
+                        className="sup-auto-tag"
+                        data-mode={sup.autoCalibrateReady ? 'ready' : sup.supportsApiCalibration ? 'pending' : 'manual'}
+                        title={sup.autoCalibrateHint}
+                      >
+                        {sup.autoCalibrateReady
+                          ? '⚡ 接口自动校准'
+                          : sup.supportsApiCalibration
+                            ? '待配接口密钥'
+                            : '锚点自动核减'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="sup-fc-plan-bal">
+                    <strong>当前：{formatQuotaValue(sup.latestBalance, sup.unit)}</strong>
+                    <small>推演日耗：{formatQuotaValue(p.projectedDailyBurn, sup.unit)} / 天</small>
+                  </div>
+
+                  <ReplenishmentMiniGantt
+                    projection={p}
+                    leadTimeDays={leadTimeDays}
+                    latestBalance={sup.latestBalance}
+                    unit={sup.unit}
+                  />
+
+                  <div className="sup-fc-plan-rec">
+                    {sup.latestBalance === null ? (
+                      <>
+                        <strong>{sup.autoCalibrateReady ? '接口已就绪 · 待校准' : '待首次同步或盘点'}</strong>
+                        <small>{sup.autoCalibrateHint || '完成首校后自动预测补货日'}</small>
+                      </>
+                    ) : p.recommendedTopupQuota > 0 ? (
+                      <>
+                        <strong>建议补 +{formatQuotaValue(p.recommendedTopupQuota, sup.unit)}</strong>
+                        <small>
+                          补足至 {targetBufferDays} 天安全水位
+                          {p.recommendedTopupCashCurrency > 0 && sup.unit !== currency
+                            ? ` · 约 ${formatMoney(Math.round(p.recommendedTopupCashCurrency * 100), currency)}`
+                            : ''}
+                        </small>
+                      </>
+                    ) : (
+                      <>
+                        <strong>库存充裕 · 无需补货</strong>
+                        <small>安全边际高于 {targetBufferDays} 天目标周期</small>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="sup-fc-row-actions">
+                    <button
+                      type="button"
+                      className="admin-action sup-btn-sm"
+                      onClick={() => onJumpForecast(sup.id)}
+                    >
+                      推演曲线
+                    </button>
+
+                    {sup.autoCalibrateReady ? (
+                      <>
+                        <button
+                          type="button"
+                          className={`admin-action sup-btn-sm ${sup.latestBalance === null ? 'primary' : ''}`}
+                          disabled={isCalibratingThis || calibratingAll}
+                          onClick={() => onAutoCalibrateOne(sup)}
+                        >
+                          {isCalibratingThis ? '校准中…' : '一键校准'}
+                        </button>
+                        {sup.latestBalance !== null && (
+                          <button
+                            type="button"
+                            className={`admin-action sup-btn-sm ${['immediate', 'soon'].includes(p.urgency) ? 'primary' : ''}`}
+                            onClick={() => onQuickReplenish(sup, {
+                              ...p,
+                              growthMultiplier,
+                              targetBufferDays,
+                            })}
+                          >
+                            {p.recommendedTopupQuota > 0 ? '按建议补货' : '登记充值'}
+                          </button>
+                        )}
+                      </>
+                    ) : sup.supportsApiCalibration && sup.latestBalance === null ? (
+                      <button
+                        type="button"
+                        className="admin-action sup-btn-sm primary"
+                        onClick={() => onOpenConfig(sup)}
+                      >
+                        配接口自动校准
+                      </button>
+                    ) : (
+                      <>
+                        {sup.supportsApiCalibration && (
+                          <button
+                            type="button"
+                            className="admin-action sup-btn-sm"
+                            onClick={() => onOpenConfig(sup)}
+                          >
+                            配接口
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={`admin-action sup-btn-sm ${['immediate', 'soon'].includes(p.urgency) ? 'primary' : ''}`}
+                          onClick={() => onQuickReplenish(sup, {
+                            ...p,
+                            growthMultiplier,
+                            targetBufferDays,
+                          })}
+                        >
+                          {sup.latestBalance === null
+                            ? '手工首校'
+                            : p.recommendedTopupQuota > 0
+                              ? '按建议补货'
+                              : '登记充值'}
+                        </button>
+                      </>
+                    )}
+
+                    {fullSup?.rechargeUrl && (
+                      <a href={fullSup.rechargeUrl} target="_blank" rel="noopener noreferrer" className="admin-action sup-btn-sm">
+                        官网 ↗
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <SupplierPager
+            page={safePage}
+            pageSize={pageSize}
+            total={filteredList.length}
+            unitLabel="家"
+            pageSizeOptions={[6, 12, 24]}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+            ariaLabel="补货排期列表分页"
+          />
+        </>
+      )}
+    </section>
+  );
+}
+
+/* ==================== SUBPAGE 3: DYNAMIC SUPPLY-DEMAND FORECAST ==================== */
+function SupplyDemandForecastSubpage({
+  supplyDemand,
+  evaluatedSuppliers,
+  currency,
+  targetScope,
+  setTargetScope,
+  growthMultiplier,
+  setGrowthMultiplier,
+  leadTimeDays,
+  setLeadTimeDays,
+  targetBufferDays,
+  setTargetBufferDays,
+  burnBasis,
+  setBurnBasis,
+  activeSlotIdx,
+  setActiveSlotIdx,
+  appDriversPage,
+  setAppDriversPage,
+  appDriversPageSize,
+  setAppDriversPageSize,
+  onSwitchToReplenish,
+}) {
+  const baseIso = supplyDemand?.generatedAt || '';
+  const supplierForecasts = supplyDemand?.supplierForecasts ?? [];
+  const focusedSupplier = targetScope.startsWith('supplier:')
+    ? supplierForecasts.find((s) => s.id === targetScope.slice(9)) || null
+    : null;
+  const aggKey = targetScope === 'scope:llm' ? 'llm' : targetScope === 'scope:apiMcp' ? 'apiMcp' : 'all';
+
+  const scopedEvaluated = useMemo(() => (
+    evaluatedSuppliers.filter((s) => {
+      if (focusedSupplier) return s.id === focusedSupplier.id;
+      if (aggKey === 'llm') return s.category === 'llm';
+      if (aggKey === 'apiMcp') return s.category === 'api_mcp';
+      return true;
+    })
+  ), [evaluatedSuppliers, focusedSupplier, aggKey]);
+
+  const chartModel = useMemo(() => {
+    if (!supplyDemand) return null;
+    if (focusedSupplier) {
+      const proj = computeClientReplenishment(focusedSupplier, {
+        growthMultiplier,
+        leadTimeDays,
+        targetBufferDays,
+        burnBasis,
+        baseIso,
+      });
+      const hist = focusedSupplier.dailyHistory.map((d) => ({
+        date: d.date,
+        isProjected: false,
+        balance: d.balance,
+        primaryDemand: d.burn,
+        secondaryCost: d.burn,
+        frontendCredits: d.frontendCredits,
+        topupVal: d.topupAdded,
+      }));
+      const fut = proj.forecastPoints.map((fp) => ({
+        date: fp.date,
+        dayOffset: fp.dayOffset,
+        isProjected: true,
+        balance: fp.expectedBalance,
+        optimisticBalance: fp.optimisticBalance,
+        conservativeBalance: fp.conservativeBalance,
+        primaryDemand: proj.projectedDailyBurn,
+        secondaryCost: proj.projectedDailyBurn,
+      }));
+      return {
+        mode: 'single',
+        unit: focusedSupplier.unit,
+        title: `${focusedSupplier.name}（原生单位：${focusedSupplier.unit}）`,
+        calibrated: focusedSupplier.latestBalance !== null,
+        currentSupply: focusedSupplier.latestBalance,
+        warnLine: focusedSupplier.warnThreshold,
+        critLine: focusedSupplier.criticalThreshold,
+        projectedDailyBurn: proj.projectedDailyBurn,
+        daysToWarn: proj.daysToWarn,
+        daysToCritical: proj.daysToCritical,
+        recommendedOrderInDays: proj.recommendedOrderInDays,
+        recommendedOrderDate: proj.recommendedOrderDate,
+        hist,
+        fut,
+      };
+    }
+
+    const catSupply = supplyDemand.backendSupplySummary?.byCategory?.[aggKey] ?? {};
+    const calibrated = (catSupply.calibratedCount || 0) > 0;
+    const currentSupply = calibrated ? Number(catSupply.totalEquivalentCurrency || 0) : null;
+    const rawDailyCost = burnBasis === 'avg7d'
+      ? (catSupply.avg7dDailyCostCurrency > 0 ? catSupply.avg7dDailyCostCurrency : catSupply.baseDailyCostCurrency || 0)
+      : (catSupply.baseDailyCostCurrency || 0);
+    const projectedDailyBurn = Math.round(rawDailyCost * growthMultiplier * 100) / 100;
+    const projectedDailyRetail = Math.round((catSupply.baseDailyRetailCurrency || 0) * growthMultiplier * 100) / 100;
+    const warnLine = Number(catSupply.warnEquivalentCurrency || 0);
+    const critLine = Number(catSupply.criticalEquivalentCurrency || 0);
+
+    let daysToCritical = null;
+    let daysToWarn = null;
+    if (calibrated && currentSupply !== null) {
+      if (currentSupply <= critLine) {
+        daysToCritical = 0;
+        daysToWarn = 0;
+      } else if (projectedDailyBurn > 0.01) {
+        const critFloor = Math.max(critLine, projectedDailyBurn * 2);
+        const warnFloor = Math.max(warnLine, projectedDailyBurn * 5);
+        daysToCritical = Math.round(Math.max(0, (currentSupply - critFloor) / projectedDailyBurn) * 100) / 100;
+        daysToWarn = currentSupply <= warnLine
+          ? 0
+          : Math.round(Math.max(0, (currentSupply - warnFloor) / projectedDailyBurn) * 100) / 100;
+      }
+    }
+
+    const calibratedProjs = scopedEvaluated.filter((s) => s.liveProj.recommendedOrderInDays !== null);
+    const bottleneck = calibratedProjs[0]?.liveProj || null;
+    const recommendedOrderInDays = bottleneck
+      ? bottleneck.recommendedOrderInDays
+      : (daysToCritical !== null ? Math.round(Math.max(0, daysToCritical - leadTimeDays) * 100) / 100 : null);
+    const recommendedOrderDate = recommendedOrderInDays !== null
+      ? addDaysIsoDate(baseIso, recommendedOrderInDays)
+      : null;
+
+    const hist = (supplyDemand.dailySeries ?? []).map((d) => {
+      const b = d[aggKey] || d.all;
+      return {
+        date: d.date,
+        isProjected: false,
+        balance: b.equivalentSupplyBalance,
+        primaryDemand: b.frontendRetailCurrency,
+        secondaryCost: b.upstreamCostCurrency,
+        frontendCredits: b.frontendCredits,
+        requestCount: b.requestCount,
+        topupVal: b.topupCurrency,
+      };
+    });
+
+    const fut = [];
+    if (calibrated && currentSupply !== null) {
+      for (let d = 1; d <= 14; d++) {
+        fut.push({
+          date: addDaysIsoDate(baseIso, d),
+          dayOffset: d,
+          isProjected: true,
+          balance: Math.round(Math.max(0, currentSupply - projectedDailyBurn * d) * 100) / 100,
+          optimisticBalance: Math.round(Math.max(0, currentSupply - projectedDailyBurn * 0.8 * d) * 100) / 100,
+          conservativeBalance: Math.round(Math.max(0, currentSupply - projectedDailyBurn * 1.25 * d) * 100) / 100,
+          primaryDemand: projectedDailyRetail > 0 ? projectedDailyRetail : projectedDailyBurn,
+          secondaryCost: projectedDailyBurn,
+        });
+      }
+    }
+
+    return {
+      mode: 'aggregate',
+      unit: currency,
+      title: aggKey === 'llm'
+        ? `LLM 模型供应商聚合库存（等值 ${currency}）`
+        : aggKey === 'apiMcp'
+          ? `API 与 MCP 供应商聚合库存（等值 ${currency}）`
+          : `全平台前后端供需总池（现金池 + 资源包折算等值 ${currency}）`,
+      calibrated,
+      currentSupply,
+      warnLine,
+      critLine,
+      projectedDailyBurn,
+      daysToWarn,
+      daysToCritical,
+      recommendedOrderInDays,
+      recommendedOrderDate,
+      hist,
+      fut,
+    };
+  }, [supplyDemand, focusedSupplier, aggKey, scopedEvaluated, growthMultiplier, leadTimeDays, targetBufferDays, burnBasis, currency, baseIso]);
+
+  const urgentCount = scopedEvaluated.filter((s) => s.liveProj.urgency === 'immediate').length;
+  const soonCount = scopedEvaluated.filter((s) => s.liveProj.urgency === 'soon').length;
+  const recommendedBudgetCurrency = Math.round(
+    scopedEvaluated
+      .filter((s) => ['immediate', 'soon'].includes(s.liveProj.urgency))
+      .reduce((acc, s) => acc + (s.liveProj.recommendedTopupCashCurrency || 0), 0) * 100,
+  ) / 100;
+
+  const feSummary = supplyDemand?.frontendSummary;
+  const beSummary = supplyDemand?.backendSupplySummary;
+  const appDrivers = supplyDemand?.appDrivers ?? [];
+  const safeAppPage = Math.min(appDriversPage, Math.max(1, Math.ceil(appDrivers.length / appDriversPageSize)));
+  const pagedApps = appDrivers.slice((safeAppPage - 1) * appDriversPageSize, safeAppPage * appDriversPageSize);
+
+  return (
+    <div className="sup-subpage-stack">
+      <section className="sup-forecast-panel" aria-label="前端消耗与后端供应动态预测">
+        <header className="sup-fc-head">
+          <div className="sup-fc-title-group">
+            <div className="sup-fc-title-row">
+              <span className="sup-tag" data-kind={aggKey === 'apiMcp' ? 'data_api' : 'llm_model'}>供需动态预测舱</span>
+              <h2>前端消耗 vs 后端供应 · 动态供需推演与补货时机预测</h2>
+            </div>
+            <p className="sup-fc-sub">
+              联动近 14 天前端应用积分消耗、待履约积分敞口与后端库存水位，动态模拟流量波动下的触警时间、最佳下单日与建议补货量
+            </p>
+          </div>
+
+          <div className="sup-fc-head-actions">
+            <select
+              className="sup-select"
+              aria-label="预测对象范围"
+              value={targetScope}
+              onChange={(e) => {
+                setTargetScope(e.target.value);
+                setActiveSlotIdx(null);
+              }}
+            >
+              <option value="scope:all">聚合全局供需（LLM + API/MCP 等值库存）</option>
+              <option value="scope:llm">仅 LLM 模型供应商供需池</option>
+              <option value="scope:apiMcp">仅 API / MCP 供应商供需池</option>
+              {supplierForecasts.length > 0 && (
+                <optgroup label="单供应商原生单位精准推演">
+                  {supplierForecasts.map((s) => (
+                    <option key={s.id} value={`supplier:${s.id}`}>
+                      [{s.category === 'llm' ? 'LLM' : 'API/MCP'}] {s.name} ({s.unit})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+
+            {focusedSupplier && (
+              <button
+                type="button"
+                className="admin-action sup-btn-sm"
+                onClick={() => {
+                  setTargetScope(focusedSupplier.category === 'api_mcp' ? 'scope:apiMcp' : 'scope:llm');
+                  setActiveSlotIdx(null);
+                }}
+              >
+                返回分类聚合视图
+              </button>
+            )}
+
+            <button type="button" className="admin-action primary sup-btn-sm" onClick={onSwitchToReplenish}>
+              前往补货排期表处理 →
+            </button>
+          </div>
+        </header>
+
+        <ScenarioSimulatorControls
+          growthMultiplier={growthMultiplier}
+          setGrowthMultiplier={setGrowthMultiplier}
+          leadTimeDays={leadTimeDays}
+          setLeadTimeDays={setLeadTimeDays}
+          targetBufferDays={targetBufferDays}
+          setTargetBufferDays={setTargetBufferDays}
+          burnBasis={burnBasis}
+          setBurnBasis={setBurnBasis}
+        />
+
+        <div className="sup-fc-metrics">
+          <div className="sup-fc-metric">
+            <span>前端近 7d 消耗 → 推演日采购耗损</span>
+            <strong>
+              {chartModel
+                ? `${formatQuotaValue(chartModel.projectedDailyBurn, chartModel.unit)} / 天`
+                : '计算中…'}
+            </strong>
+            <small>
+              {feSummary
+                ? `近7d前端消耗 ${Math.round(feSummary.settledCredits7d).toLocaleString('zh-CN')} 积分（零售 ${formatMoney(Math.round(feSummary.retailCurrency7d * 100), currency)}${feSummary.grossMarginPct7d !== null ? ` · 毛利 ${feSummary.grossMarginPct7d}%` : ''}）`
+                : '实时汇总前端已结算与在途冻结积分'}
+              {feSummary?.inFlight?.activeHoldCount > 0 ? ` · 在途 ${feSummary.inFlight.activeHoldCount} 笔` : ''}
+            </small>
+          </div>
+
+          <div className="sup-fc-metric">
+            <span>前端已售待履约敞口 vs 后端覆盖率</span>
+            <strong
+              data-tone={
+                beSummary?.liabilityCoveragePct != null
+                  ? (beSummary.liabilityCoveragePct < 60 ? 'critical' : beSummary.liabilityCoveragePct < 100 ? 'warning' : 'healthy')
+                  : undefined
+              }
+            >
+              {beSummary?.liabilityCoveragePct != null
+                ? `履约覆盖率 ${beSummary.liabilityCoveragePct}%`
+                : (beSummary ? `当前等值库存 ${formatQuotaValue(beSummary.totalEquivalentSupplyCurrency, currency)}` : '读取中…')}
+            </strong>
+            <small>
+              {feSummary
+                ? `用户未耗积分+钱包共 ${formatMoney(Math.round(feSummary.pendingLiability.totalRetailLiabilityCurrency * 100), currency)}（预计需上游成本 ${formatMoney(Math.round(feSummary.pendingLiability.estimatedUpstreamCostNeededCurrency * 100), currency)}）`
+                : '衡量当前后端余额对已售积分的兜底比例'}
+            </small>
+          </div>
+
+          <div className="sup-fc-metric">
+            <span>推演预计触红线 / 最晚下单补货日</span>
+            <strong
+              data-tone={
+                chartModel?.recommendedOrderInDays !== null && chartModel?.recommendedOrderInDays !== undefined
+                  ? (chartModel.recommendedOrderInDays <= 0 ? 'critical' : chartModel.recommendedOrderInDays <= 5 ? 'warning' : 'healthy')
+                  : undefined
+              }
+            >
+              {chartModel?.recommendedOrderDate
+                ? (chartModel.recommendedOrderInDays <= 0 ? `今日必须下单 (${chartModel.recommendedOrderDate})` : `${chartModel.recommendedOrderDate}（${chartModel.recommendedOrderInDays} 天后）`)
+                : (chartModel?.calibrated ? '14 天内无触红风险' : '待校准库存基线')}
+            </strong>
+            <small>
+              {chartModel?.daysToCritical != null
+                ? `预计 ${chartModel.daysToCritical} 天后触及紧急红线（已扣除 ${leadTimeDays} 天采购到账提前期）`
+                : `按提前期 ${leadTimeDays} 天倒推最晚发起充值日期`}
+            </small>
+          </div>
+
+          <div className="sup-fc-metric">
+            <span>当前范围需补货供货商 &amp; 预算</span>
+            <strong data-tone={urgentCount > 0 ? 'critical' : soonCount > 0 ? 'warning' : 'healthy'}>
+              {urgentCount > 0 || soonCount > 0
+                ? `${urgentCount} 家立即补 · ${soonCount} 家7天内补`
+                : '近期无需紧急补货'}
+            </strong>
+            <small>
+              {recommendedBudgetCurrency > 0
+                ? `补足至 ${targetBufferDays} 天预计需采购资金 ${formatMoney(Math.round(recommendedBudgetCurrency * 100), currency)}`
+                : `当前在 ${growthMultiplier.toFixed(1)}x 流量下安全边际充足`}
+            </small>
+          </div>
+        </div>
+
+        {chartModel && (
+          <SupplyDemandDualChart
+            chartModel={chartModel}
+            currency={currency}
+            growthMultiplier={growthMultiplier}
+            leadTimeDays={leadTimeDays}
+            activeSlotIdx={activeSlotIdx}
+            onSelectSlot={setActiveSlotIdx}
+          />
+        )}
+      </section>
+
+      <Panel
+        title="前端消耗驱动源头（近 7 天接入应用明细）"
+        note="全量展示各接入应用拉动的前端积分结算、请求笔数与上游 LLM / API&MCP 采购成本占比"
+      >
+        {appDrivers.length === 0 ? (
+          <p className="ops-state">
+            近 7 天暂无已结算前端请求记录；产生流量后将自动按接入应用（如 SuperWagie、AgentWiki、LLMRouter）拆分积分消耗与上游成本占比。
+          </p>
+        ) : (
+          <div className="sup-panel-body">
+            <div className="sup-fc-app-grid">
+              {pagedApps.map((app) => (
+                <div key={app.appId} className="sup-fc-app-item">
+                  <div className="sup-fc-app-top">
+                    <strong>{app.appName}</strong>
+                    <span>{Math.round(app.settledCredits7d).toLocaleString('zh-CN')} 积分 ({app.sharePct}%)</span>
+                  </div>
+                  <progress className="sup-progress" max={100} value={Math.max(3, Math.round(app.sharePct))} />
+                  <div className="sup-fc-app-meta">
+                    <span>近 7d 请求 {app.requestCount7d.toLocaleString('zh-CN')} 笔 · 上游实耗 {formatMoney(Math.round(app.upstreamCostCurrency7d * 100), currency)}</span>
+                    <span>LLM {app.llmSharePct}% / API&amp;MCP {app.apiMcpSharePct}%</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <SupplierPager
+              page={safeAppPage}
+              pageSize={appDriversPageSize}
+              total={appDrivers.length}
+              unitLabel="个应用"
+              pageSizeOptions={[6, 12, 24]}
+              onPageChange={setAppDriversPage}
+              onPageSizeChange={setAppDriversPageSize}
+              ariaLabel="前端消耗应用分页"
+            />
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+/* ==================== SUBPAGE 4: TOPUP & PROCUREMENT LEDGER ==================== */
+function LedgerSubpage({
+  summary,
+  suppliers,
+  currency,
+  loading,
+  pageData,
+  catFilter,
+  setCatFilter,
+  supplierFilter,
+  setSupplierFilter,
+  invoiceFilter,
+  setInvoiceFilter,
+  actionFilter,
+  setActionFilter,
+  page,
+  setPage,
+  pageSize,
+  setPageSize,
+  onToggleInvoice,
+  onOpenRecordTopup,
+}) {
+  const topups = pageData.topups ?? [];
+  const filteredPaidMinor = Number(pageData.summary?.filteredPaidMinor ?? 0);
+  const pendingInvCount = Number(pageData.summary?.pendingInvoiceCount ?? 0);
+  const hasFilters = Boolean(catFilter || supplierFilter || invoiceFilter || actionFilter);
+
+  return (
+    <div className="sup-subpage-stack">
+      <div className="sup-fc-metrics">
+        <div className="sup-fc-metric">
+          <span>LLM 算力累计实付采购</span>
+          <strong>{summary ? formatMoney(summary.topupPaidMinorByCategory.llm || 0, currency) : '读取中…'}</strong>
+          <small>推理、向量、语音、生图视频及 OCR 上游充值总额</small>
+        </div>
+        <div className="sup-fc-metric">
+          <span>API / MCP 服务累计实付采购</span>
+          <strong>{summary ? formatMoney(summary.topupPaidMinorByCategory.api_mcp || 0, currency) : '读取中…'}</strong>
+          <small>第三方行业数据 API 与托管收费 MCP 配额包总额</small>
+        </div>
+        <div className="sup-fc-metric">
+          <span>当前筛选结果实付小计</span>
+          <strong>{formatMoney(filteredPaidMinor, currency)}</strong>
+          <small>匹配共 {pageData.total} 条充值或余量盘点流水</small>
+        </div>
+        <div className="sup-fc-metric">
+          <span>当前筛选待收进项发票</span>
+          <strong data-tone={pendingInvCount > 0 ? 'warning' : 'healthy'}>
+            {pendingInvCount} 笔
+          </strong>
+          <small>
+            {pendingInvCount > 0 ? (
+              <button
+                type="button"
+                className="sup-inline-link"
+                onClick={() => setInvoiceFilter(invoiceFilter === 'pending' ? '' : 'pending')}
+              >
+                {invoiceFilter === 'pending' ? '恢复显示全部发票状态' : '点击仅筛选待收票记录'}
+              </button>
+            ) : '所有实付采购记录均已收齐发票'}
+          </small>
+        </div>
+      </div>
+
+      <Panel
+        title="供货商充值与采购台账"
+        note="完整记录每一次上游现金充值、资源包增购、接口自动感知到账与人工余量盘点校准，支持按分类、单账户与发票状态分页审计"
+        action={
+          <button type="button" className="admin-action primary sup-btn-sm" onClick={onOpenRecordTopup}>
+            <Plus size={14} aria-hidden="true" />
+            <span>登记充值 / 盘点校准</span>
+          </button>
+        }
+      >
+        <div className="sup-panel-body">
+          <div className="sup-filter-bar">
+            <select
+              className="sup-select"
+              aria-label="台账供应商分类筛选"
+              value={catFilter}
+              onChange={(e) => setCatFilter(e.target.value)}
+            >
+              <option value="">全部分类台账</option>
+              <option value="llm">仅 LLM 模型供应商</option>
+              <option value="api_mcp">仅 API / MCP 供应商</option>
+            </select>
+
+            <select
+              className="sup-select"
+              aria-label="台账供货商账户筛选"
+              value={supplierFilter}
+              onChange={(e) => setSupplierFilter(e.target.value)}
+            >
+              <option value="">全部供货商账户</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  [{s.category === 'llm' ? 'LLM' : 'API/MCP'}] {s.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="sup-select"
+              aria-label="台账登记类型筛选"
+              value={actionFilter}
+              onChange={(e) => setActionFilter(e.target.value)}
+            >
+              <option value="">全部登记类型</option>
+              <option value="topup">账户充值</option>
+              <option value="pack_purchase">增购资源包</option>
+              <option value="calibrate">盘点校准锚点</option>
+            </select>
+
+            <select
+              className="sup-select"
+              aria-label="台账进项发票状态筛选"
+              value={invoiceFilter}
+              onChange={(e) => setInvoiceFilter(e.target.value)}
+            >
+              <option value="">全部发票状态</option>
+              <option value="pending">待收进项发票</option>
+              <option value="received">已收进项发票</option>
+              <option value="na">无需开票（校准/感知）</option>
+            </select>
+
+            {hasFilters && (
+              <button
+                type="button"
+                className="sup-reset-link"
+                onClick={() => {
+                  setCatFilter('');
+                  setSupplierFilter('');
+                  setActionFilter('');
+                  setInvoiceFilter('');
+                }}
+              >
+                清除台账筛选
+              </button>
+            )}
+          </div>
+
+          {loading ? (
+            <p role="status" className="ops-state">正在读取采购台账分页记录…</p>
+          ) : topups.length === 0 ? (
+            <p className="ops-state">当前筛选条件下暂无充值或校准记录。点击右上角「登记充值 / 盘点校准」即可记入台账。</p>
+          ) : (
+            <>
+              <div className="sup-table-wrap">
+                <table className="sup-table">
+                  <thead>
+                    <tr>
+                      <th>登记时间</th>
+                      <th>类别</th>
+                      <th>供货商账户</th>
+                      <th>登记类型</th>
+                      <th>实付现金</th>
+                      <th>入账 / 校准额度</th>
+                      <th>操作后余量</th>
+                      <th>付款方式 · 单号 · 备注</th>
+                      <th>经办人</th>
+                      <th>进项发票</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topups.map((r) => (
+                      <tr key={r.id}>
+                        <td>{formatDateTime(r.createdAt)}</td>
+                        <td>
+                          <span className="sup-tag" data-kind={r.subtype}>
+                            {SUBTYPE_LABELS[r.subtype] || '供应商'}
+                          </span>
+                        </td>
+                        <td><strong>{r.supplierName}</strong></td>
+                        <td>{r.actionType === 'calibrate' ? '盘点校准锚点' : r.actionType === 'pack_purchase' ? '增购资源包' : '账户充值'}</td>
+                        <td><strong>{formatMoney(r.paidAmountMinor, r.paidCurrency)}</strong></td>
+                        <td>{r.actionType === 'calibrate' ? '校准为 ' : '+ '}{formatQuotaValue(r.addedQuota, r.unit)}</td>
+                        <td>{formatQuotaValue(r.balanceAfter, r.unit)}</td>
+                        <td>
+                          <div className="sup-tbl-primary">
+                            <span>{[r.paymentMethod, r.externalRef].filter(Boolean).join(' · ') || '—'}</span>
+                            {r.note && <small>{r.note}</small>}
+                          </div>
+                        </td>
+                        <td>{r.operatorName || '系统自动'}</td>
+                        <td>
+                          {r.invoiceStatus === 'na' ? (
+                            <span className="sup-tag" data-tone="muted">无需开票</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="admin-action sup-btn-sm"
+                              onClick={() => onToggleInvoice(r)}
+                            >
+                              {r.invoiceStatus === 'received' ? '已收票 ✓' : '待收票（点击标记）'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <SupplierPager
+                page={pageData.page || page}
+                pageSize={pageData.pageSize || pageSize}
+                total={pageData.total}
+                unitLabel="条"
+                pageSizeOptions={[10, 20, 50]}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                ariaLabel="充值与采购台账分页"
+              />
+            </>
+          )}
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
+/* ==================== SUBPAGE 5: EMAIL ALERTS & NOTIFICATION SETTINGS ==================== */
+function AlertsSubpage({
+  alertSettings,
+  suppliers,
+  loading,
+  pageData,
+  catFilter,
+  setCatFilter,
+  supplierFilter,
+  setSupplierFilter,
+  levelFilter,
+  setLevelFilter,
+  statusFilter,
+  setStatusFilter,
+  page,
+  setPage,
+  pageSize,
+  setPageSize,
+  mailConfigOpen,
+  setMailConfigOpen,
+  mailForm,
+  setMailForm,
+  modalBusy,
+  onSubmitMailSettings,
+  onSendTestMail,
+  onAckAlert,
+}) {
+  const events = pageData.events ?? [];
+  const recipients = alertSettings?.recipients || 'ffdeml@gmail.com';
+  const driverName = alertSettings?.driver === 'aliyun_directmail'
+    ? '阿里云 DirectMail HTTPS API'
+    : alertSettings?.driver === 'resend_api'
+      ? 'Resend HTTPS API'
+      : '标准 SMTP over TLS / STARTTLS';
+  const hasFilters = Boolean(catFilter || supplierFilter || levelFilter || statusFilter);
+
+  return (
+    <div className="sup-subpage-stack">
+      <Panel
+        title="供货商邮件预警通道设置"
+        note={`所有 P0 紧急、P1 预警、巡检失败与恢复回执自动区分 [LLM 供应商]、[API 供应商] 与 [MCP 供应商] 投递至 ${recipients}`}
+        action={
+          <div className="ops-actions">
+            <button type="button" className="admin-action sup-btn-sm" disabled={modalBusy} onClick={onSendTestMail}>
+              发送测试邮件
+            </button>
+            <button
+              type="button"
+              className={`admin-action sup-btn-sm ${mailConfigOpen ? '' : 'primary'}`}
+              aria-expanded={mailConfigOpen}
+              onClick={() => setMailConfigOpen(!mailConfigOpen)}
+            >
+              {mailConfigOpen ? '收起通道配置' : '编辑发信与收件配置'}
+            </button>
+          </div>
+        }
+      >
+        <div className="sup-panel-body">
+          <div className="sup-fc-metrics">
+            <div className="sup-fc-metric">
+              <span>预警发信总开关</span>
+              <strong data-tone={alertSettings?.enabled !== false ? 'healthy' : 'warning'}>
+                {alertSettings?.enabled !== false ? '已启用自动告警' : '已暂停邮件投递'}
+              </strong>
+              <small>活跃待确认告警：{pageData.summary?.activeCount ?? 0} 条</small>
+            </div>
+            <div className="sup-fc-metric">
+              <span>告警收件人邮箱</span>
+              <strong>{recipients}</strong>
+              <small>支持多个邮箱逗号分隔同时接收</small>
+            </div>
+            <div className="sup-fc-metric">
+              <span>当前发信驱动通道</span>
+              <strong>{driverName}</strong>
+              <small>{alertSettings?.secretHint ? `已挂载密钥（${alertSettings.secretHint}）` : '使用默认环境变量或待配发信密钥'}</small>
+            </div>
+            <div className="sup-fc-metric">
+              <span>防骚扰重发冷却周期</span>
+              <strong>P0 {alertSettings?.criticalRepeatMinutes || 120}m / P1 {alertSettings?.warningRepeatMinutes || 1440}m</strong>
+              <small>点击「确认静默 (Ack)」后 24 小时内不再重复发信</small>
+            </div>
+          </div>
+
+          {mailConfigOpen && (
+            <form className="sup-inline-mail-form" onSubmit={onSubmitMailSettings}>
+              <div className="sup-form-grid">
+                <label className="admin-field">
+                  <span>告警接收邮箱（可填多个，逗号分隔）</span>
+                  <input type="text" required value={mailForm.recipients} onChange={(e) => setMailForm({ ...mailForm, recipients: e.target.value })} />
+                </label>
+                <label className="admin-field">
+                  <span>发信驱动方式</span>
+                  <select className="sup-select" value={mailForm.driver} onChange={(e) => setMailForm({ ...mailForm, driver: e.target.value })}>
+                    <option value="smtp">标准 SMTP over TLS / STARTTLS</option>
+                    <option value="aliyun_directmail">阿里云邮件推送 DirectMail HTTPS API</option>
+                    <option value="resend_api">Resend HTTPS Email API</option>
+                  </select>
+                </label>
+                <label className="admin-field">
+                  <span>发件人邮箱地址（From）</span>
+                  <input type="email" placeholder="noreply@quukk.com" value={mailForm.senderAddress} onChange={(e) => setMailForm({ ...mailForm, senderAddress: e.target.value })} />
+                </label>
+                <label className="admin-field">
+                  <span>发件人显示名称</span>
+                  <input type="text" value={mailForm.senderName} onChange={(e) => setMailForm({ ...mailForm, senderName: e.target.value })} />
+                </label>
+
+                {mailForm.driver === 'smtp' && (
+                  <>
+                    <label className="admin-field">
+                      <span>SMTP 服务器主机 &amp; 端口</span>
+                      <div className="ops-actions">
+                        <input type="text" placeholder="smtp.qiye.aliyun.com" value={mailForm.smtpHost} onChange={(e) => setMailForm({ ...mailForm, smtpHost: e.target.value })} />
+                        <input type="number" value={mailForm.smtpPort} onChange={(e) => setMailForm({ ...mailForm, smtpPort: e.target.value })} aria-label="SMTP端口" />
+                      </div>
+                    </label>
+                    <label className="admin-field">
+                      <span>SMTP 登录账号</span>
+                      <input type="text" value={mailForm.smtpUsername} onChange={(e) => setMailForm({ ...mailForm, smtpUsername: e.target.value })} />
+                    </label>
+                  </>
+                )}
+
+                {mailForm.driver === 'aliyun_directmail' && (
+                  <label className="admin-field">
+                    <span>阿里云 DirectMail AccessKeyId</span>
+                    <input type="text" value={mailForm.directMailAk} onChange={(e) => setMailForm({ ...mailForm, directMailAk: e.target.value })} />
+                  </label>
+                )}
+
+                <label className="admin-field">
+                  <span>发信密码 / 密钥（AES-256-GCM 加密保存，留空保持原值）</span>
+                  <input type="password" placeholder={alertSettings?.secretHint || 'SMTP 密码或 API Secret'} value={mailForm.secretValue} onChange={(e) => setMailForm({ ...mailForm, secretValue: e.target.value })} />
+                </label>
+
+                <label className="admin-field">
+                  <span>P0 紧急重发间隔 / P1 预警间隔（分钟）</span>
+                  <div className="ops-actions">
+                    <input type="number" min="15" value={mailForm.criticalRepeatMinutes} onChange={(e) => setMailForm({ ...mailForm, criticalRepeatMinutes: e.target.value })} aria-label="P0重发分钟" />
+                    <input type="number" min="60" value={mailForm.warningRepeatMinutes} onChange={(e) => setMailForm({ ...mailForm, warningRepeatMinutes: e.target.value })} aria-label="P1重发分钟" />
+                  </div>
+                </label>
+              </div>
+
+              <div className="sup-inline-mail-foot">
+                <label className="sup-toggle-check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(mailForm.enabled)}
+                    onChange={(e) => setMailForm({ ...mailForm, enabled: e.target.checked })}
+                  />
+                  <span>启用供货商水位预警与恢复邮件自动投递</span>
+                </label>
+
+                <div className="ops-actions">
+                  <button type="button" className="admin-action sup-btn-sm" onClick={() => setMailConfigOpen(false)}>取消</button>
+                  <button type="submit" className="admin-action primary sup-btn-sm" disabled={modalBusy}>保存邮件预警设置</button>
+                </div>
+              </div>
+            </form>
+          )}
+        </div>
+      </Panel>
+
+      <Panel
+        title="邮件预警与渠道熔断记录"
+        note="按触发时间倒序分页展示所有 P0 紧急、P1 预警、巡检异常与恢复闭环事件"
+      >
+        <div className="sup-panel-body">
+          <div className="sup-filter-bar">
+            <div className="sup-pill-bar">
+              {[
+                ['', '全部状态'],
+                ['active', '活跃待确认'],
+                ['acked', '已确认静默'],
+                ['resolved', '已恢复闭环'],
+              ].map(([val, label]) => (
+                <button
+                  key={val || 'all'}
+                  type="button"
+                  className="sup-pill"
+                  aria-pressed={statusFilter === val}
+                  onClick={() => setStatusFilter(val)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="sup-controls">
+              <select
+                className="sup-select"
+                aria-label="预警级别筛选"
+                value={levelFilter}
+                onChange={(e) => setLevelFilter(e.target.value)}
+              >
+                <option value="">全部告警级别</option>
+                <option value="critical">P0 紧急待充</option>
+                <option value="warning">P1 水位预警</option>
+                <option value="sync_error">巡检同步异常</option>
+                <option value="recovered">充值后已恢复</option>
+              </select>
+
+              <select
+                className="sup-select"
+                aria-label="预警分类筛选"
+                value={catFilter}
+                onChange={(e) => setCatFilter(e.target.value)}
+              >
+                <option value="">全部分类</option>
+                <option value="llm">仅 LLM 模型供应商</option>
+                <option value="api_mcp">仅 API / MCP 供应商</option>
+              </select>
+
+              <select
+                className="sup-select"
+                aria-label="预警供货商筛选"
+                value={supplierFilter}
+                onChange={(e) => setSupplierFilter(e.target.value)}
+              >
+                <option value="">全部供货商</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+
+              {hasFilters && (
+                <button
+                  type="button"
+                  className="sup-reset-link"
+                  onClick={() => {
+                    setStatusFilter('');
+                    setLevelFilter('');
+                    setCatFilter('');
+                    setSupplierFilter('');
+                  }}
+                >
+                  清除筛选
+                </button>
+              )}
+            </div>
+          </div>
+
+          {loading ? (
+            <p role="status" className="ops-state">正在读取邮件预警分页记录…</p>
+          ) : events.length === 0 ? (
+            <p className="ops-state">当前筛选条件下暂无触发的预警或熔断事件。</p>
+          ) : (
+            <>
+              <div className="sup-table-wrap">
+                <table className="sup-table">
+                  <thead>
+                    <tr>
+                      <th>触发时间</th>
+                      <th>级别</th>
+                      <th>类别</th>
+                      <th>供货商账户</th>
+                      <th>完整预警原因</th>
+                      <th>邮件投递回执 &amp; 次数</th>
+                      <th>状态与操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {events.map((ev) => (
+                      <tr key={ev.id}>
+                        <td>{formatDateTime(ev.createdAt)}</td>
+                        <td>
+                          <span className="sup-tag" data-health={ev.level === 'recovered' ? 'healthy' : ev.level}>
+                            {ev.level === 'critical' ? 'P0 紧急' : ev.level === 'warning' ? 'P1 预警' : ev.level === 'recovered' ? '已恢复' : '巡检异常'}
+                          </span>
+                        </td>
+                        <td><span className="sup-tag" data-kind={ev.subtype}>{SUBTYPE_LABELS[ev.subtype]}</span></td>
+                        <td><strong>{ev.supplierName}</strong></td>
+                        <td>{ev.reason}</td>
+                        <td>
+                          <div className="sup-tbl-primary">
+                            <span>{ev.deliveryDetail || ev.deliveryStatus}</span>
+                            {ev.notificationCount > 1 && <small>累计通知 {ev.notificationCount} 次</small>}
+                          </div>
+                        </td>
+                        <td>
+                          {ev.status === 'active' ? (
+                            <button type="button" className="admin-action sup-btn-sm" onClick={() => onAckAlert(ev)}>
+                              确认静默 (Ack)
+                            </button>
+                          ) : (
+                            <span className="sup-tag" data-tone="muted">{ev.status === 'acked' ? '已确认静默' : '已闭环'}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <SupplierPager
+                page={pageData.page || page}
+                pageSize={pageData.pageSize || pageSize}
+                total={pageData.total}
+                unitLabel="条"
+                pageSizeOptions={[10, 20, 50]}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                ariaLabel="邮件预警记录分页"
+              />
+            </>
+          )}
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
+/* ==================== CHARTS & PROJECTION MATH HELPERS ==================== */
 function SnapshotTrendChart({ snapshots, unit }) {
   if (!snapshots || snapshots.length === 0) {
     return <p className="ops-state">暂无历史水位采样点，执行巡检或登记充值后将自动绘制剩余额度变化曲线。</p>;
@@ -1686,22 +3837,6 @@ function SnapshotTrendChart({ snapshots, unit }) {
     </div>
   );
 }
-
-const URGENCY_LABELS = {
-  immediate: '立即下单补货',
-  soon: '7天内需下单',
-  watch: '14天内关注',
-  ample: '库存安全充裕',
-  unconfigured: '待首次校准',
-};
-
-const URGENCY_RANK = {
-  immediate: 0,
-  soon: 1,
-  watch: 2,
-  ample: 3,
-  unconfigured: 4,
-};
 
 function niceCeilAmount(rawGap) {
   if (!Number.isFinite(rawGap) || rawGap <= 0) return 0;
@@ -1846,659 +3981,6 @@ function computeClientReplenishment(sup, {
   };
 }
 
-function SupplyDemandForecastSection({
-  supplyDemand,
-  suppliers,
-  currency,
-  categoryTab,
-  calibratingAll,
-  calibratingId,
-  onAutoCalibrateAll,
-  onAutoCalibrateOne,
-  onOpenConfig,
-  onQuickReplenish,
-}) {
-  const [expanded, setExpanded] = useState(true);
-  const [targetScope, setTargetScope] = useState('scope:all');
-  const [growthMultiplier, setGrowthMultiplier] = useState(1.0);
-  const [leadTimeDays, setLeadTimeDays] = useState(3);
-  const [targetBufferDays, setTargetBufferDays] = useState(30);
-  const [burnBasis, setBurnBasis] = useState('peak');
-  const [activeSlotIdx, setActiveSlotIdx] = useState(null);
-
-  // Sync aggregate forecast target when operator clicks main category tabs
-  useEffect(() => {
-    setTargetScope((prev) => {
-      if (!prev.startsWith('scope:')) return prev;
-      if (categoryTab === 'llm') return 'scope:llm';
-      if (['api_mcp', 'data_api', 'mcp_server'].includes(categoryTab)) return 'scope:apiMcp';
-      return 'scope:all';
-    });
-  }, [categoryTab]);
-
-  const baseIso = supplyDemand?.generatedAt || '';
-  const supplierForecasts = supplyDemand?.supplierForecasts ?? [];
-  const focusedSupplier = targetScope.startsWith('supplier:')
-    ? supplierForecasts.find((s) => s.id === targetScope.slice(9)) || null
-    : null;
-  const aggKey = targetScope === 'scope:llm' ? 'llm' : targetScope === 'scope:apiMcp' ? 'apiMcp' : 'all';
-
-  // Compute live replenishment projections across relevant suppliers
-  const evaluatedSuppliers = useMemo(() => {
-    const filtered = supplierForecasts.filter((s) => {
-      if (focusedSupplier) return s.id === focusedSupplier.id;
-      if (aggKey === 'llm') return s.category === 'llm';
-      if (aggKey === 'apiMcp') return s.category === 'api_mcp';
-      return true;
-    });
-    const list = filtered.map((s) => ({
-      ...s,
-      liveProj: computeClientReplenishment(s, {
-        growthMultiplier,
-        leadTimeDays,
-        targetBufferDays,
-        burnBasis,
-        baseIso,
-      }),
-    }));
-    list.sort((a, b) => {
-      const ua = URGENCY_RANK[a.liveProj.urgency] ?? 9;
-      const ub = URGENCY_RANK[b.liveProj.urgency] ?? 9;
-      if (ua !== ub) return ua - ub;
-      const da = a.liveProj.recommendedOrderInDays ?? 9999;
-      const db = b.liveProj.recommendedOrderInDays ?? 9999;
-      if (da !== db) return da - db;
-      return a.name.localeCompare(b.name, 'zh-CN');
-    });
-    return list;
-  }, [supplierForecasts, focusedSupplier, aggKey, growthMultiplier, leadTimeDays, targetBufferDays, burnBasis, baseIso]);
-
-  // Build unified 14-day historical + 14-day projected chart model
-  const chartModel = useMemo(() => {
-    if (!supplyDemand) return null;
-    if (focusedSupplier) {
-      const proj = computeClientReplenishment(focusedSupplier, {
-        growthMultiplier,
-        leadTimeDays,
-        targetBufferDays,
-        burnBasis,
-        baseIso,
-      });
-      const hist = focusedSupplier.dailyHistory.map((d) => ({
-        date: d.date,
-        isProjected: false,
-        balance: d.balance,
-        primaryDemand: d.burn,
-        secondaryCost: d.burn,
-        frontendCredits: d.frontendCredits,
-        topupVal: d.topupAdded,
-      }));
-      const fut = proj.forecastPoints.map((fp) => ({
-        date: fp.date,
-        dayOffset: fp.dayOffset,
-        isProjected: true,
-        balance: fp.expectedBalance,
-        optimisticBalance: fp.optimisticBalance,
-        conservativeBalance: fp.conservativeBalance,
-        primaryDemand: proj.projectedDailyBurn,
-        secondaryCost: proj.projectedDailyBurn,
-      }));
-      return {
-        mode: 'single',
-        unit: focusedSupplier.unit,
-        title: `${focusedSupplier.name}（原生单位：${focusedSupplier.unit}）`,
-        calibrated: focusedSupplier.latestBalance !== null,
-        currentSupply: focusedSupplier.latestBalance,
-        warnLine: focusedSupplier.warnThreshold,
-        critLine: focusedSupplier.criticalThreshold,
-        projectedDailyBurn: proj.projectedDailyBurn,
-        daysToWarn: proj.daysToWarn,
-        daysToCritical: proj.daysToCritical,
-        recommendedOrderInDays: proj.recommendedOrderInDays,
-        recommendedOrderDate: proj.recommendedOrderDate,
-        hist,
-        fut,
-      };
-    }
-
-    const catSupply = supplyDemand.backendSupplySummary?.byCategory?.[aggKey] ?? {};
-    const calibrated = (catSupply.calibratedCount || 0) > 0;
-    const currentSupply = calibrated ? Number(catSupply.totalEquivalentCurrency || 0) : null;
-    const rawDailyCost = burnBasis === 'avg7d'
-      ? (catSupply.avg7dDailyCostCurrency > 0 ? catSupply.avg7dDailyCostCurrency : catSupply.baseDailyCostCurrency || 0)
-      : (catSupply.baseDailyCostCurrency || 0);
-    const projectedDailyBurn = Math.round(rawDailyCost * growthMultiplier * 100) / 100;
-    const projectedDailyRetail = Math.round((catSupply.baseDailyRetailCurrency || 0) * growthMultiplier * 100) / 100;
-    const warnLine = Number(catSupply.warnEquivalentCurrency || 0);
-    const critLine = Number(catSupply.criticalEquivalentCurrency || 0);
-
-    let daysToCritical = null;
-    let daysToWarn = null;
-    if (calibrated && currentSupply !== null) {
-      if (currentSupply <= critLine) {
-        daysToCritical = 0;
-        daysToWarn = 0;
-      } else if (projectedDailyBurn > 0.01) {
-        const critFloor = Math.max(critLine, projectedDailyBurn * 2);
-        const warnFloor = Math.max(warnLine, projectedDailyBurn * 5);
-        daysToCritical = Math.round(Math.max(0, (currentSupply - critFloor) / projectedDailyBurn) * 100) / 100;
-        daysToWarn = currentSupply <= warnLine
-          ? 0
-          : Math.round(Math.max(0, (currentSupply - warnFloor) / projectedDailyBurn) * 100) / 100;
-      }
-    }
-
-    // Bottleneck earliest replenishment trigger across calibrated suppliers in this scope
-    const calibratedProjs = evaluatedSuppliers.filter((s) => s.liveProj.recommendedOrderInDays !== null);
-    const bottleneck = calibratedProjs[0]?.liveProj || null;
-    const recommendedOrderInDays = bottleneck
-      ? bottleneck.recommendedOrderInDays
-      : (daysToCritical !== null ? Math.round(Math.max(0, daysToCritical - leadTimeDays) * 100) / 100 : null);
-    const recommendedOrderDate = recommendedOrderInDays !== null
-      ? addDaysIsoDate(baseIso, recommendedOrderInDays)
-      : null;
-
-    const hist = (supplyDemand.dailySeries ?? []).map((d) => {
-      const b = d[aggKey] || d.all;
-      return {
-        date: d.date,
-        isProjected: false,
-        balance: b.equivalentSupplyBalance,
-        primaryDemand: b.frontendRetailCurrency,
-        secondaryCost: b.upstreamCostCurrency,
-        frontendCredits: b.frontendCredits,
-        requestCount: b.requestCount,
-        topupVal: b.topupCurrency,
-      };
-    });
-
-    const fut = [];
-    if (calibrated && currentSupply !== null) {
-      for (let d = 1; d <= 14; d++) {
-        fut.push({
-          date: addDaysIsoDate(baseIso, d),
-          dayOffset: d,
-          isProjected: true,
-          balance: Math.round(Math.max(0, currentSupply - projectedDailyBurn * d) * 100) / 100,
-          optimisticBalance: Math.round(Math.max(0, currentSupply - projectedDailyBurn * 0.8 * d) * 100) / 100,
-          conservativeBalance: Math.round(Math.max(0, currentSupply - projectedDailyBurn * 1.25 * d) * 100) / 100,
-          primaryDemand: projectedDailyRetail > 0 ? projectedDailyRetail : projectedDailyBurn,
-          secondaryCost: projectedDailyBurn,
-        });
-      }
-    }
-
-    return {
-      mode: 'aggregate',
-      unit: currency,
-      title: aggKey === 'llm'
-        ? `LLM 模型供应商聚合库存（等值 ${currency}）`
-        : aggKey === 'apiMcp'
-          ? `API 与 MCP 供应商聚合库存（等值 ${currency}）`
-          : `全平台前后端供需总池（现金池 + 资源包折算等值 ${currency}）`,
-      calibrated,
-      currentSupply,
-      warnLine,
-      critLine,
-      projectedDailyBurn,
-      daysToWarn,
-      daysToCritical,
-      recommendedOrderInDays,
-      recommendedOrderDate,
-      hist,
-      fut,
-    };
-  }, [supplyDemand, focusedSupplier, aggKey, evaluatedSuppliers, growthMultiplier, leadTimeDays, targetBufferDays, burnBasis, currency, baseIso]);
-
-  const urgentCount = evaluatedSuppliers.filter((s) => s.liveProj.urgency === 'immediate').length;
-  const soonCount = evaluatedSuppliers.filter((s) => s.liveProj.urgency === 'soon').length;
-  const recommendedBudgetCurrency = Math.round(
-    evaluatedSuppliers
-      .filter((s) => ['immediate', 'soon'].includes(s.liveProj.urgency))
-      .reduce((acc, s) => acc + (s.liveProj.recommendedTopupCashCurrency || 0), 0) * 100,
-  ) / 100;
-
-  const feSummary = supplyDemand?.frontendSummary;
-  const beSummary = supplyDemand?.backendSupplySummary;
-
-  return (
-    <section className="sup-forecast-panel" aria-label="前端消耗与后端供应动态预测">
-      <header className="sup-fc-head">
-        <div className="sup-fc-title-group">
-          <div className="sup-fc-title-row">
-            <span className="sup-tag" data-kind={aggKey === 'apiMcp' ? 'data_api' : 'llm_model'}>供需动态预测舱</span>
-            <h2>前端消耗 vs 后端供应 · 动态供需推演与补货时机预测</h2>
-          </div>
-          <p className="sup-fc-sub">
-            联动近 14 天前端应用积分消耗、待履约积分敞口与后端库存水位，动态模拟流量波动下的触警时间、最佳下单日与建议补货量
-          </p>
-        </div>
-
-        <div className="sup-fc-head-actions">
-          <select
-            className="sup-select"
-            aria-label="预测对象范围"
-            value={targetScope}
-            onChange={(e) => {
-              setTargetScope(e.target.value);
-              setActiveSlotIdx(null);
-            }}
-          >
-            <option value="scope:all">聚合全局供需（LLM + API/MCP 等值库存）</option>
-            <option value="scope:llm">仅 LLM 模型供应商供需池</option>
-            <option value="scope:apiMcp">仅 API / MCP 供应商供需池</option>
-            {supplierForecasts.length > 0 && (
-              <optgroup label="单供应商原生单位精准推演">
-                {supplierForecasts.map((s) => (
-                  <option key={s.id} value={`supplier:${s.id}`}>
-                    [{s.category === 'llm' ? 'LLM' : 'API/MCP'}] {s.name} ({s.unit})
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
-
-          {focusedSupplier && (
-            <button
-              type="button"
-              className="admin-action sup-btn-sm"
-              onClick={() => {
-                setTargetScope(focusedSupplier.category === 'api_mcp' ? 'scope:apiMcp' : 'scope:llm');
-                setActiveSlotIdx(null);
-              }}
-            >
-              返回分类聚合视图
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="admin-action sup-btn-sm"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((v) => !v)}
-          >
-            {expanded ? '收起预测面板' : '展开预测面板'}
-          </button>
-        </div>
-      </header>
-
-      {expanded && (
-        <>
-          {/* Scenario Simulator Controls */}
-          <div className="sup-fc-controls" role="group" aria-label="补货情景推演参数">
-            <div className="sup-fc-ctrl">
-              <div className="sup-fc-ctrl-label">
-                <span>预期前端消耗流量倍率</span>
-                <strong>{growthMultiplier.toFixed(1)}x {growthMultiplier > 1 ? `(+${Math.round((growthMultiplier - 1) * 100)}%)` : growthMultiplier < 1 ? `(${Math.round((growthMultiplier - 1) * 100)}%)` : '(当前实测)'}</strong>
-              </div>
-              <div className="sup-fc-slider-row">
-                <input
-                  type="range"
-                  min="0.5"
-                  max="3.0"
-                  step="0.1"
-                  className="sup-fc-range"
-                  aria-label="预期前端消耗增长倍率"
-                  value={growthMultiplier}
-                  onChange={(e) => setGrowthMultiplier(Number(e.target.value))}
-                />
-                <div className="sup-fc-presets">
-                  {[
-                    [0.8, '0.8x'],
-                    [1.0, '1.0x'],
-                    [1.5, '1.5x'],
-                    [2.0, '2.0x'],
-                  ].map(([val, label]) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className="sup-fc-preset-btn"
-                      aria-pressed={Math.abs(growthMultiplier - val) < 0.04}
-                      onClick={() => setGrowthMultiplier(val)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <label className="sup-fc-ctrl">
-              <span className="sup-fc-ctrl-label">采购审批到账提前期</span>
-              <select
-                className="sup-select"
-                aria-label="采购到账提前期"
-                value={leadTimeDays}
-                onChange={(e) => setLeadTimeDays(Number(e.target.value))}
-              >
-                <option value={1}>1 天（支付宝/微信秒到）</option>
-                <option value={3}>3 天（常规财务审批）</option>
-                <option value={5}>5 天（公对公银行打款）</option>
-                <option value={7}>7 天（合同走账跨周）</option>
-              </select>
-            </label>
-
-            <label className="sup-fc-ctrl">
-              <span className="sup-fc-ctrl-label">建议补货目标周期</span>
-              <select
-                className="sup-select"
-                aria-label="目标补足安全天数"
-                value={targetBufferDays}
-                onChange={(e) => setTargetBufferDays(Number(e.target.value))}
-              >
-                <option value={14}>补足至 14 天安全库存</option>
-                <option value={30}>补足至 30 天安全库存</option>
-                <option value={60}>补足至 60 天安全库存</option>
-              </select>
-            </label>
-
-            <label className="sup-fc-ctrl">
-              <span className="sup-fc-ctrl-label">日耗测算基线</span>
-              <select
-                className="sup-select"
-                aria-label="日耗测算基线"
-                value={burnBasis}
-                onChange={(e) => setBurnBasis(e.target.value)}
-              >
-                <option value="peak">峰值保守基线 max(24h, 7d)</option>
-                <option value="avg7d">近 7 日平滑日均消耗</option>
-              </select>
-            </label>
-          </div>
-
-          {/* 4 Reconciliation & Timing Metrics */}
-          <div className="sup-fc-metrics">
-            <div className="sup-fc-metric">
-              <span>前端近 7d 消耗 → 推演日采购耗损</span>
-              <strong>
-                {chartModel
-                  ? `${formatQuotaValue(chartModel.projectedDailyBurn, chartModel.unit)} / 天`
-                  : '计算中…'}
-              </strong>
-              <small>
-                {feSummary
-                  ? `近7d前端消耗 ${Math.round(feSummary.settledCredits7d).toLocaleString('zh-CN')} 积分（零售 ${formatMoney(Math.round(feSummary.retailCurrency7d * 100), currency)}${feSummary.grossMarginPct7d !== null ? ` · 毛利 ${feSummary.grossMarginPct7d}%` : ''}）`
-                  : '实时汇总前端已结算与在途冻结积分'}
-                {feSummary?.inFlight?.activeHoldCount > 0 ? ` · 在途 ${feSummary.inFlight.activeHoldCount} 笔` : ''}
-              </small>
-            </div>
-
-            <div className="sup-fc-metric">
-              <span>前端已售待履约敞口 vs 后端覆盖率</span>
-              <strong
-                data-tone={
-                  beSummary?.liabilityCoveragePct != null
-                    ? (beSummary.liabilityCoveragePct < 60 ? 'critical' : beSummary.liabilityCoveragePct < 100 ? 'warning' : 'healthy')
-                    : undefined
-                }
-              >
-                {beSummary?.liabilityCoveragePct != null
-                  ? `履约覆盖率 ${beSummary.liabilityCoveragePct}%`
-                  : (beSummary ? `当前等值库存 ${formatQuotaValue(beSummary.totalEquivalentSupplyCurrency, currency)}` : '读取中…')}
-              </strong>
-              <small>
-                {feSummary
-                  ? `用户未耗积分+钱包共 ${formatMoney(Math.round(feSummary.pendingLiability.totalRetailLiabilityCurrency * 100), currency)}（预计需上游成本 ${formatMoney(Math.round(feSummary.pendingLiability.estimatedUpstreamCostNeededCurrency * 100), currency)}）`
-                  : '衡量当前后端余额对已售积分的兜底比例'}
-              </small>
-            </div>
-
-            <div className="sup-fc-metric">
-              <span>推演预计触红线 / 最晚下单补货日</span>
-              <strong
-                data-tone={
-                  chartModel?.recommendedOrderInDays !== null && chartModel?.recommendedOrderInDays !== undefined
-                    ? (chartModel.recommendedOrderInDays <= 0 ? 'critical' : chartModel.recommendedOrderInDays <= 5 ? 'warning' : 'healthy')
-                    : undefined
-                }
-              >
-                {chartModel?.recommendedOrderDate
-                  ? (chartModel.recommendedOrderInDays <= 0 ? `今日必须下单 (${chartModel.recommendedOrderDate})` : `${chartModel.recommendedOrderDate}（${chartModel.recommendedOrderInDays} 天后）`)
-                  : (chartModel?.calibrated ? '14 天内无触红风险' : '待校准库存基线')}
-              </strong>
-              <small>
-                {chartModel?.daysToCritical != null
-                  ? `预计 ${chartModel.daysToCritical} 天后触及紧急红线（已扣除 ${leadTimeDays} 天采购到账提前期）`
-                  : `按提前期 ${leadTimeDays} 天倒推最晚发起充值日期`}
-              </small>
-            </div>
-
-            <div className="sup-fc-metric">
-              <span>近期需补货供货商 &amp; 建议采购预算</span>
-              <strong data-tone={urgentCount > 0 ? 'critical' : soonCount > 0 ? 'warning' : 'healthy'}>
-                {urgentCount > 0 || soonCount > 0
-                  ? `${urgentCount} 家立即补 · ${soonCount} 家7天内补`
-                  : '近期无需紧急补货'}
-              </strong>
-              <small>
-                {recommendedBudgetCurrency > 0
-                  ? `补足至 ${targetBufferDays} 天预计需采购资金 ${formatMoney(Math.round(recommendedBudgetCurrency * 100), currency)}`
-                  : `当前在 ${growthMultiplier.toFixed(1)}x 流量下安全边际充足`}
-              </small>
-            </div>
-          </div>
-
-          {/* Dual-Zone SVG Dynamic Chart (Past 14d + Projected 14d) */}
-          {chartModel && (
-            <SupplyDemandDualChart
-              chartModel={chartModel}
-              currency={currency}
-              growthMultiplier={growthMultiplier}
-              leadTimeDays={leadTimeDays}
-              activeSlotIdx={activeSlotIdx}
-              onSelectSlot={setActiveSlotIdx}
-            />
-          )}
-
-          {/* Two-Column Action Breakdown: Frontend Demand Drivers vs Backend Replenishment Schedule */}
-          <div className="sup-fc-bottom-grid">
-            <div className="sup-fc-subcard">
-              <div className="sup-fc-subcard-head">
-                <h3>前端消耗驱动源头（近 7 天应用排行）</h3>
-                <small>识别拉动后端库存消耗的主力产品与服务类型</small>
-              </div>
-              {!supplyDemand || supplyDemand.appDrivers.length === 0 ? (
-                <p className="ops-state">
-                  近 7 天暂无已结算前端请求记录；产生流量后将自动按接入应用（如 SuperWagie、AgentWiki）拆分积分消耗与上游成本占比。
-                </p>
-              ) : (
-                <div className="sup-fc-app-list">
-                  {supplyDemand.appDrivers.slice(0, 5).map((app) => (
-                    <div key={app.appId} className="sup-fc-app-item">
-                      <div className="sup-fc-app-top">
-                        <strong>{app.appName}</strong>
-                        <span>{Math.round(app.settledCredits7d).toLocaleString('zh-CN')} 积分 ({app.sharePct}%)</span>
-                      </div>
-                      <progress className="sup-progress" max={100} value={Math.max(3, Math.round(app.sharePct))} />
-                      <div className="sup-fc-app-meta">
-                        <span>近7d {app.requestCount7d.toLocaleString('zh-CN')} 笔 · 上游实耗 {formatMoney(Math.round(app.upstreamCostCurrency7d * 100), currency)}</span>
-                        <span>LLM {app.llmSharePct}% / API&amp;MCP {app.apiMcpSharePct}%</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="sup-fc-subcard">
-              <div className="sup-fc-subcard-head">
-                <div>
-                  <h3>后端货源补货时机排期表（按最晚下单日排序）</h3>
-                  <small>支持余额接口的供货商可直接一键自动校准（后台每 15 分钟亦自动同步）</small>
-                </div>
-                <button
-                  type="button"
-                  className="admin-action sup-btn-sm"
-                  disabled={calibratingAll}
-                  onClick={onAutoCalibrateAll}
-                >
-                  <Zap size={13} aria-hidden="true" />
-                  <span>{calibratingAll ? '校准中…' : '一键校准接口货源'}</span>
-                </button>
-              </div>
-              {evaluatedSuppliers.length === 0 ? (
-                <p className="ops-state">当前分类下暂无启用的供货商账户。</p>
-              ) : (
-                <div className="sup-fc-plan-list">
-                  {evaluatedSuppliers.map((sup) => {
-                    const p = sup.liveProj;
-                    const isFocused = focusedSupplier?.id === sup.id;
-                    const isCalibratingThis = calibratingId === sup.id;
-                    return (
-                      <div
-                        key={sup.id}
-                        className="sup-fc-plan-row"
-                        data-urgency={p.urgency}
-                        data-focused={isFocused}
-                      >
-                        <div className="sup-fc-plan-name">
-                          <div className="sup-fc-plan-name-line">
-                            <span className="sup-tag" data-kind={sup.subtype}>
-                              {sup.category === 'llm' ? 'LLM' : sup.subtype === 'mcp_server' ? 'MCP' : 'API'}
-                            </span>
-                            <button
-                              type="button"
-                              className="sup-fc-link-btn"
-                              title="点击在上方图表中查看该供货商原生单位推演曲线"
-                              onClick={() => {
-                                setTargetScope(isFocused ? 'scope:all' : `supplier:${sup.id}`);
-                                setActiveSlotIdx(null);
-                              }}
-                            >
-                              {sup.name}
-                            </button>
-                          </div>
-                          <div className="sup-fc-badge-row">
-                            <span className="sup-fc-urgency-badge" data-urgency={p.urgency}>
-                              {p.urgency === 'immediate' && p.recommendedOrderDate
-                                ? `立即补货（已进 ${leadTimeDays}d 提前期）`
-                                : p.recommendedOrderDate && p.recommendedOrderInDays !== null && p.recommendedOrderInDays <= 14
-                                  ? `${p.recommendedOrderDate} 前下单（剩 ${p.recommendedOrderInDays}d）`
-                                  : URGENCY_LABELS[p.urgency]}
-                            </span>
-                            <span
-                              className="sup-auto-tag"
-                              data-mode={sup.autoCalibrateReady ? 'ready' : sup.supportsApiCalibration ? 'pending' : 'manual'}
-                              title={sup.autoCalibrateHint}
-                            >
-                              {sup.autoCalibrateReady
-                                ? '⚡ 接口自动校准'
-                                : sup.supportsApiCalibration
-                                  ? '待配接口密钥'
-                                  : '锚点自动核减'}
-                            </span>
-                          </div>
-                        </div>
-
-                        <ReplenishmentMiniGantt
-                          projection={p}
-                          leadTimeDays={leadTimeDays}
-                          latestBalance={sup.latestBalance}
-                          unit={sup.unit}
-                        />
-
-                        <div className="sup-fc-plan-rec">
-                          {sup.latestBalance === null ? (
-                            <>
-                              <strong>{sup.autoCalibrateReady ? '接口已就绪 · 待校准' : '待首次同步或盘点'}</strong>
-                              <small>{sup.autoCalibrateHint || '完成首校后自动预测补货日'}</small>
-                            </>
-                          ) : p.recommendedTopupQuota > 0 ? (
-                            <>
-                              <strong>建议补 +{formatQuotaValue(p.recommendedTopupQuota, sup.unit)}</strong>
-                              <small>
-                                推演日耗 {formatQuotaValue(p.projectedDailyBurn, sup.unit)}/d
-                                {p.recommendedTopupCashCurrency > 0 && sup.unit !== currency
-                                  ? ` · 约 ${formatMoney(Math.round(p.recommendedTopupCashCurrency * 100), currency)}`
-                                  : ''}
-                              </small>
-                            </>
-                          ) : (
-                            <>
-                              <strong>余 {formatQuotaValue(sup.latestBalance, sup.unit)}</strong>
-                              <small>推演日耗 {formatQuotaValue(p.projectedDailyBurn, sup.unit)}/d · 无需补货</small>
-                            </>
-                          )}
-                        </div>
-
-                        <div className="sup-fc-row-actions">
-                          {sup.autoCalibrateReady ? (
-                            <>
-                              <button
-                                type="button"
-                                className={`admin-action sup-btn-sm ${sup.latestBalance === null ? 'primary' : ''}`}
-                                disabled={isCalibratingThis || calibratingAll}
-                                title="直接调用上游/网关接口拉取真实余量并校准"
-                                onClick={() => onAutoCalibrateOne(sup)}
-                              >
-                                {isCalibratingThis ? '校准中…' : '一键校准'}
-                              </button>
-                              {sup.latestBalance !== null && (
-                                <button
-                                  type="button"
-                                  className={`admin-action sup-btn-sm ${['immediate', 'soon'].includes(p.urgency) ? 'primary' : ''}`}
-                                  onClick={() => onQuickReplenish(sup, {
-                                    ...p,
-                                    growthMultiplier,
-                                    targetBufferDays,
-                                  })}
-                                >
-                                  {p.recommendedTopupQuota > 0 ? '按建议补货' : '登记充值'}
-                                </button>
-                              )}
-                            </>
-                          ) : sup.supportsApiCalibration && sup.latestBalance === null ? (
-                            <button
-                              type="button"
-                              className="admin-action sup-btn-sm primary"
-                              title="配置一次只读查询凭证，保存后立即自动拉取真实余额"
-                              onClick={() => onOpenConfig(sup)}
-                            >
-                              配接口自动校准
-                            </button>
-                          ) : (
-                            <>
-                              {sup.supportsApiCalibration && (
-                                <button
-                                  type="button"
-                                  className="admin-action sup-btn-sm"
-                                  title="配置只读接口密钥以开启自动校准"
-                                  onClick={() => onOpenConfig(sup)}
-                                >
-                                  配接口
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className={`admin-action sup-btn-sm ${['immediate', 'soon'].includes(p.urgency) ? 'primary' : ''}`}
-                                onClick={() => onQuickReplenish(sup, {
-                                  ...p,
-                                  growthMultiplier,
-                                  targetBufferDays,
-                                })}
-                              >
-                                {sup.latestBalance === null
-                                  ? '手工首校'
-                                  : p.recommendedTopupQuota > 0
-                                    ? '按建议补货'
-                                    : '登记充值'}
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        </>
-      )}
-    </section>
-  );
-}
-
 function SupplyDemandDualChart({
   chartModel,
   currency,
@@ -2575,7 +4057,6 @@ function SupplyDemandDualChart({
     ? [anchorPoint, ...fut.map((p, i) => `${xOf(histCount + i)},${yOfSupply(p.balance)}`)].join(' ')
     : '';
 
-  // Uncertainty fan polygon (optimistic upper bound -> conservative lower bound)
   const bandPolygon = fut.length > 0
     ? [
         anchorPoint,
@@ -2625,11 +4106,9 @@ function SupplyDemandDualChart({
         role="img"
         aria-label="前后端供需历史与未来14天补货推演图"
       >
-        {/* Background Zones: Historical vs Forecast */}
         <rect x={padL} y={padT} width={Math.max(0, todayX - padL)} height={plotH} className="sup-fc-zone-hist" />
         <rect x={todayX} y={padT} width={Math.max(0, W - padR - todayX)} height={plotH} className="sup-fc-zone-proj" />
 
-        {/* Horizontal Grid Lines & Y-Axis Labels */}
         {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
           const y = Math.round(padT + plotH * (1 - ratio));
           const val = Math.round(maxSupplyVal * ratio);
@@ -2643,11 +4122,9 @@ function SupplyDemandDualChart({
           );
         })}
 
-        {/* Zone Headers */}
         <text x={padL + 8} y={padT + 14} className="sup-fc-svg-label">← 过去 14 天实测（前端消耗 &amp; 后端水位）</text>
         <text x={todayX + 8} y={padT + 14} className="sup-fc-svg-badge">今日起未来 14 天动态推演（{growthMultiplier.toFixed(1)}x 流速）→</text>
 
-        {/* Warn & Critical Horizontal Threshold Lines */}
         {warnY !== null && (
           <line x1={padL} y1={warnY} x2={W - padR} y2={warnY} className="sup-fc-warn-line" />
         )}
@@ -2660,7 +4137,6 @@ function SupplyDemandDualChart({
           </g>
         )}
 
-        {/* Daily Frontend Consumption & Upstream Cost Bars */}
         {slots.map((slot, idx) => {
           const cx = xOf(idx);
           const hPrimary = hOfDemand(slot.primaryDemand);
@@ -2701,12 +4177,10 @@ function SupplyDemandDualChart({
           );
         })}
 
-        {/* Forecast Confidence Band & Dashed Depletion Line */}
         {bandPolygon && <polygon points={bandPolygon} className="sup-fc-band" />}
         {histPoints && <polyline points={histPoints} className="sup-fc-hist-line" />}
         {projPolyline && <polyline points={projPolyline} className="sup-fc-proj-line" />}
 
-        {/* Topup Event Markers on Historical Supply Line */}
         {hist.map((slot, idx) => (
           slot.topupVal > 0 && slot.balance !== null ? (
             <circle
@@ -2719,11 +4193,9 @@ function SupplyDemandDualChart({
           ) : null
         ))}
 
-        {/* Today Anchor Divider & Anchor Dot */}
         <line x1={todayX} y1={padT} x2={todayX} y2={baseY} className="sup-fc-today-line" />
         <circle cx={todayX} cy={yOfSupply(anchorBalance)} r="4.5" className="sup-fc-anchor-dot" />
 
-        {/* Recommended Latest Replenishment Order Trigger Vertical Line */}
         {orderLineX !== null && (
           <g>
             <line x1={orderLineX} y1={padT + 18} x2={orderLineX} y2={baseY} className="sup-fc-order-line" />
@@ -2738,7 +4210,6 @@ function SupplyDemandDualChart({
           </g>
         )}
 
-        {/* X-Axis Date Labels (every 3 days + Today + End) */}
         {slots.map((slot, idx) => {
           const showLabel = idx === 0 || idx === todayIdx || idx === totalSlots - 1 || idx % 4 === 0;
           if (!showLabel) return null;
@@ -2755,7 +4226,6 @@ function SupplyDemandDualChart({
           );
         })}
 
-        {/* Interactive Hover / Click Day Columns */}
         {slots.map((slot, idx) => (
           <rect
             key={`hit-${slot.date}-${idx}`}
@@ -2771,7 +4241,6 @@ function SupplyDemandDualChart({
         ))}
       </svg>
 
-      {/* Live Day Slice Inspector Bar */}
       {inspected && (
         <div className="sup-fc-inspector" aria-live="polite">
           <strong>
@@ -2825,7 +4294,6 @@ function ReplenishmentMiniGantt({ projection, leadTimeDays, latestBalance, unit 
     );
   }
 
-  // Horizon 21 days mapped onto 200px SVG bar
   const maxDays = 21;
   const critDays = projection.daysToCritical == null ? maxDays : Math.min(maxDays, Math.max(0, projection.daysToCritical));
   const orderDays = projection.recommendedOrderInDays == null ? maxDays : Math.min(maxDays, Math.max(0, projection.recommendedOrderInDays));

@@ -2028,11 +2028,11 @@ function mapTopupRow(r, s = {}) {
   };
 }
 
-export async function listSupplierTopups(pool, {
+function buildSupplierTopupWhere({
   category = '',
   supplierId = '',
   invoiceStatus = '',
-  limit = 50,
+  actionType = '',
 } = {}) {
   const clauses = [];
   const params = [];
@@ -2048,10 +2048,51 @@ export async function listSupplierTopups(pool, {
     params.push(invoiceStatus);
     clauses.push(`t.invoice_status = $${params.length}`);
   }
-  const safeLimit = Math.min(200, Math.max(1, Math.trunc(Number(limit) || 50)));
-  params.push(safeLimit);
-  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  if (actionType && ['topup', 'pack_purchase', 'calibrate'].includes(actionType)) {
+    params.push(actionType);
+    clauses.push(`t.action_type = $${params.length}`);
+  }
+  return {
+    whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+    params,
+  };
+}
 
+export async function readSupplierTopupsPage(pool, {
+  category = '',
+  supplierId = '',
+  invoiceStatus = '',
+  actionType = '',
+  page = 1,
+  pageSize,
+  limit,
+} = {}) {
+  const { whereSql, params: filterParams } = buildSupplierTopupWhere({
+    category,
+    supplierId,
+    invoiceStatus,
+    actionType,
+  });
+  const effectiveSize = pageSize ?? limit ?? 50;
+  const safePageSize = Math.min(200, Math.max(1, Math.trunc(Number(effectiveSize) || 50)));
+  const safePage = Math.max(1, Math.trunc(Number(page) || 1));
+
+  const { rows: [aggRow] } = await pool.query(
+    `SELECT
+       COUNT(*)::int AS total_count,
+       COALESCE(SUM(t.paid_amount_minor), 0)::bigint AS total_paid_minor,
+       COUNT(*) FILTER (WHERE t.invoice_status = 'pending')::int AS pending_invoice_count
+     FROM supplier_topup_records t
+     JOIN supplier_accounts s ON s.id = t.supplier_id
+     ${whereSql}`,
+    filterParams,
+  );
+  const total = Number(aggRow?.total_count ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+  const clampedPage = Math.min(safePage, totalPages);
+  const offset = (clampedPage - 1) * safePageSize;
+
+  const listParams = [...filterParams, safePageSize, offset];
   const { rows } = await pool.query(
     `SELECT
        t.*,
@@ -2065,10 +2106,27 @@ export async function listSupplierTopups(pool, {
      LEFT JOIN users u ON u.id = t.created_by
      ${whereSql}
      ORDER BY t.created_at DESC, t.id DESC
-     LIMIT $${params.length}`,
-    params,
+     LIMIT $${filterParams.length + 1} OFFSET $${filterParams.length + 2}`,
+    listParams,
   );
-  return rows.map((r) => mapTopupRow(r));
+
+  return {
+    topups: rows.map((r) => mapTopupRow(r)),
+    total,
+    page: clampedPage,
+    pageSize: safePageSize,
+    totalPages,
+    hasNext: clampedPage < totalPages,
+    summary: {
+      filteredPaidMinor: String(aggRow?.total_paid_minor ?? '0'),
+      pendingInvoiceCount: Number(aggRow?.pending_invoice_count ?? 0),
+    },
+  };
+}
+
+export async function listSupplierTopups(pool, options = {}) {
+  const pageData = await readSupplierTopupsPage(pool, options);
+  return pageData.topups;
 }
 
 export async function updateSupplierTopupInvoice(pool, {
@@ -2113,28 +2171,38 @@ export async function listSupplierSnapshots(pool, supplierId, { days = 14 } = {}
   }));
 }
 
-export async function listSupplierAlertEvents(pool, { category = '', limit = 50 } = {}) {
+function buildSupplierAlertsWhere({
+  category = '',
+  supplierId = '',
+  level = '',
+  status = '',
+} = {}) {
+  const clauses = [];
   const params = [];
-  let whereSql = '';
   if (category && VALID_CATEGORIES.has(category)) {
     params.push(category);
-    whereSql = 'WHERE e.category = $1';
+    clauses.push(`e.category = $${params.length}`);
   }
-  const safeLimit = Math.min(200, Math.max(1, Math.trunc(Number(limit) || 50)));
-  params.push(safeLimit);
-
-  const { rows } = await pool.query(
-    `SELECT
-       e.*,
-       s.name AS supplier_name
-     FROM supplier_alert_events e
-     JOIN supplier_accounts s ON s.id = e.supplier_id
-     ${whereSql}
-     ORDER BY e.created_at DESC, e.id DESC
-     LIMIT $${params.length}`,
+  if (supplierId && isUuid(supplierId)) {
+    params.push(supplierId);
+    clauses.push(`e.supplier_id = $${params.length}`);
+  }
+  if (level && ['critical', 'warning', 'sync_error', 'recovered'].includes(level)) {
+    params.push(level);
+    clauses.push(`e.level = $${params.length}`);
+  }
+  if (status && ['active', 'acked', 'resolved'].includes(status)) {
+    params.push(status);
+    clauses.push(`e.status = $${params.length}`);
+  }
+  return {
+    whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
     params,
-  );
-  return rows.map((e) => ({
+  };
+}
+
+function mapAlertEventRow(e) {
+  return {
     id: e.id,
     supplierId: e.supplier_id,
     supplierName: e.supplier_name,
@@ -2151,7 +2219,73 @@ export async function listSupplierAlertEvents(pool, { category = '', limit = 50 
     deliveryDetail: e.delivery_detail || '',
     createdAt: new Date(e.created_at).toISOString(),
     resolvedAt: e.resolved_at ? new Date(e.resolved_at).toISOString() : null,
-  }));
+  };
+}
+
+export async function readSupplierAlertEventsPage(pool, {
+  category = '',
+  supplierId = '',
+  level = '',
+  status = '',
+  page = 1,
+  pageSize,
+  limit,
+} = {}) {
+  const { whereSql, params: filterParams } = buildSupplierAlertsWhere({
+    category,
+    supplierId,
+    level,
+    status,
+  });
+  const effectiveSize = pageSize ?? limit ?? 50;
+  const safePageSize = Math.min(200, Math.max(1, Math.trunc(Number(effectiveSize) || 50)));
+  const safePage = Math.max(1, Math.trunc(Number(page) || 1));
+
+  const { rows: [aggRow] } = await pool.query(
+    `SELECT
+       COUNT(*)::int AS total_count,
+       COUNT(*) FILTER (WHERE e.status = 'active')::int AS active_count,
+       COUNT(*) FILTER (WHERE e.status = 'active' AND e.level = 'critical')::int AS critical_active_count
+     FROM supplier_alert_events e
+     JOIN supplier_accounts s ON s.id = e.supplier_id
+     ${whereSql}`,
+    filterParams,
+  );
+  const total = Number(aggRow?.total_count ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+  const clampedPage = Math.min(safePage, totalPages);
+  const offset = (clampedPage - 1) * safePageSize;
+
+  const listParams = [...filterParams, safePageSize, offset];
+  const { rows } = await pool.query(
+    `SELECT
+       e.*,
+       s.name AS supplier_name
+     FROM supplier_alert_events e
+     JOIN supplier_accounts s ON s.id = e.supplier_id
+     ${whereSql}
+     ORDER BY e.created_at DESC, e.id DESC
+     LIMIT $${filterParams.length + 1} OFFSET $${filterParams.length + 2}`,
+    listParams,
+  );
+
+  return {
+    events: rows.map((e) => mapAlertEventRow(e)),
+    total,
+    page: clampedPage,
+    pageSize: safePageSize,
+    totalPages,
+    hasNext: clampedPage < totalPages,
+    summary: {
+      activeCount: Number(aggRow?.active_count ?? 0),
+      criticalActiveCount: Number(aggRow?.critical_active_count ?? 0),
+    },
+  };
+}
+
+export async function listSupplierAlertEvents(pool, options = {}) {
+  const pageData = await readSupplierAlertEventsPage(pool, options);
+  return pageData.events;
 }
 
 export async function ackSupplierAlertEvent(pool, { eventId, operatorUserId, now = new Date() }) {

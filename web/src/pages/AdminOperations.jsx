@@ -79,9 +79,9 @@ function useAction(session) {
   return { ...state, run };
 }
 
-export function PlatformPage({ session, onNavigate, view: View }) {
+export function PlatformPage({ session, onNavigate, view: View, ...rest }) {
   if (!session?.isPlatformOperator) return <p className="admin-empty">此页面需要平台管理员权限。</p>;
-  return <View key={JSON.stringify([session.user?.id, session.region, session.currency])} session={session} onNavigate={onNavigate} />;
+  return <View key={JSON.stringify([session.user?.id, session.region, session.currency])} session={session} onNavigate={onNavigate} {...rest} />;
 }
 
 export function AdminOverviewPage({ session, onNavigate }) {
