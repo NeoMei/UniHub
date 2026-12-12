@@ -377,6 +377,37 @@ export async function queryBaiduBceBalance({
 }
 
 /**
+ * 4b. Baidu AI Studio Official Access Token Liveness Probe
+ * Verifies the AI Studio Access Token (used by paddleocr.aistudio-app.com) against
+ * GET https://aistudio.baidu.com/llm/lmapi/v3/models (returns HTTP 200 + models list when valid).
+ */
+export async function verifyBaiduAiStudioToken({
+  apiKey,
+  endpoint = 'https://aistudio.baidu.com/llm/lmapi/v3/models',
+  fetchImpl = fetch,
+}) {
+  if (!apiKey) throw new Error('missing_aistudio_access_token');
+  const trimmedKey = String(apiKey).trim();
+  const resp = await fetchImpl(endpoint, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${trimmedKey}`,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(12_000),
+  });
+  const json = await resp.json().catch(() => null);
+  if (!resp.ok || !json || !Array.isArray(json.data)) {
+    throw new Error(`aistudio_token_HTTP_${resp.status}`);
+  }
+  return {
+    valid: true,
+    endpointHost: new URL(endpoint).host,
+    availableModelsCount: json.data.length,
+  };
+}
+
+/**
  * 5. DeepSeek Official Balance API (GET https://api.deepseek.com/user/balance)
  */
 export async function queryDeepSeekOfficialBalance({

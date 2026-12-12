@@ -45,6 +45,7 @@ const COLLECTOR_LABELS = {
   volcengine_billing: '火山引擎官方 Billing V4 API 直连',
   tencent_billing: '腾讯云官方 Billing TC3 API 直连',
   baidu_bce_billing: '百度智能云官方 BCE 财务 API 直连',
+  aistudio_daily_quota: '百度飞桨 AI Studio 每日免费配额自动重置 + Token 存活直检',
   deepseek_official: 'DeepSeek 官方 /user/balance 直查',
   moonshot_official: 'Kimi Coding Plan / Moonshot 官方配额与余额直查',
   zhipu_official: '智谱 BigModel / GLM Coding Plan 官方配额直查',
@@ -212,6 +213,12 @@ function describeClientConnectionTarget(collectorType, modalSup, form) {
         endpoint: `POST ${String(cfg.endpoint || 'https://billing.baidubce.com').replace(/\/+$/, '')}/v1/finance/cash/balance`,
         protocol: '百度智能云企业财务 BCE-AUTH-V1（注：仅查企业云现金，不可查 AI Studio 页数）',
       };
+    case 'aistudio_daily_quota':
+      return {
+        external: true,
+        endpoint: `GET ${cfg.endpoint || 'https://aistudio.baidu.com/llm/lmapi/v3/models'} (关联 OCR 服务 ${cfg.ocrUpstreamUrl || 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs'})`,
+        protocol: `Bearer <AI Studio Access Token> 在线存活直检 + 每日 00:00 自动满额（${Number(form?.dailyLimit || cfg.dailyLimit || 3000).toLocaleString('zh-CN')} 页/天 − 今日已结算页数）`,
+      };
     case 'deepseek_official':
       return {
         external: true,
@@ -276,6 +283,11 @@ function formatConfigCredentialSubtitle(modalSup, collectorType, providerId) {
   }
   if (collectorType === 'apirouter_admin') {
     return modalSup?.credentialsHint || `复用内部 APIRouter 网关已托管密钥 (providerId: ${providerId || modalSup?.collectorConfig?.providerId || 'shibo'})`;
+  }
+  if (collectorType === 'aistudio_daily_quota') {
+    return modalSup?.credentialsHint
+      ? `已加密挂载 AI Studio Token（${modalSup.credentialsHint}）· 每日 00:00 自动满额`
+      : '每日 00:00 自动满额（可挂载 AI Studio Access Token 启用在线存活直检）';
   }
   return modalSup?.credentialsHint ? `已加密挂载凭证（${modalSup.credentialsHint}）` : '尚未挂载该平台查账密钥';
 }
@@ -532,6 +544,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
     limitPath: '',
     usedPath: '',
     providerId: '',
+    dailyLimit: '3000',
   });
 
   // Add supplier form state
@@ -1024,6 +1037,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       limitPath: supplier.collectorConfig?.limitPath || '',
       usedPath: supplier.collectorConfig?.usedPath || '',
       providerId: supplier.collectorConfig?.providerId || '',
+      dailyLimit: String(supplier.collectorConfig?.dailyLimit ?? 3000),
     });
     try {
       const res = await apiRequest(`/api/admin/suppliers/${supplier.id}/snapshots?days=14`);
@@ -1073,9 +1087,12 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       if (configForm.collectorType === 'apirouter_admin' && configForm.providerId.trim()) {
         collectorConfig.providerId = configForm.providerId.trim();
       }
+      if (configForm.collectorType === 'aistudio_daily_quota') {
+        collectorConfig.dailyLimit = Math.max(1, Number(configForm.dailyLimit) || 3000);
+      }
 
       const shouldAutoCalibrate = !['ledger_deduction', 'subscription_watch'].includes(configForm.collectorType)
-        && (Object.keys(credentials).length > 0 || configModal.credentialsMounted || configForm.collectorType === 'apirouter_admin' || Boolean(collectorConfig.url));
+        && (Object.keys(credentials).length > 0 || configModal.credentialsMounted || ['apirouter_admin', 'aistudio_daily_quota'].includes(configForm.collectorType) || Boolean(collectorConfig.url));
 
       const patchRes = await apiRequest(`/api/admin/suppliers/${configModal.id}`, {
         method: 'PATCH',
@@ -1175,6 +1192,9 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       }
       if (configForm.collectorType === 'apirouter_admin' && configForm.providerId.trim()) {
         collectorConfig.providerId = configForm.providerId.trim();
+      }
+      if (configForm.collectorType === 'aistudio_daily_quota') {
+        collectorConfig.dailyLimit = Math.max(1, Number(configForm.dailyLimit) || 3000);
       }
 
       const res = await apiRequest(`/api/admin/suppliers/${configModal.id}/test-connection`, {
@@ -2274,8 +2294,37 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
                 </>
               )}
 
+              {configForm.collectorType === 'aistudio_daily_quota' && (
+                <>
+                  <label className="admin-field">
+                    <span>每日自动重置免费配额上限（{configModal.unit}/天）</span>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      required
+                      value={configForm.dailyLimit}
+                      onChange={(e) => setConfigForm({ ...configForm, dailyLimit: e.target.value })}
+                    />
+                  </label>
+                  <label className="admin-field">
+                    <span>飞桨 AI Studio Access Token（在线存活直检，留空保持原值）</span>
+                    <input
+                      type="password"
+                      name="sup_readonly_api_key"
+                      autoComplete="new-password"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      placeholder={configModal.credentialsHint || 'AI Studio Access Token'}
+                      value={configForm.apiKey}
+                      onChange={(e) => setConfigForm({ ...configForm, apiKey: e.target.value })}
+                    />
+                  </label>
+                </>
+              )}
+
               {['deepseek_official', 'moonshot_official', 'zhipu_official', 'openrouter_official', 'custom_http_probe'].includes(configForm.collectorType) && (
-                <label className="admin-field">
+                <label className={`admin-field ${configForm.collectorType === 'custom_http_probe' ? 'sup-field-span2' : 'sup-field-span2'}`}>
                   <span>官方余额 / 配额查询 API Key（支持 Coding Plan Key，留空保持原值）</span>
                   <input
                     type="password"
@@ -2291,7 +2340,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               )}
 
               {configForm.collectorType === 'llmrouter_pat' && (
-                <label className="admin-field">
+                <label className="admin-field sup-field-span2">
                   <span>LLMRouter 只读运维 PAT（留空复用全局配置）</span>
                   <input
                     type="password"
@@ -2307,7 +2356,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               )}
 
               {configForm.collectorType === 'apirouter_admin' && (
-                <label className="admin-field">
+                <label className="admin-field sup-field-span2">
                   <span>绑定 APIRouter 上游 Provider ID（如 shibo）</span>
                   <input
                     type="text"
@@ -2319,7 +2368,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               )}
 
               {configForm.collectorType === 'ledger_deduction' && (
-                <label className="admin-field">
+                <label className="admin-field sup-field-span2">
                   <span>本地账单匹配路由（只读展示，不连外部平台）</span>
                   <input
                     type="text"
@@ -2352,7 +2401,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               </label>
               <label className="admin-field">
                 <span>P1 预警可用天数 / P0 紧急天数</span>
-                <div className="ops-actions">
+                <div className="sup-inline-pair">
                   <input type="number" min="1" value={configForm.warnRunwayDays} onChange={(e) => setConfigForm({ ...configForm, warnRunwayDays: e.target.value })} aria-label="预警天数" />
                   <input type="number" min="1" value={configForm.criticalRunwayDays} onChange={(e) => setConfigForm({ ...configForm, criticalRunwayDays: e.target.value })} aria-label="紧急天数" />
                 </div>
@@ -2944,12 +2993,16 @@ function SupplierCard({
   const showTechDetails = detailsOpen || routeMatchesSearch;
   const hasTechDetails = exclusiveRoutes.length > 0 || sharedRoutes.length > 0 || channels.length > 0;
 
+  const isDailyReset = supplier.collectorType === 'aistudio_daily_quota';
+  const dailyCap = Math.max(1, Number(supplier.collectorConfig?.dailyLimit || supplier.extraQuota?.dailyLimit || 3000));
   const safeCap = Math.max((supplier.warnThreshold || 1) * 3, supplier.latestBalance || 0, 1);
   const progressVal = supplier.latestBalance == null
     ? 0
     : supplier.unit === '%'
       ? Math.max(4, Math.min(100, Math.round(supplier.latestBalance)))
-      : Math.max(4, Math.min(100, Math.round((supplier.latestBalance / safeCap) * 100)));
+      : isDailyReset
+        ? Math.max(4, Math.min(100, Math.round((supplier.latestBalance / dailyCap) * 100)))
+        : Math.max(4, Math.min(100, Math.round((supplier.latestBalance / safeCap) * 100)));
   const burnDisplayUnit = supplier.unit === '%' ? 'CNY' : supplier.unit;
 
   return (
@@ -2988,17 +3041,19 @@ function SupplierCard({
               <small>
                 {supplier.unit === '%'
                   ? '当前周期瓶颈剩余配额'
-                  : supplier.quotaKind === 'unit_pack'
-                    ? '当前剩余可用配额'
-                    : supplier.quotaKind === 'subscription_plan' && supplier.latestBalance == null
-                      ? '套餐与额度状态'
-                      : '当前可用余额'}
+                  : isDailyReset
+                    ? '今日剩余免费配额'
+                    : supplier.quotaKind === 'unit_pack'
+                      ? '当前剩余可用配额'
+                      : supplier.quotaKind === 'subscription_plan' && supplier.latestBalance == null
+                        ? '套餐与额度状态'
+                        : '当前可用余额'}
               </small>
               <div className="sup-meter-num">{formatQuotaValue(supplier.latestBalance, supplier.unit, supplier)}</div>
             </div>
             <div>
               <small>
-                {supplier.unit === '%'
+                {supplier.unit === '%' || isDailyReset
                   ? '配额恢复机制'
                   : supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null
                     ? '距离套餐续费'
@@ -3007,7 +3062,9 @@ function SupplierCard({
               <div className="sup-runway-num" data-health={supplier.healthStatus}>
                 {supplier.unit === '%' && supplier.latestBalance != null
                   ? '5h / 7d 自动重置'
-                  : supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null
+                  : isDailyReset && supplier.latestBalance != null
+                    ? '每日 00:00 重置'
+                    : supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null
                     ? `${supplier.daysToExpiry} 天`
                     : supplier.estimatedRunwayDays != null
                       ? formatRunwayDays(supplier.estimatedRunwayDays)
@@ -3024,7 +3081,7 @@ function SupplierCard({
 
           <progress className="sup-progress" max="100" value={progressVal} data-health={supplier.healthStatus} />
 
-          {supplier.extraQuota?.planSummary && (
+          {supplier.extraQuota?.planSummary && supplier.collectorType !== 'ledger_deduction' && (
             <div className="sup-plan-summary">{supplier.extraQuota.planSummary}</div>
           )}
 
@@ -3487,6 +3544,16 @@ function ReplenishmentSubpage({
                             ? ` · 约 ${formatMoney(Math.round(p.recommendedTopupCashCurrency * 100), currency)}`
                             : ''}
                         </small>
+                      </>
+                    ) : sup.collectorType === 'aistudio_daily_quota' ? (
+                      <>
+                        <strong>每日 00:00 自动满额重置</strong>
+                        <small>今日余 {formatQuotaValue(sup.latestBalance, sup.unit)} · 免费配额自动恢复</small>
+                      </>
+                    ) : sup.unit === '%' ? (
+                      <>
+                        <strong>5h / 7d 套餐周期自动重置</strong>
+                        <small>当前周期余 {formatQuotaValue(sup.latestBalance, sup.unit)} · 订阅周期自动恢复</small>
                       </>
                     ) : (
                       <>
@@ -4607,7 +4674,7 @@ function computeClientReplenishment(sup, {
     };
   }
 
-  const isCyclicPct = sup.unit === '%';
+  const isCyclicPct = sup.unit === '%' || sup.collectorType === 'aistudio_daily_quota';
   let daysToWarn = null;
   let daysToCritical = null;
   let daysToExhaustion = null;

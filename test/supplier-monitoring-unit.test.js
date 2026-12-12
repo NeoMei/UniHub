@@ -21,6 +21,7 @@ import {
   queryVolcengineBillingBalance,
   queryZhipuOfficialQuota,
   validateProbeUrl,
+  verifyBaiduAiStudioToken,
 } from '../src/suppliers/collectors.js';
 import { buildCredentialsHint, sealSupplierSecret, unsealSupplierSecret } from '../src/suppliers/crypto.js';
 import { registerAdminSupplierRoutes } from '../src/suppliers/index.js';
@@ -976,6 +977,27 @@ test('全套官方高稳额度采集器签名与响应解析（阿里云 BSS、�
   };
   assert.equal(matchHoldToSupplier(volcHostedDeepseekHold, { routePrefixes: ['volc:'] }, 'volcengine-ark'), true);
   assert.equal(matchHoldToSupplier(volcHostedDeepseekHold, { routePrefixes: ['deepseek:'], modelPrefixes: ['deepseek-'] }, 'deepseek-official'), false);
+
+  // 8. Baidu AI Studio Access Token online liveness probe (GET https://aistudio.baidu.com/llm/lmapi/v3/models)
+  const aiStudioOk = await verifyBaiduAiStudioToken({
+    apiKey: 'aistudio-token-valid-40chars',
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), 'https://aistudio.baidu.com/llm/lmapi/v3/models');
+      assert.equal(init.headers.Authorization, 'Bearer aistudio-token-valid-40chars');
+      return new Response(JSON.stringify({ data: [{ id: 'embedding-v1' }, { id: 'ernie-4.5-turbo' }] }), { status: 200 });
+    },
+  });
+  assert.equal(aiStudioOk.valid, true);
+  assert.equal(aiStudioOk.endpointHost, 'aistudio.baidu.com');
+  assert.equal(aiStudioOk.availableModelsCount, 2);
+
+  await assert.rejects(
+    () => verifyBaiduAiStudioToken({
+      apiKey: 'expired-token',
+      fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'Unauthorized' } }), { status: 401 }),
+    }),
+    /aistudio_token_HTTP_401/,
+  );
 });
 
 test('本地真实 TCP SMTP 服务验证邮件投递协议（UTF-8 Base64 多部分邮件直发 ffdeml@gmail.com）', async (t) => {
@@ -1105,6 +1127,9 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
         if (String(url).includes('https://mcp.example.test/credits')) {
           return new Response(JSON.stringify({ data: { remaining: 18500 } }), { status: 200 });
         }
+        if (String(url).includes('aistudio.baidu.com/llm/lmapi/v3/models')) {
+          return new Response(JSON.stringify({ data: [{ id: 'embedding-v1' }, { id: 'ernie-4.5-turbo' }] }), { status: 200 });
+        }
         return new Response('{}', { status: 404 });
       },
     },
@@ -1134,6 +1159,13 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   const shiboSupplier = dash1.suppliers.find((s) => s.slug === 'shibo-tender-api');
   assert.equal(ocrSupplier.category, 'llm');
   assert.equal(ocrSupplier.subtype, 'llm_model');
+  assert.equal(ocrSupplier.collectorType, 'aistudio_daily_quota');
+  assert.equal(ocrSupplier.quotaKind, 'subscription_plan');
+  assert.equal(ocrSupplier.collectorConfig.dailyLimit, 3000);
+  assert.equal(ocrSupplier.warnThreshold, 600);
+  assert.equal(ocrSupplier.criticalThreshold, 150);
+  assert.equal(ocrSupplier.supportsApiCalibration, true);
+  assert.equal(ocrSupplier.autoCalibrateReady, true);
   assert.equal(shiboSupplier.category, 'api_mcp');
   assert.equal(shiboSupplier.subtype, 'data_api');
 
@@ -1171,6 +1203,59 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(addMcpRes.statusCode, 201, addMcpRes.body);
   assert.equal(addMcpRes.json().supplier.category, 'api_mcp');
   assert.equal(addMcpRes.json().supplier.subtype, 'mcp_server');
+
+  // 4b. Verify Baidu AI Studio default daily auto-reset free quota (3,000 pages/day) + online Access Token liveness verification
+  const mountPaddleTokenRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/admin/suppliers/${ocrSupplier.id}`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {
+      credentials: { apiKey: 'aistudio-token-live-001' },
+      autoCalibrate: true,
+    },
+  });
+  assert.equal(mountPaddleTokenRes.statusCode, 200);
+  assert.equal(mountPaddleTokenRes.json().supplier.latestBalance, 3000);
+  assert.equal(mountPaddleTokenRes.json().supplier.healthStatus, 'healthy');
+  assert.equal(mountPaddleTokenRes.json().supplier.extraQuota.mode, 'aistudio_daily_quota');
+  assert.equal(mountPaddleTokenRes.json().supplier.extraQuota.dailyAutoReset, true);
+  assert.equal(mountPaddleTokenRes.json().supplier.extraQuota.tokenVerified, true);
+
+  const aiStudioConnRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${ocrSupplier.id}/test-connection`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {},
+  });
+  assert.equal(aiStudioConnRes.statusCode, 200);
+  assert.equal(aiStudioConnRes.json().ok, true);
+  assert.equal(aiStudioConnRes.json().connectedToExternalPlatform, true);
+  assert.equal(aiStudioConnRes.json().verifiedReceipt.mode, 'aistudio_daily_quota');
+  assert.equal(aiStudioConnRes.json().verifiedReceipt.tokenValidOnBaiduAiStudio, true);
+  assert.equal(aiStudioConnRes.json().verifiedReceipt.dailyLimitPages, 3000);
+
+  // Switch Baidu OCR to manual prepaid pack ledger_deduction mode to exercise anchor deduction, P1/P0 alerts & 2.0x pack replenishment
+  const switchLedgerRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/admin/suppliers/${ocrSupplier.id}`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {
+      collectorType: 'ledger_deduction',
+      quotaKind: 'unit_pack',
+      warnThreshold: 5000,
+      criticalThreshold: 2000,
+      clearCredentials: true,
+      autoCalibrate: false,
+    },
+  });
+  assert.equal(switchLedgerRes.statusCode, 200);
+  assert.equal(switchLedgerRes.json().supplier.supportsApiCalibration, false);
+  await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${ocrSupplier.id}/reset-balance`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { purgeZeroPaidCalibrations: true },
+  });
 
   // 5. Calibrate Baidu OCR to 6,000 pages (> 5,000 warn threshold -> healthy, 0 emails),
   //    then settle 1,200 pages -> remaining 4,800 pages, runway 4.0 days (<= 5,000 warn -> P1 email),
@@ -1354,7 +1439,7 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(dsSupplier.autoCalibrateReady, false);
   assert.equal(shiboSupplier.supportsApiCalibration, true);
   assert.equal(shiboSupplier.autoCalibrateReady, true);
-  assert.equal(ocrSupplier.supportsApiCalibration, false);
+  assert.equal(ocrSupplier.supportsApiCalibration, true);
 
   // Mount DeepSeek API key with autoCalibrate=true -> immediately calibrates to 860.5 CNY in 1 step!
   const patchDsRes = await app.inject({
@@ -1634,7 +1719,7 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   pool.seedCreditBatch({ availableUnits: (200_000n * 1_000_000n).toString() });
   pool.seedSettledHold({
     appId: 'app-superwagie',
-    settledAt: new Date(Date.now() - 3600_000),
+    settledAt: new Date(Date.now() - 60_000),
     settledUnits: (15_000n * 1_000_000n).toString(),
     routeId: 'baidu:PaddleOCR-VL-1.6',
     modelId: 'PaddleOCR-VL-1.6',
@@ -1709,6 +1794,9 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
             }],
             routes: [],
           }), { status: 200 });
+        }
+        if (String(url).includes('aistudio.baidu.com/llm/lmapi/v3/models')) {
+          return new Response(JSON.stringify({ data: [{ id: 'embedding-v1' }, { id: 'PaddleOCR-VL-1.6' }] }), { status: 200 });
         }
         return new Response('{}', { status: 404 });
       },
@@ -1796,12 +1884,17 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   await page.locator('section[aria-label="供货商紧凑列表视图"]').waitFor({ state: 'visible' });
   await page.locator('div[aria-label="展示布局切换"]').getByRole('button', { name: '卡片' }).click();
 
-  // Click One-Click Auto-Calibrate button and verify Shibo auto-calibrates to live 5,487 次 and is HEALTHY (above 1,000 warnThreshold)!
+  // Click One-Click Auto-Calibrate button:
+  // - Shibo auto-calibrates to live 5,487 次 (healthy, above 1,000 warnThreshold)
+  // - Baidu AI Studio auto-calibrates daily free quota (3,000 - 2,500 used today = 500 页, daily 00:00 reset)
   await page.getByRole('button', { name: '一键自动校准' }).click();
   await page.locator('[role="status"]', { hasText: '一键自动校准完成' }).waitFor({ state: 'visible' });
   const shiboCard = page.locator('article.sup-card', { hasText: '世舶科技' });
   assert.match(await shiboCard.textContent(), /5,487 次/);
   assert.match(await shiboCard.textContent(), /水位充足/);
+  assert.match(await ocrCard.textContent(), /今日剩余免费配额/);
+  assert.match(await ocrCard.textContent(), /500 页/);
+  assert.match(await ocrCard.textContent(), /每日 00:00 重置/);
 
   // Verify Two-Step Official Recharge & Invoice Bookkeeping Modal on API-connected Shibo preserves live 5,487 次 without fake inflation!
   await shiboCard.getByRole('button', { name: '充值指引 / 记台账' }).click();
@@ -1820,11 +1913,39 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   assert.equal(await page.locator('section[aria-label="API 与 MCP 供应商分区"]').count(), 1);
   await page.locator('div[aria-label="按供应商类别切换"]').getByRole('tab', { name: /全部分区视图/ }).click();
 
+  // Verify Baidu AI Studio Config Modal: 2-column CSS grid alignment (P1/P0 thresholds & 5/2 runway days side-by-side) + live Token probe,
+  // then switch to manual ledger_deduction to also verify prepaid pack deduction & replenishment workflow end-to-end
+  await ocrCard.getByRole('button', { name: '配置与趋势' }).click();
+  const ocrDailyCfg = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
+  await ocrDailyCfg.waitFor({ state: 'visible' });
+  assert.match(await ocrDailyCfg.textContent(), /每日自动重置免费配额上限/);
+  assert.match(await ocrDailyCfg.textContent(), /飞桨 AI Studio Access Token/);
+  const p1Box = await ocrDailyCfg.getByLabel(/P1 预警水位线/).boundingBox();
+  const p0Box = await ocrDailyCfg.getByLabel(/P0 紧急水位线/).boundingBox();
+  assert.ok(p1Box && p0Box && Math.abs(p1Box.y - p0Box.y) <= 2, `Expected P1/P0 threshold inputs aligned side-by-side, got y=${p1Box?.y} vs ${p0Box?.y}`);
+  const warnDayBox = await ocrDailyCfg.getByLabel('预警天数').boundingBox();
+  const critDayBox = await ocrDailyCfg.getByLabel('紧急天数').boundingBox();
+  assert.ok(warnDayBox && critDayBox && Math.abs(warnDayBox.y - critDayBox.y) <= 2, `Expected runway days inputs side-by-side, got y=${warnDayBox?.y} vs ${critDayBox?.y}`);
+
+  await ocrDailyCfg.locator('input[name="sup_readonly_api_key"]').fill('aistudio-token-demo-123456');
+  await ocrDailyCfg.getByRole('button', { name: '测试平台连通性 & 查看原始回执' }).click();
+  await ocrDailyCfg.locator('pre.sup-conn-receipt', { hasText: 'tokenValidOnBaiduAiStudio' }).waitFor({ state: 'visible' });
+
+  await ocrDailyCfg.getByLabel('高稳额度采集方式').selectOption('ledger_deduction');
+  const p1AfterSwitch = await ocrDailyCfg.getByLabel(/P1 预警水位线/).boundingBox();
+  const p0AfterSwitch = await ocrDailyCfg.getByLabel(/P0 紧急水位线/).boundingBox();
+  assert.ok(p1AfterSwitch && p0AfterSwitch && Math.abs(p1AfterSwitch.y - p0AfterSwitch.y) <= 2, 'Expected P1/P0 threshold inputs to remain aligned after switching to ledger_deduction');
+  await ocrDailyCfg.getByLabel(/P1 预警水位线/).fill('5000');
+  await ocrDailyCfg.getByLabel(/P0 紧急水位线/).fill('2000');
+  await ocrDailyCfg.getByRole('button', { name: '保存配置' }).click();
+  await page.locator('[role="status"]', { hasText: '已保存' }).waitFor({ state: 'visible' });
+
   // Calibrate/Topup manual-anchor Baidu OCR via Two-Step modal (requires explicit input, zero fake auto-prefill)
   await ocrCard.getByRole('button', { name: '线下充值登记 / 校准' }).click();
   const dialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
   await dialog.waitFor({ state: 'visible' });
   assert.match(await dialog.textContent(), /第二步 · 到账回填/);
+  await dialog.getByLabel('登记类型').selectOption('calibrate');
   assert.equal(await dialog.locator('input[type="number"]').first().inputValue(), '');
   await dialog.locator('input[type="number"]').first().fill('20000');
   await dialog.getByRole('button', { name: '确认已在官网到账 · 入账并重算水位' }).click();
