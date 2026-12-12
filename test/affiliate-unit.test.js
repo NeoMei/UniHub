@@ -1794,38 +1794,44 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   await cropDialog.waitFor({ state: 'visible' });
   await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
 
-  // Verify initial zoom is 100% and zero inline styles exist anywhere in the DOM
+  // Verify default selection box occupies > 1/3 of stage area (410*410 / 780*560 = 38.5%) and zero inline styles exist
   const zoomBadge = cropDialog.getByTestId('qr-crop-zoom-value');
   const stageCanvas = cropDialog.getByTestId('qr-crop-stage');
   const pixelSizeEl = cropDialog.getByTestId('qr-crop-pixel-size');
-  assert.equal(await zoomBadge.textContent(), '100%');
   assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
   const initialStageBoxAttr = await stageCanvas.getAttribute('data-stage-box');
   assert.ok(initialStageBoxAttr && initialStageBoxAttr.split(',').length === 4);
+  const [, , initBoxW, initBoxH] = initialStageBoxAttr.split(',').map(Number);
+  const stageAreaRatio = (initBoxW * initBoxH) / (780 * 560);
+  assert.ok(stageAreaRatio > 1 / 3, `expected default crop box area ratio > 1/3, got ${stageAreaRatio.toFixed(4)} (${initBoxW}x${initBoxH})`);
 
-  // Zoom base image via "+" button x2 (100% -> 150%) AND mouse wheel -> stageBox on screen MUST NOT change!
+  const initialZoomPct = parseInt((await zoomBadge.textContent()).replace('%', ''), 10);
+  assert.ok(initialZoomPct >= 200, `expected tall screenshot pre-zoomed >= 200% to fill large box, got ${initialZoomPct}%`);
+
+  // Zoom base image via "+" button x2 (+50%) AND mouse wheel -> stageBox on screen MUST NOT change!
   await cropDialog.getByRole('button', { name: '放大底图' }).click();
   await cropDialog.getByRole('button', { name: '放大底图' }).click();
-  assert.equal(await zoomBadge.textContent(), '150%');
+  const afterBtnZoomPct = parseInt((await zoomBadge.textContent()).replace('%', ''), 10);
+  assert.ok(afterBtnZoomPct >= initialZoomPct + 45, `expected zoom increase, got ${afterBtnZoomPct}%`);
   assert.equal(await stageCanvas.getAttribute('data-stage-box'), initialStageBoxAttr);
 
   const stageBox = await stageCanvas.boundingBox();
   assert.ok(stageBox);
 
-  // Mouse wheel zoom-in directly over the stage canvas (150% -> >200%) -> stageBox STILL must not grow!
+  // Mouse wheel zoom-in directly over the stage canvas -> stageBox STILL must not grow!
   await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
   await page.mouse.wheel(0, -250);
   const wheelZoomPct = parseInt((await zoomBadge.textContent()).replace('%', ''), 10);
-  assert.ok(wheelZoomPct >= 200, `expected wheel zoom >= 200%, got ${wheelZoomPct}%`);
+  assert.ok(wheelZoomPct > afterBtnZoomPct, `expected wheel zoom > ${afterBtnZoomPct}%, got ${wheelZoomPct}%`);
   assert.equal(await stageCanvas.getAttribute('data-stage-box'), initialStageBoxAttr);
 
-  // Because base image zoomed >200% underneath stationary stageBox, captured source pixels tightened (< 400 px)!
+  // Because base image zoomed further underneath stationary stageBox, captured source pixels tightened (< 500 px)!
   const zoomedPixelMatch = /^选区像素：(\d+) × (\d+) px$/.exec((await pixelSizeEl.textContent()).trim());
   assert.ok(zoomedPixelMatch, `unexpected pixel text: ${await pixelSizeEl.textContent()}`);
   const zoomedCropW = Number(zoomedPixelMatch[1]);
   const zoomedCropH = Number(zoomedPixelMatch[2]);
-  assert.ok(zoomedCropW < 450 && zoomedCropW === zoomedCropH, `expected tightened square < 450px, got ${zoomedCropW}x${zoomedCropH}`);
+  assert.ok(zoomedCropW < 500 && zoomedCropW === zoomedCropH, `expected tightened square < 500px, got ${zoomedCropW}x${zoomedCropH}`);
 
   // Toggle "平移底图" hand mode -> dragging pans the base image while stageBox stays 100% stationary!
   await cropDialog.getByRole('button', { name: '平移底图' }).click();
