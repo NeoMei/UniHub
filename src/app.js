@@ -40,7 +40,7 @@ import { BillingError } from './billing/errors.js';
 import { registerBillingRoutes } from './billing/index.js';
 import { inviteReturnTo, resolveInvitePagePreview } from './billing/seats.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
-import { registerGatewayKeyRoutes } from './gateway/keys.js';
+import { notifyRouterKeySync, registerGatewayKeyRoutes } from './gateway/keys.js';
 import { portalDestination, registerAdminPortals } from './integrations/admin-portals.js';
 import { registerRuntimeControlRoutes } from './integrations/runtime-controls.js';
 import { registerChannelPolicy } from './payments/channel-policy.js';
@@ -222,7 +222,12 @@ export async function buildApp({
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
   registerEnterpriseGroups(app, pool, auth, write, isPlatformOperator);
-  registerAppRoutes(app, pool, auth, write, isPlatformOperator, { protectedAppIds: allowedNativeAppIds });
+  registerAppRoutes(app, pool, auth, write, isPlatformOperator, {
+    protectedAppIds: allowedNativeAppIds,
+    onRevokeModelKeys: (keyIds) => Promise.all(
+      keyIds.map((keyId) => notifyRouterKeySync(routerAdminConfig, { action: 'revoke', keyId })),
+    ),
+  });
   registerCommerceRoutes(app, pool, auth, write, isPlatformOperator, {
     region, currency, routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
   });

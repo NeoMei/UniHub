@@ -15,27 +15,40 @@ const errors = {
 };
 const deleteBlockLabels = {
   configured_device_app: '当前服务配置为原生/设备端接入应用',
-  published_commerce_versions: '已发布商品版本快照',
-  published_route_pricing: '已发布模型路由售价版本',
-  product_drafts: '存在商品卡草稿',
+  must_disable_first: '应用仍处于启用状态（请先设为“停用”并保存）',
   orders_or_subscriptions: '存在历史订单或订阅记录',
   billing_ledger: '存在积分账本或结算记录',
   enterprise_seats: '存在企业席位或用量记录',
-  model_api_keys: '存在已签发的模型 API Key',
-  user_authorizations: '存在用户登录或设备授权记录',
-  referenced_records: '存在关联业务记录',
+  referenced_records: '存在关联账务记录',
 };
 
 function formatDeleteReasons(reasons) {
   const labels = (Array.isArray(reasons) ? reasons : [])
     .map(code => deleteBlockLabels[code] || code)
     .filter(Boolean);
-  return labels.length ? labels.join('、') : '存在关联业务或授权记录';
+  return labels.length ? labels.join('、') : '存在关联账务记录';
+}
+
+function deleteGuideText(app) {
+  if (app.canDelete) {
+    return app.enabled
+      ? '该应用尚无配置与账务记录，可直接彻底删除。'
+      : '该应用已停用且无历史订单、订阅与积分账本记录，彻底删除将一并清理其商品草稿、未关联订单的版本快照、API Key 与登录授权记录。';
+  }
+  const reasons = Array.isArray(app.deleteBlockReasons) ? app.deleteBlockReasons : [];
+  if (reasons.length === 1 && reasons[0] === 'must_disable_first') {
+    return '不可删除：应用仍处于启用状态。请先在上方将应用状态设为“停用”并保存基础配置后，即可彻底删除。';
+  }
+  return `不可删除：${formatDeleteReasons(reasons)}。含历史订单、账本或内置设备端绑定的应用仅支持设为“停用”。`;
 }
 
 function errorText(error) {
   if (error.code === 'app_in_use') {
-    return `该应用不可删除（${formatDeleteReasons(error.data?.reasons)}），如需下线请将应用状态设为“停用”。`;
+    const reasons = error.data?.reasons;
+    if (Array.isArray(reasons) && reasons.length === 1 && reasons[0] === 'must_disable_first') {
+      return '请先将应用状态设为“停用”并保存后，再执行删除。';
+    }
+    return `该应用不可删除（${formatDeleteReasons(reasons)}），如需下线请将应用状态设为“停用”。`;
   }
   return errors[error.code] || `请求失败（${error.message}）。`;
 }
@@ -285,7 +298,7 @@ function Detail({ entry, session, onBack, onDeleted, onNavigate }) {
   }
   async function remove() {
     if (!app?.canDelete || busy) return;
-    if (!window.confirm(`确认彻底删除应用“${app.name}”（${app.id}）？此操作不可恢复。`)) return;
+    if (!window.confirm(`确认彻底删除应用“${app.name}”（${app.id}）？将一并清理该应用的商品草稿、未关联订单的版本快照、API Key 与授权记录，此操作不可恢复。`)) return;
     setBusy(true); setMessage(''); setError('');
     try {
       await apiRequest(path, { method: 'DELETE', csrf: session.csrf });
@@ -313,11 +326,7 @@ function Detail({ entry, session, onBack, onDeleted, onNavigate }) {
               <button className="admin-action" disabled={busy} onClick={() => change(null)}>轮换 Client Secret</button>
               <button className="admin-action danger" disabled={busy || !app.canDelete} onClick={remove}>删除应用</button>
             </div>
-            <p className="ap-muted">
-              {app.canDelete
-                ? '仅无商品草稿、已发布版本、订单账本、API Key 及用户授权记录的测试应用可彻底删除。'
-                : `不可删除：${formatDeleteReasons(app.deleteBlockReasons)}。如需下线请将应用状态设为“停用”。`}
-            </p>
+            <p className="ap-muted">{deleteGuideText(app)}</p>
           </div>
         </section>
         <div className="ap-stack"><Operators appId={app.id} csrf={session.csrf} /><CallbackTester app={app} /></div>

@@ -116,13 +116,8 @@ test('registration grants, scoped catalog sync, and immutable pricing readback',
   assert.equal((await request(operator, 'DELETE', '/api/admin/apps/' + otherId)).statusCode, 403);
   assert.equal((await request(platform, 'DELETE', '/api/admin/apps/not-a-uuid')).statusCode, 400);
   assert.equal((await request(platform, 'DELETE', '/api/admin/apps/' + randomUUID())).statusCode, 404);
-  const pricedDetail = (await request(platform, 'GET', base)).json().app;
-  assert.equal(pricedDetail.canDelete, false);
-  assert.deepEqual(pricedDetail.deleteBlockReasons, ['published_route_pricing']);
-  const blockedDelete = await request(platform, 'DELETE', base);
-  assert.equal(blockedDelete.statusCode, 409);
-  assert.deepEqual(blockedDelete.json(), { error: 'app_in_use', reasons: ['published_route_pricing'] });
 
+  // Unused blank app can be deleted directly without disabling first
   assert.equal((await request(platform, 'PUT', `/api/admin/apps/${otherId}/operators/${operator}`)).statusCode, 204);
   assert.equal((await request(operator, 'GET', '/api/admin/apps/' + otherId)).json().app.canDelete, undefined);
   const unusedDetail = (await request(platform, 'GET', '/api/admin/apps/' + otherId)).json().app;
@@ -130,6 +125,79 @@ test('registration grants, scoped catalog sync, and immutable pricing readback',
   assert.deepEqual(unusedDetail.deleteBlockReasons, []);
   assert.equal((await request(platform, 'DELETE', '/api/admin/apps/' + otherId)).statusCode, 204);
   assert.deepEqual((await request(platform, 'GET', '/api/admin/apps')).json().apps.map(a => a.id), [id]);
+
+  // Add commerce_versions, product_card_drafts, and model_api_keys (no orders/ledger) to `id` (DocFlow-like state)
+  const accountId = randomUUID();
+  await pool.query("INSERT INTO accounts (id, kind, name, owner_id) VALUES ($1, 'personal', 'Owner', $2)", [accountId, platform]);
+  await pool.query(
+    `INSERT INTO product_card_drafts
+      (id, app_id, account_kind, region, currency, product_type, tier_id, tier_rank, publish_status, rule_json, display_json, updated_by)
+     VALUES ($1, $2, 'personal', 'cn', 'CNY', 'credit_pack', 'pack-1', 1, 'published', '{}'::jsonb, '{}'::jsonb, $3)`,
+    [randomUUID(), id, platform],
+  );
+  const cvId = randomUUID();
+  await pool.query(
+    `INSERT INTO commerce_versions
+      (id, version_code, app_id, account_kind, region, currency, effective_at, cards_snapshot, published_by)
+     VALUES ($1, $2, $3, 'personal', 'cn', 'CNY', now(), '[]'::jsonb, $4)`,
+    [cvId, 'cv_' + cvId.slice(0, 8), id, platform],
+  );
+  await pool.query(
+    `INSERT INTO model_api_keys
+      (id, account_id, app_id, user_id, region, currency, name, key_prefix, key_hash, status)
+     VALUES ($1, $2, $3, $4, 'cn', 'CNY', 'test-key', 'uh_live_test1234', decode(repeat('ab', 32), 'hex'), 'revoked')`,
+    [randomUUID(), accountId, id, platform],
+  );
+
+  // Enabled app with config/versions requires disabling first
+  const enabledPriced = (await request(platform, 'GET', base)).json().app;
+  assert.equal(enabledPriced.canDelete, false);
+  assert.deepEqual(enabledPriced.deleteBlockReasons, ['must_disable_first']);
+  const blockedWhileEnabled = await request(platform, 'DELETE', base);
+  assert.equal(blockedWhileEnabled.statusCode, 409);
+  assert.deepEqual(blockedWhileEnabled.json(), { error: 'app_in_use', reasons: ['must_disable_first'] });
+
+  // Once disabled, direct raw SQL DELETE on commerce_versions is still blocked by trigger,
+  // while authorized DELETE /api/admin/apps/:id purges versions, drafts, and keys cleanly.
+  const disabledRes = await request(platform, 'PUT', base, {
+    name: 'First',
+    description: '',
+    redirectUris: ['https://example.test/return'],
+    enabled: false,
+  });
+  assert.equal(disabledRes.statusCode, 200);
+  assert.equal(disabledRes.json().app.canDelete, true);
+  assert.deepEqual(disabledRes.json().app.deleteBlockReasons, []);
+  await assert.rejects(pool.query('DELETE FROM commerce_versions WHERE id = $1', [cvId]), /immutable/i);
+  assert.equal((await request(platform, 'DELETE', base)).statusCode, 204);
+  assert.deepEqual((await request(platform, 'GET', '/api/admin/apps')).json().apps, []);
+
+  // Disabled app WITH historical commerce_orders remains permanently protected from deletion
+  const orderedAppId = await create('OrderedApp');
+  const orderedCvId = randomUUID();
+  await pool.query(
+    `INSERT INTO commerce_versions
+      (id, version_code, app_id, account_kind, region, currency, effective_at, cards_snapshot, published_by)
+     VALUES ($1, $2, $3, 'personal', 'cn', 'CNY', now(), '[]'::jsonb, $4)`,
+    [orderedCvId, 'cv_' + orderedCvId.slice(0, 8), orderedAppId, platform],
+  );
+  await pool.query(
+    `INSERT INTO commerce_orders
+      (id, order_no, account_id, buyer_user_id, app_id, order_type, commerce_version_id, card_tier_id, region, currency, paid_minor, snapshot_json, status)
+     VALUES ($1, $2, $3, $4, $5, 'credit_pack', $6, 'pack-1', 'cn', 'CNY', 100, '{}'::jsonb, 'fulfilled')`,
+    [randomUUID(), 'ORD-' + randomUUID().slice(0, 8), accountId, platform, orderedAppId, orderedCvId],
+  );
+  const disabledOrdered = await request(platform, 'PUT', '/api/admin/apps/' + orderedAppId, {
+    name: 'OrderedApp',
+    description: '',
+    redirectUris: ['https://example.test/return'],
+    enabled: false,
+  });
+  assert.equal(disabledOrdered.json().app.canDelete, false);
+  assert.deepEqual(disabledOrdered.json().app.deleteBlockReasons, ['orders_or_subscriptions']);
+  const blockedOrdered = await request(platform, 'DELETE', '/api/admin/apps/' + orderedAppId);
+  assert.equal(blockedOrdered.statusCode, 409);
+  assert.deepEqual(blockedOrdered.json(), { error: 'app_in_use', reasons: ['orders_or_subscriptions'] });
 });
 
 test('an unconfigured gateway explicitly reports unavailable sync', async t => {

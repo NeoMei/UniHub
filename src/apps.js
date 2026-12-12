@@ -171,17 +171,14 @@ async function exchange(pool, credentials, body) {
   });
 }
 
-export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { protectedAppIds = [] } = {}) {
+export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { protectedAppIds = [], onRevokeModelKeys } = {}) {
   const protectedIds = new Set([...protectedAppIds].map((id) => String(id).toLowerCase()));
 
-  async function readAppBlockingReasons(db, appId) {
+  async function readAppBlockingReasons(db, appId, enabled) {
     const reasons = [];
     if (protectedIds.has(appId.toLowerCase())) reasons.push('configured_device_app');
     const { rows: [flags] } = await db.query(`
       SELECT
-        EXISTS (SELECT 1 FROM commerce_versions WHERE app_id = $1) AS "commerceVersions",
-        EXISTS (SELECT 1 FROM route_pricing_versions WHERE app_id = $1) AS "routePricing",
-        EXISTS (SELECT 1 FROM product_card_drafts WHERE app_id = $1) AS "productDrafts",
         (
           EXISTS (SELECT 1 FROM commerce_orders WHERE app_id = $1)
           OR EXISTS (SELECT 1 FROM payment_orders WHERE device_app_id = $1)
@@ -199,30 +196,31 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { 
           OR EXISTS (SELECT 1 FROM enterprise_app_seats WHERE app_id = $1)
           OR EXISTS (SELECT 1 FROM enterprise_member_cycle_usage WHERE app_id = $1)
         ) AS "enterpriseSeats",
-        EXISTS (SELECT 1 FROM model_api_keys WHERE app_id = $1) AS "modelApiKeys",
         (
-          EXISTS (SELECT 1 FROM user_app_authorizations WHERE app_id = $1)
+          EXISTS (SELECT 1 FROM commerce_versions WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM route_pricing_versions WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM product_card_drafts WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM model_api_keys WHERE app_id = $1)
+          OR EXISTS (SELECT 1 FROM user_app_authorizations WHERE app_id = $1)
           OR EXISTS (SELECT 1 FROM agentwiki_login_bindings WHERE app_id = $1)
           OR EXISTS (SELECT 1 FROM device_authorizations WHERE app_id = $1)
           OR EXISTS (SELECT 1 FROM device_profile_grants WHERE app_id = $1)
           OR EXISTS (SELECT 1 FROM native_device_authorizations WHERE app_id = $1)
           OR EXISTS (SELECT 1 FROM native_device_registrations WHERE app_id = $1)
           OR EXISTS (SELECT 1 FROM app_login_codes WHERE app_id = $1 AND used_at IS NOT NULL)
-        ) AS "userAuthorizations"`, [appId]);
-    if (flags?.commerceVersions) reasons.push('published_commerce_versions');
-    if (flags?.routePricing) reasons.push('published_route_pricing');
-    if (flags?.productDrafts) reasons.push('product_drafts');
+        ) AS "hasPurgeableConfig"`, [appId]);
     if (flags?.ordersOrSubscriptions) reasons.push('orders_or_subscriptions');
     if (flags?.billingLedger) reasons.push('billing_ledger');
     if (flags?.enterpriseSeats) reasons.push('enterprise_seats');
-    if (flags?.modelApiKeys) reasons.push('model_api_keys');
-    if (flags?.userAuthorizations) reasons.push('user_authorizations');
+    if (reasons.length === 0 && enabled && flags?.hasPurgeableConfig) {
+      reasons.push('must_disable_first');
+    }
     return reasons;
   }
 
   async function attachDeleteStatus(db, registered, platform) {
     if (!platform) return registered;
-    const reasons = await readAppBlockingReasons(db, registered.id);
+    const reasons = await readAppBlockingReasons(db, registered.id, registered.enabled);
     return { ...registered, canDelete: reasons.length === 0, deleteBlockReasons: reasons };
   }
   app.get('/api/handoff', async (request, reply) => {
@@ -294,15 +292,31 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { 
     if (!isUuid(appId)) return reply.code(400).send(appError);
     const outcome = await transaction(pool, async (connection) => {
       const { rows: [registered] } = await connection.query(
-        'SELECT id FROM apps WHERE id = $1 FOR UPDATE',
+        'SELECT id, enabled FROM apps WHERE id = $1 FOR UPDATE',
         [appId],
       );
       if (!registered) return { status: 404 };
-      const reasons = await readAppBlockingReasons(connection, appId);
+      const reasons = await readAppBlockingReasons(connection, appId, registered.enabled);
       if (reasons.length > 0) return { status: 409, reasons };
       await connection.query('SAVEPOINT before_app_delete');
+      let activeKeyIds = [];
       try {
-        await connection.query('DELETE FROM app_login_codes WHERE app_id = $1 AND used_at IS NULL', [appId]);
+        if (!registered.enabled) {
+          await connection.query("SELECT set_config('unihub.purging_disabled_app_id', $1, true)", [appId]);
+        }
+        const deletedKeys = await connection.query(
+          'DELETE FROM model_api_keys WHERE app_id = $1 RETURNING id, status',
+          [appId],
+        );
+        activeKeyIds = deletedKeys.rows.filter((r) => r.status === 'active').map((r) => r.id);
+        await connection.query('DELETE FROM product_card_drafts WHERE app_id = $1', [appId]);
+        await connection.query('DELETE FROM commerce_versions WHERE app_id = $1', [appId]);
+        await connection.query('DELETE FROM route_pricing_versions WHERE app_id = $1', [appId]);
+        await connection.query('DELETE FROM device_authorizations WHERE app_id = $1', [appId]);
+        await connection.query('DELETE FROM agentwiki_login_bindings WHERE app_id = $1', [appId]);
+        await connection.query('DELETE FROM user_app_authorizations WHERE app_id = $1', [appId]);
+        await connection.query('DELETE FROM enterprise_member_limits WHERE app_id = $1', [appId]);
+        await connection.query('DELETE FROM app_login_codes WHERE app_id = $1', [appId]);
         await connection.query('DELETE FROM app_operators WHERE app_id = $1', [appId]);
         await connection.query('DELETE FROM apps WHERE id = $1', [appId]);
       } catch (err) {
@@ -312,10 +326,13 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { 
         }
         throw err;
       }
-      return { status: 204 };
+      return { status: 204, activeKeyIds };
     });
     if (outcome.status === 404) return reply.code(404).send({ error: 'app_not_found' });
     if (outcome.status === 409) return reply.code(409).send({ error: 'app_in_use', reasons: outcome.reasons });
+    if (outcome.activeKeyIds.length > 0 && onRevokeModelKeys) {
+      await onRevokeModelKeys(outcome.activeKeyIds);
+    }
     return reply.code(204).send();
   });
 
