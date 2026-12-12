@@ -12,7 +12,7 @@ export const REFERRAL_COOKIE_NAME = 'unihub_ref';
 export const REFERRAL_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 const REFERRAL_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const MAX_QR_INPUT_BYTES = 1024 * 1024; // 1 MB
+const MAX_QR_INPUT_BYTES = 2 * 1024 * 1024; // 2 MB
 
 export function normalizeReferralCode(value) {
   if (typeof value !== 'string') return '';
@@ -105,7 +105,7 @@ export async function normalizePayoutQrInput(qrImage) {
   if (!qrImage || typeof qrImage !== 'object') {
     throw new BillingError('invalid_qr_image', 400);
   }
-  if (!['image/png', 'image/jpeg'].includes(qrImage.contentType) || typeof qrImage.dataBase64 !== 'string') {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(qrImage.contentType) || typeof qrImage.dataBase64 !== 'string') {
     throw new BillingError('invalid_qr_image', 400);
   }
   const compact = qrImage.dataBase64.replace(/\s/g, '');

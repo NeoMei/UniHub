@@ -35,9 +35,17 @@ const WITHDRAWAL_STATUS_META = {
   rejected: { label: '已驳回', badgeClass: 'bg-red-50 text-red-700 border-red-200' },
 };
 
+const EMPTY_LIST = [];
+const ACCEPTED_QR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_RAW_QR_FILE_BYTES = 10 * 1024 * 1024; // 10 MB raw phone screenshot limit
+const DIRECT_UPLOAD_QR_BYTES = 750 * 1024;
+const TARGET_COMPRESSED_QR_BYTES = 850 * 1024;
+const MAX_QR_DIMENSION = 1200;
+
 const ERROR_MESSAGES = {
-  wechat_qr_required: '微信收款方式必须上传清晰的原图收款二维码（PNG 或 JPG，不超过 1MB）。',
-  invalid_qr_image: '收款二维码图片格式无效或超过 1MB，请上传清晰的 PNG 或 JPG 图片。',
+  wechat_qr_required: '微信收款方式必须上传清晰的原图收款二维码（支持 PNG / JPG / WebP）。',
+  invalid_qr_image: '收款二维码图片格式无效或无法解析，请上传清晰的 PNG、JPG 或 WebP 图片。',
+  qr_image_too_large: '收款二维码原图超过 10MB，请裁剪或压缩后上传。',
   invalid_recipient_name: '请填写有效的收款人真实姓名（1~80 字）。',
   invalid_account_identifier: '请填写有效的微信或支付宝账号。',
   invalid_payout_channel: '请选择微信或支付宝作为收款方式。',
@@ -54,41 +62,123 @@ function mapPartnerError(err) {
   return ERROR_MESSAGES[err?.code] || '操作未完成，请检查输入或稍后重试。';
 }
 
-function readFileAsBase64(file) {
+function makeQrError(code = 'invalid_qr_image') {
+  const err = new Error(code);
+  err.code = code;
+  return err;
+}
+
+function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
-    if (!file) return reject(new Error('empty_file'));
-    if (!['image/png', 'image/jpeg'].includes(file.type)) {
-      const err = new Error('invalid_qr_image');
-      err.code = 'invalid_qr_image';
-      return reject(err);
-    }
-    if (file.size > 1024 * 1024) {
-      const err = new Error('invalid_qr_image');
-      err.code = 'invalid_qr_image';
-      return reject(err);
-    }
     const reader = new FileReader();
     reader.onload = () => {
       const result = String(reader.result || '');
-      const comma = result.indexOf(',');
-      if (comma < 0) {
-        const err = new Error('invalid_qr_image');
-        err.code = 'invalid_qr_image';
-        return reject(err);
+      if (!result.startsWith('data:image/') || !result.includes(',')) {
+        reject(makeQrError('invalid_qr_image'));
+        return;
       }
-      resolve({
-        contentType: file.type,
-        dataBase64: result.slice(comma + 1),
-        previewUrl: result,
-      });
+      resolve(result);
     };
-    reader.onerror = () => {
-      const err = new Error('invalid_qr_image');
-      err.code = 'invalid_qr_image';
-      reject(err);
-    };
+    reader.onerror = () => reject(makeQrError('invalid_qr_image'));
     reader.readAsDataURL(file);
   });
+}
+
+function loadQrImageElement(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(makeQrError('invalid_qr_image'));
+    img.src = dataUrl;
+  });
+}
+
+function parseDataUrlPayload(dataUrl) {
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return { base64: '', byteLength: 0 };
+  const base64 = dataUrl.slice(comma + 1);
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return {
+    base64,
+    byteLength: Math.floor((base64.length * 3) / 4) - padding,
+  };
+}
+
+async function prepareQrImagePayload(file) {
+  if (!file) throw makeQrError('invalid_qr_image');
+  if (!ACCEPTED_QR_TYPES.has(file.type)) {
+    throw makeQrError('invalid_qr_image');
+  }
+  if (file.size > MAX_RAW_QR_FILE_BYTES) {
+    throw makeQrError('qr_image_too_large');
+  }
+
+  const dataUrl = await readFileAsDataUrl(file);
+  const img = await loadQrImageElement(dataUrl);
+  const srcWidth = img.naturalWidth || img.width;
+  const srcHeight = img.naturalHeight || img.height;
+  if (!srcWidth || !srcHeight) {
+    throw makeQrError('invalid_qr_image');
+  }
+
+  const canSendDirect =
+    (file.type === 'image/png' || file.type === 'image/jpeg')
+    && file.size <= DIRECT_UPLOAD_QR_BYTES
+    && srcWidth <= 1600
+    && srcHeight <= 1600;
+
+  if (canSendDirect) {
+    const direct = parseDataUrlPayload(dataUrl);
+    if (!direct.base64 || direct.byteLength <= 0) {
+      throw makeQrError('invalid_qr_image');
+    }
+    return {
+      contentType: file.type,
+      dataBase64: direct.base64,
+      previewUrl: dataUrl,
+      fileName: file.name || 'qrcode.png',
+    };
+  }
+
+  const scale = Math.min(1, MAX_QR_DIMENSION / Math.max(srcWidth, srcHeight));
+  const targetWidth = Math.max(1, Math.round(srcWidth * scale));
+  const targetHeight = Math.max(1, Math.round(srcHeight * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw makeQrError('invalid_qr_image');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetWidth, targetHeight);
+  ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+  const pngUrl = canvas.toDataURL('image/png');
+  const pngPayload = parseDataUrlPayload(pngUrl);
+  if (pngPayload.byteLength > 0 && pngPayload.byteLength <= TARGET_COMPRESSED_QR_BYTES) {
+    return {
+      contentType: 'image/png',
+      dataBase64: pngPayload.base64,
+      previewUrl: pngUrl,
+      fileName: file.name || 'qrcode.png',
+    };
+  }
+
+  for (const quality of [0.9, 0.8, 0.7]) {
+    const jpegUrl = canvas.toDataURL('image/jpeg', quality);
+    const jpegPayload = parseDataUrlPayload(jpegUrl);
+    if (jpegPayload.byteLength > 0 && jpegPayload.byteLength <= TARGET_COMPRESSED_QR_BYTES) {
+      return {
+        contentType: 'image/jpeg',
+        dataBase64: jpegPayload.base64,
+        previewUrl: jpegUrl,
+        fileName: file.name || 'qrcode.jpg',
+      };
+    }
+  }
+
+  throw makeQrError('qr_image_too_large');
 }
 
 function parseYuanToMinorString(input) {
@@ -203,38 +293,55 @@ export function PartnerLandingPage({ session, publicApps = [], onNavigate }) {
 
 function PayoutMethodEditor({
   csrf,
-  existingMethods = [],
+  existingMethods = EMPTY_LIST,
   defaultChannel = 'wechat',
   isOnboarding = false,
   onSaved,
 }) {
-  const [channel, setChannel] = useState(() => defaultChannel || existingMethods[0]?.channel || 'wechat');
+  const initialChannel = defaultChannel || existingMethods[0]?.channel || 'wechat';
+  const [channel, setChannel] = useState(initialChannel);
   const currentExisting = existingMethods.find((m) => m.channel === channel) || null;
-  const [recipientName, setRecipientName] = useState(currentExisting?.recipientName ?? '');
-  const [accountIdentifier, setAccountIdentifier] = useState(currentExisting?.accountIdentifier ?? '');
+  const [recipientName, setRecipientName] = useState(() => {
+    const matched = existingMethods.find((m) => m.channel === initialChannel) || null;
+    return matched?.recipientName ?? '';
+  });
+  const [accountIdentifier, setAccountIdentifier] = useState(() => {
+    const matched = existingMethods.find((m) => m.channel === initialChannel) || null;
+    return matched?.accountIdentifier ?? '';
+  });
   const [setAsDefault, setSetAsDefault] = useState(true);
   const [qrUpload, setQrUpload] = useState(null);
+  const [processingQr, setProcessingQr] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  useEffect(() => {
-    const matched = existingMethods.find((m) => m.channel === channel) || null;
-    setRecipientName(matched?.recipientName ?? '');
+  function handleSelectChannel(nextChannel) {
+    if (nextChannel === channel) return;
+    const matched = existingMethods.find((m) => m.channel === nextChannel) || null;
+    setChannel(nextChannel);
+    setRecipientName((prev) => matched?.recipientName || prev || existingMethods[0]?.recipientName || '');
     setAccountIdentifier(matched?.accountIdentifier ?? '');
     setQrUpload(null);
     setError('');
-  }, [channel, existingMethods]);
+    setSuccess('');
+  }
 
   async function handleFileChange(e) {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     setError('');
+    setSuccess('');
+    setProcessingQr(true);
     try {
-      const parsed = await readFileAsBase64(file);
+      const parsed = await prepareQrImagePayload(file);
       setQrUpload(parsed);
     } catch (err) {
       setError(mapPartnerError(err));
+    } finally {
+      setProcessingQr(false);
     }
   }
 
@@ -242,6 +349,16 @@ function PayoutMethodEditor({
     e.preventDefault();
     setError('');
     setSuccess('');
+    const trimmedName = recipientName.trim();
+    const trimmedAccount = accountIdentifier.trim();
+    if (!trimmedName) {
+      setError(ERROR_MESSAGES.invalid_recipient_name);
+      return;
+    }
+    if (!trimmedAccount) {
+      setError(ERROR_MESSAGES.invalid_account_identifier);
+      return;
+    }
     if (channel === 'wechat' && !qrUpload && !currentExisting?.hasQr) {
       setError(ERROR_MESSAGES.wechat_qr_required);
       return;
@@ -253,8 +370,8 @@ function PayoutMethodEditor({
         csrf,
         body: {
           channel,
-          recipientName: recipientName.trim(),
-          accountIdentifier: accountIdentifier.trim(),
+          recipientName: trimmedName,
+          accountIdentifier: trimmedAccount,
           qrImage: qrUpload ? { contentType: qrUpload.contentType, dataBase64: qrUpload.dataBase64 } : null,
           setAsDefault,
         },
@@ -272,7 +389,7 @@ function PayoutMethodEditor({
   const previewSrc = qrUpload?.previewUrl || currentExisting?.qrUrl || null;
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+    <form noValidate onSubmit={handleSubmit} className="space-y-4">
       <div className="flex flex-wrap gap-2.5">
         {['wechat', 'alipay'].map((ch) => {
           const configured = existingMethods.some((m) => m.channel === ch);
@@ -281,7 +398,7 @@ function PayoutMethodEditor({
             <button
               key={ch}
               type="button"
-              onClick={() => setChannel(ch)}
+              onClick={() => handleSelectChannel(ch)}
               className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition ${
                 active
                   ? 'border-[#087F8C] bg-[#087F8C]/10 text-[#087F8C]'
@@ -358,18 +475,37 @@ function PayoutMethodEditor({
               )}
             </p>
             <p className="text-xs text-[#536D77]">
-              请上传微信「收付款 → 二维码收款 → 保存收款码」生成的 PNG 或 JPG 图片（最大 1MB）。
+              {channel === 'wechat'
+                ? '请上传微信「收付款 → 二维码收款 → 保存收款码」生成的图片（支持 PNG / JPG / WebP，手机原图自动压缩适配）。'
+                : '请上传支付宝「收付 → 二维码收钱 → 保存图片」生成的图片（支持 PNG / JPG / WebP，手机原图自动压缩适配）。'}
             </p>
-            <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]">
-              <Upload className="h-3.5 w-3.5" />
-              <span>{previewSrc ? '更换收款码图片' : '选择收款码图片'}</span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg"
-                onChange={handleFileChange}
-                className="sr-only"
-              />
-            </label>
+            <div className="mt-2 flex flex-wrap items-center gap-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#142B35] transition hover:border-[#087F8C] hover:text-[#087F8C]">
+                <Upload className="h-3.5 w-3.5" />
+                <span>{processingQr ? '正在处理图片...' : previewSrc ? '更换收款码图片' : '选择收款码图片'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleFileChange}
+                  disabled={processingQr || saving}
+                  className="sr-only"
+                />
+              </label>
+              {qrUpload && (
+                <>
+                  <span className="max-w-[200px] truncate text-xs text-[#536D77]" title={qrUpload.fileName}>
+                    已选择：{qrUpload.fileName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQrUpload(null)}
+                    className="text-xs font-medium text-[#536D77] underline hover:text-[#142B35]"
+                  >
+                    移除
+                  </button>
+                </>
+              )}
+            </div>
           </div>
           {previewSrc && (
             <div className="shrink-0 rounded-xl border border-[#DEE8EC] bg-white p-2 text-center">
@@ -399,7 +535,7 @@ function PayoutMethodEditor({
 
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || processingQr}
           className="inline-flex items-center justify-center rounded-xl bg-[#087F8C] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#066973] disabled:opacity-50"
         >
           {saving ? '正在保存...' : isOnboarding ? '保存并立即开通分销合伙人' : '保存收款设置'}
@@ -409,7 +545,7 @@ function PayoutMethodEditor({
   );
 }
 
-export function PartnerConsolePage({ session, publicApps = [] }) {
+export function PartnerConsolePage({ session, publicApps = EMPTY_LIST }) {
   const [overview, setOverview] = useState(null);
   const [commissions, setCommissions] = useState([]);
   const [withdrawals, setWithdrawals] = useState([]);
@@ -539,10 +675,12 @@ export function PartnerConsolePage({ session, publicApps = [] }) {
           <div className="mt-6 border-t border-[#DEE8EC] pt-6">
             <PayoutMethodEditor
               csrf={session.csrf}
+              existingMethods={overview?.payoutMethods ?? EMPTY_LIST}
               isOnboarding
               onSaved={(nextOverview) => {
                 setOverview(nextOverview);
-                loadAll();
+                setCommissions([]);
+                setWithdrawals([]);
               }}
             />
           </div>

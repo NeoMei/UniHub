@@ -143,7 +143,9 @@ export default function App({ initialPage, location = window.location }) {
 
   const isConsoleOrAdmin = route.startsWith('/console') || route.startsWith('/admin');
   if (isConsoleOrAdmin && !session?.user) {
-    const loginQuery = operatorLoginQuery(route);
+    const loginQuery = route === '/console/partner'
+      ? '?return_to=%2Fconsole%2Fpartner'
+      : operatorLoginQuery(route);
     return (
       <div className="min-h-screen bg-[#F3F8FA]">
         <PublicHeader route={route} session={session} regionInfo={regionInfo} onNavigate={navigate} loginQuery={loginQuery} />
