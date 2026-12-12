@@ -145,3 +145,267 @@ test("registerNativeDeviceAuth and requireDeviceGrant honor multi-app nativeAppI
   assert.equal(sessBody.user.email, "alice@example.com");
   assert.deepEqual(sessBody.provider, { id: "tender-radar", name: "Tender Radar" });
 });
+
+test("POST /api/device/exchange mints an independent target-app device token and isolates logout & store appId", async (t) => {
+  const agentWikiId = "d92f8b92-3602-406d-b472-c6c79a416b16";
+  const apps = new Map([
+    [superwagieId, { id: superwagieId, name: "SuperWagie", enabled: true }],
+    [agentWikiId, { id: agentWikiId, name: "AgentWiki", enabled: true }],
+    [biddingId, { id: biddingId, name: "BiddingInfo", enabled: false }],
+  ]);
+
+  const superwagieToken = randomBytes(32).toString("base64url");
+  const superwagieHashHex = createHash("sha256").update(superwagieToken).digest("hex");
+  const sessionExpiry = new Date(Date.now() + 2 * 3600_000);
+  const grantsById = new Map();
+  const grantsByHash = new Map();
+  const userAppAuths = new Set([`00000000-0000-4000-8000-000000000003:${superwagieId}`]);
+  const profileGrants = new Set([`00000000-0000-4000-8000-000000000003:${superwagieId}`]);
+  let exchangeCount = 0;
+
+  const initialGrant = {
+    grantId: "00000000-0000-4000-8000-000000000001",
+    appId: superwagieId,
+    accountId: "00000000-0000-4000-8000-000000000002",
+    userId: "00000000-0000-4000-8000-000000000003",
+    sessionId: "00000000-0000-4000-8000-000000000004",
+    state: "issued",
+    tokenHashHex: superwagieHashHex,
+    expiresAt: new Date(Date.now() + 3600_000),
+    profileSharing: true,
+  };
+  grantsById.set(initialGrant.grantId, initialGrant);
+  grantsByHash.set(superwagieHashHex, initialGrant);
+
+  const client = {
+    async query(sql, params = []) {
+      if (
+        sql.startsWith("BEGIN")
+        || sql.startsWith("COMMIT")
+        || sql.startsWith("ROLLBACK")
+        || sql.includes("pg_advisory_xact_lock")
+        || sql.startsWith("DELETE FROM device_authorizations WHERE expires_at")
+        || sql.startsWith("SELECT id FROM accounts WHERE id = $1 FOR SHARE")
+      ) {
+        return { rowCount: 1, rows: [{ id: params[0] }] };
+      }
+      if (sql.includes("WHERE source_hash = $1 AND created_at > statement_timestamp() - interval '1 minute'")) {
+        return { rowCount: 1, rows: [{ full: exchangeCount >= 30 }] };
+      }
+      if (sql.includes("FROM device_authorizations d") && sql.includes("d.app_id = ANY($2::uuid[])")) {
+        const [tokenHash, allowedIds] = params;
+        const g = grantsByHash.get(tokenHash.toString("hex"));
+        const appRow = g ? apps.get(g.appId) : null;
+        if (!g || g.state !== "issued" || !appRow?.enabled || !allowedIds.includes(g.appId)) {
+          return { rowCount: 0, rows: [] };
+        }
+        return {
+          rowCount: 1,
+          rows: [{
+            grantId: g.grantId,
+            appId: g.appId,
+            appName: appRow.name,
+            accountId: g.accountId,
+            userId: g.userId,
+            sessionId: g.sessionId,
+            issuer: "https://auth.quukk.com/oidc",
+            subject: "sub-1",
+            encryptedOidcTokens: null,
+            name: "MeiXueFeng",
+            email: "xuefeng.mei@quukk.com",
+            phone: "",
+            expiresAt: new Date(Math.min(g.expiresAt.getTime(), sessionExpiry.getTime())),
+            accessTier: "paid",
+            profileSharing: g.profileSharing,
+            appAuthorized: userAppAuths.has(`${g.userId}:${g.appId}`),
+          }],
+        };
+      }
+      if (sql.includes("FROM device_authorizations d") && sql.includes("WHERE d.id = $1 AND d.state = 'issued'")) {
+        const g = grantsById.get(params[0]);
+        const appRow = g ? apps.get(g.appId) : null;
+        if (!g || g.state !== "issued" || !appRow?.enabled) return { rowCount: 0, rows: [] };
+        return {
+          rowCount: 1,
+          rows: [{
+            id: g.grantId,
+            sessionId: g.sessionId,
+            userId: g.userId,
+            expiresAt: new Date(Math.min(g.expiresAt.getTime(), sessionExpiry.getTime())),
+            profileSharing: g.profileSharing,
+          }],
+        };
+      }
+      if (sql.includes("SELECT id, name FROM apps WHERE id = $1 AND enabled FOR SHARE")) {
+        const appRow = apps.get(params[0]);
+        return appRow?.enabled ? { rowCount: 1, rows: [appRow] } : { rowCount: 0, rows: [] };
+      }
+      if (sql.includes("INSERT INTO user_app_authorizations")) {
+        userAppAuths.add(`${params[0]}:${params[1]}`);
+        return { rowCount: 1, rows: [] };
+      }
+      if (sql.includes("INSERT INTO device_profile_grants")) {
+        profileGrants.add(`${params[0]}:${params[1]}`);
+        return { rowCount: 1, rows: [] };
+      }
+      if (sql.includes("INSERT INTO device_authorizations")) {
+        exchangeCount += 1;
+        const [id, appId, , , , sessionId, userId, accountId, tokenHash, profileSharing, expiresAt] = params;
+        const tokenHashHex = tokenHash.toString("hex");
+        const created = {
+          grantId: id,
+          appId,
+          accountId,
+          userId,
+          sessionId,
+          state: "issued",
+          tokenHashHex,
+          expiresAt,
+          profileSharing,
+        };
+        grantsById.set(id, created);
+        grantsByHash.set(tokenHashHex, created);
+        return { rowCount: 1, rows: [{ expiresAt }] };
+      }
+      if (sql.includes("UPDATE device_authorizations SET state = 'denied'")) {
+        const tokenHashHex = params[0].toString("hex");
+        const g = grantsByHash.get(tokenHashHex);
+        if (g) {
+          g.state = "denied";
+          grantsByHash.delete(tokenHashHex);
+        }
+        return { rowCount: g ? 1 : 0, rows: [] };
+      }
+      throw new Error(`Unexpected SQL in exchange test: ${sql}`);
+    },
+    release() {},
+  };
+
+  const pool = {
+    query: (sql, params) => client.query(sql, params),
+    connect: async () => client,
+  };
+
+  const app = fastify();
+  t.after(() => app.close());
+
+  registerDeviceAuth(app, pool, {
+    deviceAppId: superwagieId,
+    nativeAppIds: new Set([superwagieId, agentWikiId, biddingId]),
+    origin: new URL("https://unihub.quukk.com"),
+    sessionKey: randomBytes(32),
+    readUserSession: async () => null,
+    write: {},
+  });
+
+  // 1. Missing bearer -> 401
+  assert.equal(
+    (await app.inject({ method: "POST", url: "/api/device/exchange", payload: { appId: agentWikiId } })).statusCode,
+    401,
+  );
+
+  // 2. Malformed body / unlisted app / disabled app -> 400
+  assert.deepEqual(
+    (await app.inject({
+      method: "POST",
+      url: "/api/device/exchange",
+      headers: { authorization: `Bearer ${superwagieToken}` },
+      payload: { appId: agentWikiId, extra: true },
+    })).json(),
+    { error: "invalid_request" },
+  );
+  assert.deepEqual(
+    (await app.inject({
+      method: "POST",
+      url: "/api/device/exchange",
+      headers: { authorization: `Bearer ${superwagieToken}` },
+      payload: { appId: unknownId },
+    })).json(),
+    { error: "invalid_app" },
+  );
+  assert.deepEqual(
+    (await app.inject({
+      method: "POST",
+      url: "/api/device/exchange",
+      headers: { authorization: `Bearer ${superwagieToken}` },
+      payload: { appId: biddingId },
+    })).json(),
+    { error: "invalid_app" },
+  );
+
+  // 3. Same-app exchange is a zero-insert fast path (exchanged: false)
+  const sameRes = await app.inject({
+    method: "POST",
+    url: "/api/device/exchange",
+    headers: { authorization: `Bearer ${superwagieToken}` },
+    payload: { appId: superwagieId.toUpperCase() },
+  });
+  assert.equal(sameRes.statusCode, 200);
+  assert.equal(sameRes.json().exchanged, false);
+  assert.equal(sameRes.json().appId, superwagieId);
+  assert.equal(sameRes.json().accessToken, superwagieToken);
+  assert.equal(exchangeCount, 0);
+
+  // 4. Cross-app exchange mints an AgentWiki-scoped token (exchanged: true)
+  const crossRes = await app.inject({
+    method: "POST",
+    url: "/api/device/exchange",
+    headers: { authorization: `Bearer ${superwagieToken}` },
+    payload: { appId: agentWikiId },
+  });
+  assert.equal(crossRes.statusCode, 200);
+  const crossBody = crossRes.json();
+  assert.equal(crossBody.status, "issued");
+  assert.equal(crossBody.exchanged, true);
+  assert.equal(crossBody.appId, agentWikiId);
+  assert.deepEqual(crossBody.provider, { id: "agentwiki", name: "AgentWiki" });
+  assert.notEqual(crossBody.accessToken, superwagieToken);
+  assert.match(crossBody.accessToken, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(exchangeCount, 1);
+  assert.ok(profileGrants.has(`00000000-0000-4000-8000-000000000003:${agentWikiId}`));
+
+  // 5. Exchanged AgentWiki token resolves with AgentWiki provider via /api/device/session
+  const awSess = await app.inject({
+    method: "GET",
+    url: "/api/device/session",
+    headers: { authorization: `Bearer ${crossBody.accessToken}` },
+  });
+  assert.equal(awSess.statusCode, 200);
+  assert.deepEqual(awSess.json().provider, { id: "agentwiki", name: "AgentWiki" });
+
+  // 6. Logging out the exchanged AgentWiki token leaves the SuperWagie device token alive
+  const logoutAw = await app.inject({
+    method: "POST",
+    url: "/api/device/logout",
+    headers: { authorization: `Bearer ${crossBody.accessToken}` },
+  });
+  assert.equal(logoutAw.statusCode, 204);
+  assert.equal(
+    (await app.inject({
+      method: "GET",
+      url: "/api/device/session",
+      headers: { authorization: `Bearer ${crossBody.accessToken}` },
+    })).statusCode,
+    401,
+  );
+  assert.equal(
+    (await app.inject({
+      method: "GET",
+      url: "/api/device/session",
+      headers: { authorization: `Bearer ${superwagieToken}` },
+    })).statusCode,
+    200,
+  );
+
+  // 7. Rate limit guard (>= 30 exchanges/min) returns 429 slow_down
+  exchangeCount = 30;
+  const rateLimited = await app.inject({
+    method: "POST",
+    url: "/api/device/exchange",
+    headers: { authorization: `Bearer ${superwagieToken}` },
+    payload: { appId: agentWikiId },
+  });
+  assert.equal(rateLimited.statusCode, 429);
+  assert.equal(rateLimited.headers["retry-after"], "60");
+  assert.deepEqual(rateLimited.json(), { error: "slow_down" });
+});
