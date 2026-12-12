@@ -45,6 +45,7 @@ import { portalDestination, registerAdminPortals } from './integrations/admin-po
 import { registerRuntimeControlRoutes } from './integrations/runtime-controls.js';
 import { registerChannelPolicy } from './payments/channel-policy.js';
 import { registerAdminIntegrationRoutes } from './integrations/admin.js';
+import { registerAdminSupplierRoutes } from './suppliers/index.js';
 import { registerPaymentRoutes } from './payments/index.js';
 import { defaultDeviceAppId } from './config.js';
 import { isUuid, migrateDatabase } from './database.js';
@@ -94,6 +95,7 @@ export async function buildApp({
   deviceAppId = defaultDeviceAppId, nativeAppIds, paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
   routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
   routerAdminConfig = {}, apiRouterAdminConfig = {}, codeResendCooldownMs = 60_000, agentWikiConfig = null,
+  supplierMailConfig = {}, allowLoopbackProbes = false, sendMailTransport = null, supplierFetchImpl = fetch,
 }) {
   await migrateDatabase(pool, region, currency);
   const execution = [oidc.enableNonRepudiationChecks];
@@ -245,6 +247,10 @@ export async function buildApp({
   registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, {
     region, currency, origin, issuer, clientId, clientSecret, operatorSubjects, lagoConfig, paymentConfig,
     routerAdminConfig, apiRouterAdminConfig, gatewayServiceToken, allowedGatewayVersions, fxRates,
+  });
+  registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOperator, {
+    region, currency, origin, sessionKey, routerAdminConfig, apiRouterAdminConfig, fxRates,
+    supplierMailConfig, allowLoopbackProbes, sendMailTransport, supplierFetchImpl,
   });
 
   // Load the HTML and its matching renderer together for the lifetime of this service release.

@@ -14,6 +14,12 @@ try {
   workers = startBackgroundWorkers(pool, {
     region: config.region,
     currency: config.currency,
+    origin: config.origin,
+    sessionKey: config.sessionKey,
+    routerAdminConfig: config.routerAdminConfig,
+    apiRouterAdminConfig: config.apiRouterAdminConfig,
+    fxRates: config.fxRates,
+    supplierMailConfig: config.supplierMailConfig,
     lagoConfig: config.lagoConfig,
     paymentConfig: config.paymentConfig,
     workerConfig: config.workerConfig,

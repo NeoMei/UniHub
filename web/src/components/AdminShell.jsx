@@ -1,11 +1,11 @@
 import React from 'react';
-import { Blocks, Building2, CreditCard, FileCheck2, Gift, LayoutDashboard, LogOut, Package, Server, SlidersHorizontal, UsersRound } from 'lucide-react';
+import { Blocks, Building2, CreditCard, FileCheck2, Gift, LayoutDashboard, LogOut, Package, Server, SlidersHorizontal, UsersRound, Wallet } from 'lucide-react';
 import { adminGroups } from '../lib/admin-navigation.js';
 import { NavLink } from './Layout.jsx';
 
 const icons = {
   overview: LayoutDashboard, users: UsersRound, enterprises: Building2, apps: Blocks, products: Package, routes: SlidersHorizontal,
-  affiliates: Gift, reconciliation: FileCheck2, subsystems: Server, payments: CreditCard,
+  suppliers: Wallet, affiliates: Gift, reconciliation: FileCheck2, subsystems: Server, payments: CreditCard,
 };
 
 export function AdminShell({ page, session, appId, kind, onNavigate, children }) {

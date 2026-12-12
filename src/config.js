@@ -186,6 +186,8 @@ export function readConfig(env) {
       publicOrigin: env.LLMROUTER_PUBLIC_ORIGIN || undefined,
       baseUrl: env.LLMROUTER_ADMIN_URL ?? '',
       token: env.LLMROUTER_ADMIN_TOKEN ?? '',
+      monitorPat: env.LLMROUTER_MONITOR_PAT ?? '',
+      monitorUserId: env.LLMROUTER_MONITOR_USER_ID ?? '',
       ...(env.APIROUTER_ADMIN_URL ? {
         additionalTargets: [{
           name: 'apirouter',
@@ -206,6 +208,18 @@ export function readConfig(env) {
     apiRouterCatalogToken: env.APIROUTER_ROUTE_CATALOG_TOKEN ?? env.UNIHUB_GATEWAY_SERVICE_TOKEN ?? undefined,
     agentWikiConfig: agentWikiSettings(env),
     paymentConfig: readPaymentConfig(env),
+    supplierMailConfig: {
+      driver: env.UNIHUB_ALERT_MAIL_DRIVER ?? 'smtp',
+      fromAddress: env.UNIHUB_ALERT_FROM_ADDRESS ?? '',
+      fromName: env.UNIHUB_ALERT_FROM_NAME ?? 'UniHub 供货商额度监控',
+      smtpHost: env.UNIHUB_ALERT_SMTP_HOST ?? '',
+      smtpPort: Number(env.UNIHUB_ALERT_SMTP_PORT || 465),
+      smtpUsername: env.UNIHUB_ALERT_SMTP_USERNAME ?? '',
+      smtpPassword: env.UNIHUB_ALERT_SMTP_PASSWORD ?? '',
+      directMailAccessKeyId: env.UNIHUB_ALERT_DIRECTMAIL_AK ?? '',
+      directMailAccessKeySecret: env.UNIHUB_ALERT_DIRECTMAIL_SK ?? '',
+      resendApiKey: env.UNIHUB_ALERT_RESEND_API_KEY ?? '',
+    },
     workerConfig: {
       enabled: env.UNIHUB_WORKER_ENABLED !== 'false',
       outboxIntervalMs: positiveMs(env.UNIHUB_OUTBOX_INTERVAL_MS, 5000),
@@ -213,6 +227,7 @@ export function readConfig(env) {
       holdReconcileIntervalMs: positiveMs(env.UNIHUB_HOLD_RECONCILE_INTERVAL_MS, 30_000),
       renewalIntervalMs: positiveMs(env.UNIHUB_RENEWAL_INTERVAL_MS, 60_000),
       creditExpireIntervalMs: positiveMs(env.UNIHUB_CREDIT_EXPIRE_INTERVAL_MS, 60_000),
+      supplierMonitorIntervalMs: positiveMs(env.UNIHUB_SUPPLIER_MONITOR_INTERVAL_MS, 900_000),
     },
   };
 }

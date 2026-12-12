@@ -8,6 +8,7 @@ import { registerReconciliationReviewRoutes } from './reconciliation-review.js';
 import { registerOperatorDirectory } from './operator-directory.js';
 import { probeLogto, probeSubsystems } from './operations-health.js';
 import { syncOrderToLago } from './lago.js';
+import { readOverviewSupplierAlertsSummary } from '../suppliers/service.js';
 
 const FORBIDDEN_SETTING_RE = /(secret|key|password|token|private|cert|logto_|unihub_region|database_url)/i;
 const SETTING_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/;
@@ -181,7 +182,8 @@ export function registerAdminIntegrationRoutes(app, pool, auth, write, isPlatfor
         (SELECT count(*)::int FROM credit_holds WHERE status IN ('reserved', 'dispatching', 'in_flight', 'reconciling')) AS "openHoldsCount",
         (SELECT count(*)::int FROM platform_cost_differences WHERE region = $1 AND currency = $2) AS "platformDifferencesCount",
         (SELECT count(*)::int FROM commerce_orders WHERE region = $1 AND currency = $2 AND lago_sync_status = 'failed') AS "failedLagoSyncsCount"`, [region, currency]);
-    return { region, currency, ...stats };
+    const supplierSummary = await readOverviewSupplierAlertsSummary(pool, { region });
+    return { region, currency, ...stats, ...supplierSummary };
   });
 
   app.get('/api/admin/reconciling-holds', auth, async (request, reply) => {
