@@ -24,7 +24,7 @@ import {
 import { buildCredentialsHint, sealSupplierSecret, unsealSupplierSecret } from '../src/suppliers/crypto.js';
 import { registerAdminSupplierRoutes } from '../src/suppliers/index.js';
 import { dispatchSupplierAlertEmail, parseAlertRecipients } from '../src/suppliers/mailer.js';
-import { projectSupplierReplenishment } from '../src/suppliers/service.js';
+import { matchHoldToSupplier, projectSupplierReplenishment } from '../src/suppliers/service.js';
 import { adminGroups, adminRoute } from '../web/src/lib/admin-navigation.js';
 import { isOperatorPath } from '../src/integrations/operator-paths.js';
 
@@ -345,6 +345,23 @@ function createSupplierMemoryPool() {
         return { rows: [{ ...updated }], rowCount: 1 };
       }
 
+      if (sql.startsWith('UPDATE supplier_accounts SET anchor_balance = 0, anchor_at = $2, latest_balance = NULL')) {
+        const row = suppliers.get(params[0]);
+        const updated = {
+          ...row,
+          anchor_balance: 0,
+          anchor_at: params[1],
+          latest_balance: null,
+          estimated_runway_days: params[2],
+          health_status: params[3],
+          consecutive_sync_failures: 0,
+          last_sync_error: null,
+          updated_at: params[1],
+        };
+        suppliers.set(row.id, updated);
+        return { rows: [{ ...updated }], rowCount: 1 };
+      }
+
       if (sql.startsWith('UPDATE supplier_accounts SET anchor_balance = $2')) {
         const row = suppliers.get(params[0]);
         const updated = {
@@ -402,6 +419,12 @@ function createSupplierMemoryPool() {
       }
 
       // Snapshots
+      if (sql.startsWith('DELETE FROM supplier_balance_snapshots WHERE supplier_id = $1')) {
+        for (let i = snapshots.length - 1; i >= 0; i--) {
+          if (snapshots[i].supplier_id === params[0]) snapshots.splice(i, 1);
+        }
+        return { rows: [], rowCount: 1 };
+      }
       if (sql.startsWith('INSERT INTO supplier_balance_snapshots')) {
         snapshots.push({
           id: snapshots.length + 1,
@@ -436,6 +459,16 @@ function createSupplierMemoryPool() {
       }
 
       // Topups
+      if (sql.startsWith("DELETE FROM supplier_topup_records WHERE supplier_id = $1 AND action_type = 'calibrate' AND paid_amount_minor = 0")) {
+        let deleted = 0;
+        for (const [tid, t] of topups.entries()) {
+          if (t.supplier_id === params[0] && t.action_type === 'calibrate' && Number(t.paid_amount_minor) === 0) {
+            topups.delete(tid);
+            deleted++;
+          }
+        }
+        return { rows: [], rowCount: deleted };
+      }
       if (sql.startsWith('SELECT COUNT(*)::int AS paid_count FROM supplier_topup_records WHERE supplier_id = $1 AND paid_amount_minor > 0')) {
         const paidCount = [...topups.values()].filter(
           (t) => t.supplier_id === params[0] && Number(t.paid_amount_minor) > 0,
@@ -872,6 +905,22 @@ test('全套官方高稳额度采集器签名与响应解析（阿里云 BSS、�
     },
   });
   assert.equal(mcpRes.balance, 18450);
+
+  // 7. Native hash routeId + modelPrefixes attribution accuracy & explicit vendor prefix guard
+  const qwenNativeHold = {
+    pricing_snapshot: { routeId: 'native:21439b36800d4faabbf8fde4754a9479', modelId: 'qwen3.7-plus' },
+    actual_usage_json: { routeId: 'native:21439b36800d4faabbf8fde4754a9479', modelId: 'qwen3.7-plus' },
+  };
+  assert.equal(matchHoldToSupplier(qwenNativeHold, { routePrefixes: ['ali:'] }, 'aliyun-bailian'), true);
+  assert.equal(matchHoldToSupplier(qwenNativeHold, { routePrefixes: ['volc:'] }, 'volcengine-ark'), false);
+  assert.equal(matchHoldToSupplier(qwenNativeHold, { routePrefixes: ['deepseek:'] }, 'deepseek-official'), false);
+
+  const volcHostedDeepseekHold = {
+    pricing_snapshot: { routeId: 'volc:deepseek-v4-1-flash', modelId: 'deepseek-v4-1-flash' },
+    actual_usage_json: { routeId: 'volc:deepseek-v4-1-flash', modelId: 'deepseek-v4-1-flash' },
+  };
+  assert.equal(matchHoldToSupplier(volcHostedDeepseekHold, { routePrefixes: ['volc:'] }, 'volcengine-ark'), true);
+  assert.equal(matchHoldToSupplier(volcHostedDeepseekHold, { routePrefixes: ['deepseek:'], modelPrefixes: ['deepseek-'] }, 'deepseek-official'), false);
 });
 
 test('本地真实 TCP SMTP 服务验证邮件投递协议（UTF-8 Base64 多部分邮件直发 ffdeml@gmail.com）', async (t) => {
@@ -1354,6 +1403,42 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.ok(pagedAlertsP1.total >= 2);
   assert.equal(pagedAlertsP1.hasNext, true);
 
+  // 6f. Native hash routeId (qwen3.7-plus) real burn attribution + reset-balance clearing unverified placeholder balances
+  const aliSupplier = dash1.suppliers.find((s) => s.slug === 'aliyun-bailian');
+  pool.seedSettledHold({
+    appId: 'app-superwagie',
+    settledAt: new Date(Date.now() - 1800_000),
+    settledUnits: (650n * 1_000_000n).toString(),
+    routeId: 'native:21439b36800d4faabbf8fde4754a9479',
+    modelId: 'qwen3.7-plus',
+    qty: 1,
+    officialAmount: 6.49,
+  });
+  await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${aliSupplier.id}/topups`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { actionType: 'calibrate', addedQuota: 3000, paidAmountMinor: 0 },
+  });
+  const aliSyncedRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${aliSupplier.id}/sync`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: {},
+  });
+  assert.equal(aliSyncedRes.statusCode, 200);
+  assert.equal(aliSyncedRes.json().supplier.burn24h, 6.49);
+
+  const resetAliRes = await app.inject({
+    method: 'POST',
+    url: `/api/admin/suppliers/${aliSupplier.id}/reset-balance`,
+    headers: { 'x-csrf-token': 'csrf-tok-1' },
+    payload: { purgeZeroPaidCalibrations: true },
+  });
+  assert.equal(resetAliRes.statusCode, 200);
+  assert.equal(resetAliRes.json().supplier.latestBalance, null);
+  assert.equal(resetAliRes.json().supplier.healthStatus, 'unconfigured');
+
   // 7. SSR rendering of /admin/suppliers and all ?tab= subpages must contain zero inline style="..." attributes (strict CSP style-src 'self')
   const ssrPageData = {
     session: {
@@ -1429,6 +1514,15 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
     modelId: 'PaddleOCR-VL-1.6',
     qty: 2500,
     officialAmount: 75,
+  });
+  pool.seedSettledHold({
+    appId: 'app-superwagie',
+    settledAt: new Date(Date.now() - 7200_000),
+    settledUnits: (20n * 1_000_000n).toString(),
+    routeId: 'volc:doubao-seedream-5-5-261028',
+    modelId: 'doubao-seedream-5-5-261028',
+    qty: 1,
+    officialAmount: 0.2,
   });
   const sessionPayload = {
     csrf: 'browser-op-csrf',
@@ -1599,6 +1693,23 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   // Trigger sync-all so Baidu OCR burn24h (2,500 pages/day) populates and activates dynamic forecast curve!
   await page.getByRole('button', { name: '立即全量巡检' }).click();
   await page.locator('[role="status"]', { hasText: '已完成全量巡检' }).waitFor({ state: 'visible' });
+
+  // Verify unconfigured card shows context-aware '待配密钥取数', long runway caps at '> 365 天' (never '15000 天'), and '重置为待校准' restores clean state!
+  const volcCard = page.locator('article.sup-card', { hasText: '火山引擎' });
+  assert.match(await volcCard.textContent(), /待配密钥取数/);
+  await volcCard.getByRole('button', { name: '登记充值 / 校准' }).click();
+  const volcDialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
+  await volcDialog.waitFor({ state: 'visible' });
+  await volcDialog.getByRole('button', { name: '确认入账并重算水位' }).click();
+  await page.locator('[role="status"]', { hasText: '已入账并更新' }).waitFor({ state: 'visible' });
+  assert.match(await volcCard.textContent(), /> 365 天/);
+  assert.doesNotMatch(await volcCard.textContent(), /15000 天/);
+
+  await volcCard.getByRole('button', { name: '登记充值 / 校准' }).click();
+  await volcDialog.waitFor({ state: 'visible' });
+  await volcDialog.getByRole('button', { name: '重置为待校准' }).click();
+  await page.locator('[role="status"]', { hasText: '已清空' }).waitFor({ state: 'visible' });
+  assert.match(await volcCard.textContent(), /待配密钥取数/);
 
   // Switch to Subpage 2: Replenishment Schedule (?tab=replenish), simulate 2.0x growth, test 1-click recommended replenishment, then jump to Forecast curve
   const subnav = page.locator('nav[aria-label="供货商管理功能分页"]');

@@ -100,12 +100,60 @@ function parseSubpageFromSearch(locationSearch) {
   return tab && VALID_SUBPAGES.has(tab) ? tab : 'accounts';
 }
 
-function formatQuotaValue(val, unit) {
-  if (val == null || Number.isNaN(Number(val))) return '待首次同步 / 校准';
+function formatQuotaValue(val, unit, supplierCtx = null) {
+  if (val == null || Number.isNaN(Number(val))) {
+    if (supplierCtx?.quotaKind === 'subscription_plan' && !supplierCtx?.supportsApiCalibration) {
+      return '订阅套餐通道';
+    }
+    if (supplierCtx?.supportsApiCalibration && !supplierCtx?.autoCalibrateReady) {
+      return '待配密钥取数';
+    }
+    if (supplierCtx?.autoCalibrateReady) {
+      return '待一键校准';
+    }
+    return '待首次同步 / 校准';
+  }
   const num = Number(val);
-  if (unit === 'CNY') return `¥${num.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  if (unit === 'USD') return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const absNum = Math.abs(num);
+  if (unit === 'CNY') {
+    const maxFrac = absNum > 0 && absNum < 0.01 ? 4 : 2;
+    return `¥${num.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: maxFrac })}`;
+  }
+  if (unit === 'USD') {
+    const maxFrac = absNum > 0 && absNum < 0.01 ? 4 : 2;
+    return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: maxFrac })}`;
+  }
+  if (absNum > 0 && absNum < 0.05) {
+    return `< 0.1 ${unit}`;
+  }
+  if (absNum > 0 && absNum < 10 && Math.abs(num - Math.round(num)) >= 0.05) {
+    return `${num.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 1 })} ${unit}`;
+  }
   return `${Math.round(num).toLocaleString('zh-CN')} ${unit}`;
+}
+
+function formatRunwayDays(days, { withApprox = true } = {}) {
+  if (days == null || Number.isNaN(Number(days))) return null;
+  const num = Number(days);
+  if (num > 365) return '> 365 天';
+  const prefix = withApprox ? '约 ' : '';
+  if (num >= 10) return `${prefix}${Math.round(num)} 天`;
+  return `${prefix}${Math.round(num * 10) / 10} 天`;
+}
+
+function formatCompactDays(days) {
+  if (days == null || Number.isNaN(Number(days))) return '—';
+  const num = Number(days);
+  if (num > 365) return '>365d';
+  if (num >= 10) return `${Math.round(num)}d`;
+  return `${Math.round(num * 10) / 10}d`;
+}
+
+function formatCalibrationModeLabel(s, { compact = false } = {}) {
+  if (s.autoCalibrateReady) return '⚡ 接口自动校准';
+  if (s.supportsApiCalibration) return compact ? '待配密钥' : '待配接口密钥';
+  if (s.quotaKind === 'subscription_plan') return '套餐周期监控';
+  return compact ? '锚点核减' : '锚点自动核减';
 }
 
 function buildPageNumbers(current, totalPages) {
@@ -782,6 +830,29 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
     }
   }
 
+  async function handleResetBalance(targetSupplier) {
+    if (!targetSupplier || modalBusy) return;
+    setModalBusy(true);
+    setError('');
+    try {
+      await apiRequest(`/api/admin/suppliers/${targetSupplier.id}/reset-balance`, {
+        method: 'POST',
+        csrf: session.csrf,
+        body: { purgeZeroPaidCalibrations: true },
+      });
+      const targetName = targetSupplier.name;
+      setTopupModal(null);
+      setConfigModal(null);
+      setConfirmDeleteId('');
+      await loadAll(true);
+      setNotice(`已清空「${targetName}」未核实的占位余量，恢复为待取数 / 待校准状态。`);
+    } catch (err) {
+      setError(ERROR_MESSAGES[err?.code] || '重置占位余量失败。');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
   async function openConfig(supplier) {
     setConfigModal(supplier);
     setConfirmDeleteId('');
@@ -1194,11 +1265,11 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
             )}
           </div>
           <div className="sup-kpi-val" data-tone={shortest?.healthStatus === 'critical' ? 'critical' : shortest?.healthStatus === 'warning' ? 'warning' : undefined}>
-            {shortest ? `${shortest.estimatedRunwayDays} 天` : '待采样'}
+            {shortest ? formatRunwayDays(shortest.estimatedRunwayDays, { withApprox: false }) : '待采样'}
           </div>
           <div className="sup-kpi-sub">
             {shortest
-              ? `[${shortest.category === 'llm' ? 'LLM' : 'API/MCP'}] ${shortest.name}（余 ${formatQuotaValue(shortest.latestBalance, shortest.unit)}）`
+              ? `[${shortest.category === 'llm' ? 'LLM' : 'API/MCP'}] ${shortest.name}（余 ${formatQuotaValue(shortest.latestBalance, shortest.unit, shortest)}）`
               : '点击进入补货排期表查看各货源建议补货日'}
           </div>
         </button>
@@ -1482,7 +1553,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
             <div className="sup-modal-head">
               <div>
                 <h3>登记充值 / 校准余量 · {topupModal.name}</h3>
-                <p>[{SUBTYPE_LABELS[topupModal.subtype]}] 当前余量：{formatQuotaValue(topupModal.latestBalance, topupModal.unit)}</p>
+                <p>[{SUBTYPE_LABELS[topupModal.subtype]}] 当前余量：{formatQuotaValue(topupModal.latestBalance, topupModal.unit, topupModal)}</p>
               </div>
               <button type="button" className="admin-action quiet sup-btn-sm" onClick={() => setTopupModal(null)} aria-label="关闭弹窗"><X size={16} /></button>
             </div>
@@ -1573,11 +1644,25 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
                 onChange={(e) => setTopupForm({ ...topupForm, note: e.target.value })}
               />
             </label>
-            <div className="sup-modal-foot">
-              <button type="button" className="admin-action" onClick={() => setTopupModal(null)}>取消</button>
-              <button type="submit" className="admin-action primary" disabled={modalBusy}>
-                {modalBusy ? '正在入账…' : '确认入账并重算水位'}
-              </button>
+            <div className="sup-modal-foot-split">
+              <div className="sup-modal-foot-group">
+                {topupModal.latestBalance != null && !topupModal.autoCalibrateReady && (
+                  <button
+                    type="button"
+                    className="admin-action sup-btn-sm sup-btn-danger"
+                    disabled={modalBusy}
+                    onClick={() => handleResetBalance(topupModal)}
+                  >
+                    重置为待校准
+                  </button>
+                )}
+              </div>
+              <div className="sup-modal-foot-group">
+                <button type="button" className="admin-action" onClick={() => setTopupModal(null)}>取消</button>
+                <button type="submit" className="admin-action primary" disabled={modalBusy}>
+                  {modalBusy ? '正在入账…' : '确认入账并重算水位'}
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -2053,12 +2138,12 @@ function AccountsSubpage({
                               className="sup-auto-tag"
                               data-mode={s.autoCalibrateReady ? 'ready' : s.supportsApiCalibration ? 'pending' : 'manual'}
                             >
-                              {s.autoCalibrateReady ? '⚡ 接口自动校准' : s.supportsApiCalibration ? '待配接口密钥' : '锚点自动核减'}
+                              {formatCalibrationModeLabel(s)}
                             </span>
                             <small>{COLLECTOR_LABELS[s.collectorType] || s.collectorType}</small>
                           </div>
                         </td>
-                        <td><strong>{formatQuotaValue(s.latestBalance, s.unit)}</strong></td>
+                        <td><strong>{formatQuotaValue(s.latestBalance, s.unit, s)}</strong></td>
                         <td>
                           <div className="sup-tbl-primary">
                             <span>24h：{formatQuotaValue(s.burn24h, s.unit)}</span>
@@ -2070,10 +2155,12 @@ function AccountsSubpage({
                             <span className="sup-tag" data-health={s.healthStatus}>{HEALTH_LABELS[s.healthStatus] || s.healthStatus}</span>
                             <small>
                               {s.estimatedRunwayDays != null
-                                ? `约 ${s.estimatedRunwayDays} 天`
+                                ? formatRunwayDays(s.estimatedRunwayDays)
                                 : s.daysToExpiry != null
                                   ? `距到期 ${s.daysToExpiry} 天`
-                                  : '—'}
+                                  : s.quotaKind === 'subscription_plan'
+                                    ? '按套餐周期有效'
+                                    : '—'}
                             </small>
                           </div>
                         </td>
@@ -2279,7 +2366,7 @@ function SupplierCard({
                 className="sup-auto-tag"
                 data-mode={supplier.autoCalibrateReady ? 'ready' : supplier.supportsApiCalibration ? 'pending' : 'manual'}
               >
-                {supplier.autoCalibrateReady ? '⚡ 接口自动校准' : supplier.supportsApiCalibration ? '待配密钥' : '锚点核减'}
+                {formatCalibrationModeLabel(supplier, { compact: true })}
               </span>
             </div>
             <h3 className="sup-card-name">{supplier.name}</h3>
@@ -2300,8 +2387,14 @@ function SupplierCard({
         <div className="sup-meter-box">
           <div className="sup-meter-main">
             <div>
-              <small>{supplier.quotaKind === 'unit_pack' ? '当前剩余可用配额' : '当前可用余额'}</small>
-              <div className="sup-meter-num">{formatQuotaValue(supplier.latestBalance, supplier.unit)}</div>
+              <small>
+                {supplier.quotaKind === 'unit_pack'
+                  ? '当前剩余可用配额'
+                  : supplier.quotaKind === 'subscription_plan' && supplier.latestBalance == null
+                    ? '套餐与额度状态'
+                    : '当前可用余额'}
+              </small>
+              <div className="sup-meter-num">{formatQuotaValue(supplier.latestBalance, supplier.unit, supplier)}</div>
             </div>
             <div>
               <small>{supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null ? '距离套餐续费' : '按消耗速率预计可用'}</small>
@@ -2309,10 +2402,14 @@ function SupplierCard({
                 {supplier.quotaKind === 'subscription_plan' && supplier.daysToExpiry != null
                   ? `${supplier.daysToExpiry} 天`
                   : supplier.estimatedRunwayDays != null
-                    ? `约 ${supplier.estimatedRunwayDays} 天`
+                    ? formatRunwayDays(supplier.estimatedRunwayDays)
                     : supplier.latestBalance != null
                       ? '充足（近期零消耗）'
-                      : '待首次取数'}
+                      : supplier.quotaKind === 'subscription_plan' && !supplier.supportsApiCalibration
+                        ? '按套餐周期有效'
+                        : supplier.supportsApiCalibration
+                          ? '配好密钥后自动测算'
+                          : '待首次取数'}
               </div>
             </div>
           </div>
@@ -2746,17 +2843,13 @@ function ReplenishmentSubpage({
                         data-mode={sup.autoCalibrateReady ? 'ready' : sup.supportsApiCalibration ? 'pending' : 'manual'}
                         title={sup.autoCalibrateHint}
                       >
-                        {sup.autoCalibrateReady
-                          ? '⚡ 接口自动校准'
-                          : sup.supportsApiCalibration
-                            ? '待配接口密钥'
-                            : '锚点自动核减'}
+                        {formatCalibrationModeLabel(sup)}
                       </span>
                     </div>
                   </div>
 
                   <div className="sup-fc-plan-bal">
-                    <strong>当前：{formatQuotaValue(sup.latestBalance, sup.unit)}</strong>
+                    <strong>当前：{formatQuotaValue(sup.latestBalance, sup.unit, sup)}</strong>
                     <small>推演日耗：{formatQuotaValue(p.projectedDailyBurn, sup.unit)} / 天</small>
                   </div>
 
@@ -3190,12 +3283,18 @@ function SupplyDemandForecastSubpage({
               }
             >
               {chartModel?.recommendedOrderDate
-                ? (chartModel.recommendedOrderInDays <= 0 ? `今日必须下单 (${chartModel.recommendedOrderDate})` : `${chartModel.recommendedOrderDate}（${chartModel.recommendedOrderInDays} 天后）`)
-                : (chartModel?.calibrated ? '14 天内无触红风险' : '待校准库存基线')}
+                ? (chartModel.recommendedOrderInDays <= 0
+                  ? `今日必须下单 (${chartModel.recommendedOrderDate})`
+                  : `${chartModel.recommendedOrderDate}（${formatRunwayDays(chartModel.recommendedOrderInDays, { withApprox: false })}后）`)
+                : chartModel?.recommendedOrderInDays != null && chartModel.recommendedOrderInDays > 365
+                  ? '> 365 天无需补货'
+                  : (chartModel?.calibrated ? '14 天内无触红风险' : '待校准库存基线')}
             </strong>
             <small>
               {chartModel?.daysToCritical != null
-                ? `预计 ${chartModel.daysToCritical} 天后触及紧急红线（已扣除 ${leadTimeDays} 天采购到账提前期）`
+                ? (chartModel.daysToCritical > 365
+                  ? `预计 > 365 天后才会触及紧急红线（已扣除 ${leadTimeDays} 天采购到账提前期）`
+                  : `预计 ${formatRunwayDays(chartModel.daysToCritical, { withApprox: false })}后触及紧急红线（已扣除 ${leadTimeDays} 天采购到账提前期）`)
                 : `按提前期 ${leadTimeDays} 天倒推最晚发起充值日期`}
             </small>
           </div>
@@ -3847,6 +3946,7 @@ function niceCeilAmount(rawGap) {
 }
 
 function addDaysIsoDate(baseIso, offsetDays) {
+  if (!Number.isFinite(offsetDays) || offsetDays > 365) return null;
   const baseMs = baseIso ? new Date(baseIso).getTime() : Date.now();
   return new Date(baseMs + offsetDays * 86_400_000).toISOString().slice(0, 10);
 }
@@ -4315,7 +4415,7 @@ function ReplenishmentMiniGantt({ projection, leadTimeDays, latestBalance, unit 
       <span className="sup-fc-gantt-caption">
         {projection.daysToCritical === null
           ? `当前零消耗（余 ${formatQuotaValue(latestBalance, unit)}）`
-          : `距红线 ${projection.daysToCritical}d · 距断粮 ${projection.daysToExhaustion ?? '—'}d`}
+          : `距红线 ${formatCompactDays(projection.daysToCritical)} · 距断粮 ${formatCompactDays(projection.daysToExhaustion)}`}
       </span>
     </div>
   );

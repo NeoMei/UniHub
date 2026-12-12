@@ -338,18 +338,56 @@ export function evaluateSupplierHealth({
   return { healthStatus: 'healthy', estimatedRunwayDays, alertReason: null };
 }
 
-function matchHoldToSupplier(hold, cfg = {}) {
-  const routeId = String(hold.routeId || '').trim();
-  const modelId = String(hold.modelId || '').trim();
+const DEFAULT_SLUG_MODEL_PREFIXES = Object.freeze({
+  'aliyun-bailian': ['qwen', 'wan', 'gte-', 'text-embedding-', 'cosyvoice', 'paraformer', 'minimax'],
+  'volcengine-ark': ['doubao', 'seedream', 'seedance'],
+  'baidu-paddleocr': ['paddleocr'],
+  'deepseek-official': ['deepseek', 'vanchin/deepseek'],
+  'kimi-moonshot': ['kimi', 'moonshot', 'k3', 'k2'],
+  'zhipu-bigmodel': ['glm', 'zhipu/', 'cogview', 'charglm'],
+  'shibo-tender-api': ['shibo/'],
+});
+
+const EXPLICIT_VENDOR_ROUTE_PREFIXES = [
+  'ali:', 'aliyun:', 'dashscope:', 'qwen:',
+  'volc:', 'volcengine:', 'doubao:',
+  'baidu:', 'deepseek:', 'moonshot:', 'kimi:',
+  'zhipu:', 'glm:', 'shibo:', 'apir:', 'mcp:',
+  'openrouter:', 'openai:', 'anthropic:',
+];
+
+export function matchHoldToSupplier(hold, cfg = {}, slug = '') {
+  const routeId = String(
+    hold?.routeId ?? hold?.actual_usage_json?.routeId ?? hold?.pricing_snapshot?.routeId ?? '',
+  ).trim();
+  const lowerRoute = routeId.toLowerCase();
+  const modelId = String(
+    hold?.modelId ?? hold?.actual_usage_json?.modelId ?? hold?.pricing_snapshot?.modelId ?? '',
+  ).trim();
+  const lowerModel = modelId.toLowerCase();
 
   if (Array.isArray(cfg.routeIds) && cfg.routeIds.length > 0) {
-    if (cfg.routeIds.some((id) => id.toLowerCase() === routeId.toLowerCase())) return true;
+    if (cfg.routeIds.some((id) => String(id).toLowerCase() === lowerRoute)) return true;
   }
   if (Array.isArray(cfg.routePrefixes) && cfg.routePrefixes.length > 0) {
-    if (cfg.routePrefixes.some((p) => routeId.toLowerCase().startsWith(p.toLowerCase()))) return true;
+    if (cfg.routePrefixes.some((p) => lowerRoute.startsWith(String(p).toLowerCase()))) return true;
   }
+
+  // If routeId explicitly names a vendor prefix (not generic 'native:<hash>'), do not bleed into another vendor by modelId
+  if (EXPLICIT_VENDOR_ROUTE_PREFIXES.some((vp) => lowerRoute.startsWith(vp))) {
+    return false;
+  }
+
   if (Array.isArray(cfg.modelIds) && cfg.modelIds.length > 0) {
-    if (cfg.modelIds.some((m) => m.toLowerCase() === modelId.toLowerCase())) return true;
+    if (cfg.modelIds.some((m) => String(m).toLowerCase() === lowerModel)) return true;
+  }
+
+  const prefixes = [
+    ...(Array.isArray(cfg.modelPrefixes) ? cfg.modelPrefixes : []),
+    ...(DEFAULT_SLUG_MODEL_PREFIXES[slug] ?? []),
+  ];
+  if (lowerModel && prefixes.length > 0) {
+    if (prefixes.some((p) => lowerModel.startsWith(String(p).toLowerCase()))) return true;
   }
   return false;
 }
@@ -914,7 +952,7 @@ export async function runSupplierMonitoringCycle(pool, {
     const metricIsQty = row.quota_kind === 'unit_pack' || cfg.deductionMetric === 'usage_qty';
 
     for (const h of settledHolds) {
-      if (!matchHoldToSupplier(h, cfg)) continue;
+      if (!matchHoldToSupplier(h, cfg, row.slug)) continue;
       const t = h.settledAt.getTime();
       if (t >= sevenDaysAgoMs) {
         qty7d += h.qty;
@@ -1851,6 +1889,78 @@ export async function deleteSupplierAccount(pool, { supplierId }) {
   });
 }
 
+export async function resetSupplierBalance(pool, {
+  supplierId,
+  purgeZeroPaidCalibrations = true,
+  routerAdminConfig = {},
+  apiRouterAdminConfig = {},
+  now = new Date(),
+} = {}) {
+  if (!isUuid(supplierId)) throw new BillingError('invalid_supplier_id', 400);
+  const gatewayCtx = { routerAdminConfig, apiRouterAdminConfig };
+
+  const updated = await transaction(pool, async (db) => {
+    const { rows: [current] } = await db.query(
+      'SELECT * FROM supplier_accounts WHERE id = $1 FOR UPDATE',
+      [supplierId],
+    );
+    if (!current) throw new BillingError('supplier_not_found', 404);
+
+    if (purgeZeroPaidCalibrations) {
+      await db.query(
+        `DELETE FROM supplier_topup_records
+         WHERE supplier_id = $1 AND action_type = 'calibrate' AND paid_amount_minor = 0`,
+        [supplierId],
+      );
+      const { rows: [paidRow] } = await db.query(
+        'SELECT COUNT(*)::int AS paid_count FROM supplier_topup_records WHERE supplier_id = $1 AND paid_amount_minor > 0',
+        [supplierId],
+      );
+      if (Number(paidRow?.paid_count ?? 0) === 0) {
+        await db.query('DELETE FROM supplier_balance_snapshots WHERE supplier_id = $1', [supplierId]);
+      }
+    }
+
+    const evaluation = evaluateSupplierHealth({
+      enabled: Boolean(current.enabled),
+      riskLevel: current.risk_level,
+      quotaKind: current.quota_kind,
+      unit: current.unit,
+      latestBalance: null,
+      burn24h: toNum(current.burn_24h, 0),
+      burn7dAvg: toNum(current.burn_7d_avg, 0),
+      warnThreshold: toNum(current.warn_threshold, 0),
+      criticalThreshold: toNum(current.critical_threshold, 0),
+      warnRunwayDays: Number(current.warn_runway_days ?? 5),
+      criticalRunwayDays: Number(current.critical_runway_days ?? 2),
+      warnExpiryDays: Number(current.warn_expiry_days ?? 7),
+      expiresAt: current.expires_at,
+      channels: Array.isArray(current.channels_snapshot_json) ? current.channels_snapshot_json : [],
+      consecutiveSyncFailures: 0,
+      lastSyncError: null,
+      now,
+    });
+
+    const { rows: [saved] } = await db.query(
+      `UPDATE supplier_accounts SET
+         anchor_balance = 0,
+         anchor_at = $2,
+         latest_balance = NULL,
+         estimated_runway_days = $3,
+         health_status = $4,
+         consecutive_sync_failures = 0,
+         last_sync_error = NULL,
+         updated_at = $2
+       WHERE id = $1
+       RETURNING *`,
+      [supplierId, now, evaluation.estimatedRunwayDays, evaluation.healthStatus],
+    );
+    return saved;
+  });
+
+  return mapSupplierRow(updated, now, gatewayCtx);
+}
+
 export async function recordSupplierTopup(pool, {
   supplierId,
   operatorUserId,
@@ -2396,7 +2506,7 @@ export function projectSupplierReplenishment(supplierBaseline, {
   const recommendedOrderInDays = daysToCritical === null
     ? null
     : round2(Math.max(0, daysToCritical - leadDays));
-  const recommendedOrderDate = recommendedOrderInDays === null
+  const recommendedOrderDate = recommendedOrderInDays === null || recommendedOrderInDays > 365
     ? null
     : new Date(now.getTime() + recommendedOrderInDays * 86_400_000).toISOString().slice(0, 10);
 
@@ -2645,7 +2755,7 @@ export async function readSupplyDemandForecast(pool, {
     }
 
     const holdProbe = { routeId, modelId, qty, officialCost: officialCost ?? 0 };
-    const matchedSupplierRow = supplierRows.find((s) => matchHoldToSupplier(holdProbe, s.collector_config_json ?? {})) ?? null;
+    const matchedSupplierRow = supplierRows.find((s) => matchHoldToSupplier(holdProbe, s.collector_config_json ?? {}, s.slug)) ?? null;
     const category = matchedSupplierRow ? matchedSupplierRow.category : inferUnmatchedHoldCategory(routeId, snap);
     const scopeKey = category === 'api_mcp' ? 'apiMcp' : 'llm';
 

@@ -12,6 +12,7 @@ import {
   readSupplierTopupsPage,
   readSupplyDemandForecast,
   recordSupplierTopup,
+  resetSupplierBalance,
   runSupplierMonitoringCycle,
   sendTestSupplierAlertEmail,
   updateSupplierAccount,
@@ -143,6 +144,21 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
       return await deleteSupplierAccount(pool, {
         supplierId: request.params.supplierId,
       });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.post('/api/admin/suppliers/:supplierId/reset-balance', write, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    try {
+      const supplier = await resetSupplierBalance(pool, {
+        supplierId: request.params.supplierId,
+        purgeZeroPaidCalibrations: request.body?.purgeZeroPaidCalibrations !== false,
+        routerAdminConfig,
+        apiRouterAdminConfig,
+      });
+      return { supplier };
     } catch (error) {
       return sendBillingError(reply, error);
     }
