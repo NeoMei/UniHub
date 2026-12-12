@@ -1917,3 +1917,699 @@ export async function ackSupplierAlertEvent(pool, { eventId, operatorUserId, now
     ackedAt: new Date(row.acked_at).toISOString(),
   };
 }
+
+function formatDayKey(date, region = 'cn') {
+  const offsetMs = region === 'cn' ? 8 * 3_600_000 : 0;
+  return new Date(date.getTime() + offsetMs).toISOString().slice(0, 10);
+}
+
+function niceCeilReplenishAmount(rawGap) {
+  if (!Number.isFinite(rawGap) || rawGap <= 0) return 0;
+  if (rawGap >= 10_000) return Math.ceil(rawGap / 1_000) * 1_000;
+  if (rawGap >= 1_000) return Math.ceil(rawGap / 100) * 100;
+  if (rawGap >= 200) return Math.ceil(rawGap / 50) * 50;
+  return Math.ceil(rawGap / 10) * 10;
+}
+
+export function projectSupplierReplenishment(supplierBaseline, {
+  growthMultiplier = 1.0,
+  leadTimeDays = 3,
+  targetBufferDays = 30,
+  burnBasis = 'peak',
+  horizonDays = 14,
+  now = new Date(),
+} = {}) {
+  const mult = Math.min(5, Math.max(0.1, toNum(growthMultiplier, 1)));
+  const leadDays = Math.min(30, Math.max(0, toNum(leadTimeDays, 3)));
+  const bufferDays = Math.min(180, Math.max(3, toNum(targetBufferDays, 30)));
+  const hDays = Math.min(30, Math.max(7, Math.trunc(toNum(horizonDays, 14))));
+
+  const latestBalance = supplierBaseline.latestBalance == null ? null : toNum(supplierBaseline.latestBalance, null);
+  const daysToExpiry = supplierBaseline.daysToExpiry == null ? null : toNum(supplierBaseline.daysToExpiry, null);
+  const burn24h = toNum(supplierBaseline.burn24h, 0);
+  const burn7dAvg = toNum(supplierBaseline.burn7dAvg, 0);
+  const rawBaseBurn = burnBasis === 'avg7d'
+    ? (burn7dAvg > 0 ? burn7dAvg : burn24h)
+    : Math.max(burn24h, burn7dAvg);
+  const projectedDailyBurn = round4(rawBaseBurn * mult);
+
+  const warnThreshold = toNum(supplierBaseline.warnThreshold, 0);
+  const criticalThreshold = toNum(supplierBaseline.criticalThreshold, 0);
+  const warnRunwayDays = toNum(supplierBaseline.warnRunwayDays, 5);
+  const criticalRunwayDays = toNum(supplierBaseline.criticalRunwayDays, 2);
+  const warnExpiryDays = toNum(supplierBaseline.warnExpiryDays, 7);
+  const unitCostCurrency = toNum(supplierBaseline.unitCostCurrency, 0);
+
+  if (latestBalance === null && daysToExpiry === null) {
+    return {
+      urgency: 'unconfigured',
+      projectedDailyBurn,
+      daysToWarn: null,
+      daysToCritical: null,
+      daysToExhaustion: null,
+      recommendedOrderInDays: null,
+      recommendedOrderDate: null,
+      recommendedTopupQuota: 0,
+      recommendedTopupCashCurrency: 0,
+      forecastPoints: [],
+    };
+  }
+
+  let daysToWarn = null;
+  let daysToCritical = null;
+  let daysToExhaustion = null;
+
+  if (latestBalance !== null) {
+    if (latestBalance <= criticalThreshold) {
+      daysToCritical = 0;
+      daysToWarn = 0;
+      daysToExhaustion = projectedDailyBurn > 0.0001 ? round2(Math.max(0, latestBalance / projectedDailyBurn)) : null;
+    } else if (projectedDailyBurn > 0.0001) {
+      const critFloor = Math.max(criticalThreshold, projectedDailyBurn * criticalRunwayDays);
+      const warnFloor = Math.max(warnThreshold, projectedDailyBurn * warnRunwayDays);
+      daysToCritical = round2(Math.max(0, (latestBalance - critFloor) / projectedDailyBurn));
+      daysToWarn = latestBalance <= warnThreshold
+        ? 0
+        : round2(Math.max(0, (latestBalance - warnFloor) / projectedDailyBurn));
+      daysToExhaustion = round2(Math.max(0, latestBalance / projectedDailyBurn));
+    } else if (latestBalance <= warnThreshold) {
+      daysToWarn = 0;
+    }
+  }
+
+  if (daysToExpiry !== null) {
+    const expCrit = round2(Math.max(0, daysToExpiry - criticalRunwayDays));
+    const expWarn = round2(Math.max(0, daysToExpiry - warnExpiryDays));
+    const expZero = round2(Math.max(0, daysToExpiry));
+    daysToCritical = daysToCritical === null ? expCrit : Math.min(daysToCritical, expCrit);
+    daysToWarn = daysToWarn === null ? expWarn : Math.min(daysToWarn, expWarn);
+    daysToExhaustion = daysToExhaustion === null ? expZero : Math.min(daysToExhaustion, expZero);
+  }
+
+  const recommendedOrderInDays = daysToCritical === null
+    ? null
+    : round2(Math.max(0, daysToCritical - leadDays));
+  const recommendedOrderDate = recommendedOrderInDays === null
+    ? null
+    : new Date(now.getTime() + recommendedOrderInDays * 86_400_000).toISOString().slice(0, 10);
+
+  let urgency = 'ample';
+  if (
+    (daysToCritical !== null && daysToCritical <= leadDays)
+    || (latestBalance !== null && latestBalance <= criticalThreshold)
+  ) {
+    urgency = 'immediate';
+  } else if (
+    (recommendedOrderInDays !== null && recommendedOrderInDays <= 7)
+    || (latestBalance !== null && latestBalance <= warnThreshold)
+  ) {
+    urgency = 'soon';
+  } else if (recommendedOrderInDays !== null && recommendedOrderInDays <= 14) {
+    urgency = 'watch';
+  }
+
+  let recommendedTopupQuota = 0;
+  if (latestBalance !== null) {
+    const targetSafeStock = Math.max(
+      warnThreshold * 1.2,
+      criticalThreshold + projectedDailyBurn * bufferDays,
+    );
+    recommendedTopupQuota = niceCeilReplenishAmount(Math.max(0, targetSafeStock - latestBalance));
+  }
+  const recommendedTopupCashCurrency = round2(recommendedTopupQuota * unitCostCurrency);
+
+  const forecastPoints = [];
+  if (latestBalance !== null) {
+    for (let d = 1; d <= hDays; d++) {
+      const pointDate = new Date(now.getTime() + d * 86_400_000).toISOString().slice(0, 10);
+      forecastPoints.push({
+        dayOffset: d,
+        date: pointDate,
+        expectedBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * d)),
+        optimisticBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * 0.8 * d)),
+        conservativeBalance: round2(Math.max(0, latestBalance - projectedDailyBurn * 1.25 * d)),
+      });
+    }
+  }
+
+  return {
+    urgency,
+    projectedDailyBurn,
+    daysToWarn,
+    daysToCritical,
+    daysToExhaustion,
+    recommendedOrderInDays,
+    recommendedOrderDate,
+    recommendedTopupQuota,
+    recommendedTopupCashCurrency,
+    forecastPoints,
+  };
+}
+
+function inferUnmatchedHoldCategory(routeId, snap = {}) {
+  const rid = String(routeId || '').toLowerCase();
+  if (
+    snap.gateway === 'apirouter'
+    || rid.startsWith('apir:')
+    || rid.startsWith('shibo:')
+    || rid.startsWith('mcp:')
+    || rid.startsWith('api:')
+  ) {
+    return 'api_mcp';
+  }
+  return 'llm';
+}
+
+export async function readSupplyDemandForecast(pool, {
+  region = 'cn',
+  currency = 'CNY',
+  days = 14,
+  fxRates = null,
+  now = new Date(),
+} = {}) {
+  await ensureDefaultSuppliersSeeded(pool, { region });
+  const safeDays = Math.min(30, Math.max(7, Math.trunc(toNum(days, 14))));
+  const usdToCny = toNum(fxRates?.USD, 7.2);
+
+  const dayKeys = [];
+  for (let i = safeDays - 1; i >= 0; i--) {
+    dayKeys.push(formatDayKey(new Date(now.getTime() - i * 86_400_000), region));
+  }
+  const dayIndexByKey = new Map(dayKeys.map((k, idx) => [k, idx]));
+  const sinceDate = new Date(now.getTime() - safeDays * 86_400_000);
+  const sevenDaysAgoMs = now.getTime() - 7 * 86_400_000;
+  const oneDayAgoMs = now.getTime() - 86_400_000;
+
+  const [
+    suppliersRes,
+    holdsRes,
+    batchesRes,
+    walletsRes,
+    snapshotsRes,
+    topupsRes,
+  ] = await Promise.all([
+    pool.query('SELECT * FROM supplier_accounts WHERE enabled = true ORDER BY created_at ASC'),
+    pool.query(
+      `SELECT
+         h.app_id,
+         COALESCE(NULLIF(a.name, ''), h.app_id::text) AS app_name,
+         h.status,
+         h.authorized_units,
+         h.settled_units,
+         h.pricing_snapshot,
+         h.official_amount_json,
+         h.base_amount_json,
+         h.actual_usage_json,
+         h.created_at,
+         h.settled_at
+       FROM credit_holds h
+       LEFT JOIN apps a ON a.id = h.app_id
+       WHERE (h.status = 'settled' AND h.settled_at >= $1)
+          OR h.status IN ('reserved', 'dispatching', 'in_flight', 'reconciling')`,
+      [sinceDate],
+    ),
+    pool.query(
+      `SELECT
+         COALESCE(SUM(available_units), 0) AS available_units,
+         COALESCE(SUM(held_units), 0) AS held_units,
+         COUNT(*) AS active_batch_count
+       FROM credit_batches
+       WHERE (available_units > 0 OR held_units > 0)
+         AND NOT frozen_for_new_holds
+         AND expires_at > $1`,
+      [now],
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(available_minor), 0) AS wallet_available_minor
+       FROM wallet_accounts
+       WHERE region = $1`,
+      [region],
+    ),
+    pool.query(
+      `SELECT supplier_id, balance, burn_24h, sampled_at
+       FROM supplier_balance_snapshots
+       WHERE sampled_at >= $1
+       ORDER BY sampled_at ASC`,
+      [sinceDate],
+    ),
+    pool.query(
+      `SELECT supplier_id, action_type, paid_amount_minor, paid_currency, added_quota, balance_after, created_at
+       FROM supplier_topup_records
+       WHERE created_at >= $1
+       ORDER BY created_at ASC`,
+      [sinceDate],
+    ),
+  ]);
+
+  const supplierRows = suppliersRes.rows;
+  const mappedSuppliers = supplierRows.map((r) => mapSupplierRow(r, now));
+
+  const supplierUnitCost = new Map();
+  for (const row of supplierRows) {
+    const cfg = row.collector_config_json ?? {};
+    let unitCost = toNum(cfg.unitCostCurrencyDecimal, 0);
+    if (unitCost <= 0 && row.unit === currency) unitCost = 1;
+    else if (unitCost <= 0 && row.unit === 'USD' && currency === 'CNY') unitCost = usdToCny;
+    else if (unitCost <= 0 && row.unit === 'CNY' && currency === 'USD') unitCost = 1 / usdToCny;
+    supplierUnitCost.set(row.id, unitCost);
+  }
+
+  const makeEmptyBucket = () => ({
+    frontendCredits: 0,
+    frontendRetailCurrency: 0,
+    upstreamCostCurrency: 0,
+    requestCount: 0,
+    cashSupplyBalance: null,
+    equivalentSupplyBalance: null,
+    topupCurrency: 0,
+  });
+
+  const dailySeries = dayKeys.map((date) => ({
+    date,
+    all: makeEmptyBucket(),
+    llm: makeEmptyBucket(),
+    apiMcp: makeEmptyBucket(),
+  }));
+
+  const supplierDailyHistoryMap = new Map();
+  for (const row of supplierRows) {
+    supplierDailyHistoryMap.set(
+      row.id,
+      dayKeys.map((date) => ({
+        date,
+        balance: null,
+        burn: 0,
+        costCurrency: 0,
+        topupAdded: 0,
+        frontendCredits: 0,
+      })),
+    );
+  }
+
+  let inFlightHoldCount = 0;
+  let inFlightAuthorizedCredits = 0;
+  let inFlightRetailCurrency = 0;
+
+  let settledCredits24h = 0;
+  let settledCredits7d = 0;
+  let settledCredits14d = 0;
+  let retailCurrency24h = 0;
+  let retailCurrency7d = 0;
+  let retailCurrency14d = 0;
+  let upstreamCostCurrency24h = 0;
+  let upstreamCostCurrency7d = 0;
+  let upstreamCostCurrency14d = 0;
+
+  const appDriverMap = new Map();
+
+  for (const h of holdsRes.rows) {
+    const snap = h.pricing_snapshot ?? {};
+    const creditsPerCurrency = toNum(snap.creditsPerCurrency, 100) || 100;
+
+    if (h.status !== 'settled') {
+      const authCredits = Number(BigInt(h.authorized_units ?? 0)) / 1_000_000;
+      inFlightHoldCount += 1;
+      inFlightAuthorizedCredits += authCredits;
+      inFlightRetailCurrency += authCredits / creditsPerCurrency;
+      continue;
+    }
+
+    const settledAt = new Date(h.settled_at);
+    const settledMs = settledAt.getTime();
+    const settledCredits = Number(BigInt(h.settled_units ?? 0)) / 1_000_000;
+    const retailVal = settledCredits / creditsPerCurrency;
+
+    const usage = h.actual_usage_json ?? {};
+    const official = h.official_amount_json ?? {};
+    const base = h.base_amount_json ?? {};
+    const routeId = usage.routeId || snap.routeId || '';
+    const modelId = usage.modelId || snap.modelId || '';
+    const qty = toNum(usage.qty ?? official.actualQty ?? 1, 1);
+
+    let officialCost = toNum(official.amount ?? base.amount, null);
+    if (officialCost === null && official.rateDecimal != null) {
+      officialCost = qty * toNum(official.rateDecimal, 0);
+    }
+    if (officialCost === null && snap.baseAmountDecimal != null) {
+      officialCost = qty * toNum(snap.baseAmountDecimal, 0);
+    }
+
+    const holdProbe = { routeId, modelId, qty, officialCost: officialCost ?? 0 };
+    const matchedSupplierRow = supplierRows.find((s) => matchHoldToSupplier(holdProbe, s.collector_config_json ?? {})) ?? null;
+    const category = matchedSupplierRow ? matchedSupplierRow.category : inferUnmatchedHoldCategory(routeId, snap);
+    const scopeKey = category === 'api_mcp' ? 'apiMcp' : 'llm';
+
+    let costVal = officialCost ?? 0;
+    if (matchedSupplierRow) {
+      const cfg = matchedSupplierRow.collector_config_json ?? {};
+      const metricIsQty = matchedSupplierRow.quota_kind === 'unit_pack' || cfg.deductionMetric === 'usage_qty';
+      const uCost = supplierUnitCost.get(matchedSupplierRow.id) ?? 0;
+      if (costVal <= 0 && metricIsQty && uCost > 0) {
+        costVal = qty * uCost;
+      } else if (matchedSupplierRow.unit === 'USD' && currency === 'CNY') {
+        costVal *= usdToCny;
+      }
+    }
+
+    settledCredits14d += settledCredits;
+    retailCurrency14d += retailVal;
+    upstreamCostCurrency14d += costVal;
+
+    if (settledMs >= sevenDaysAgoMs) {
+      settledCredits7d += settledCredits;
+      retailCurrency7d += retailVal;
+      upstreamCostCurrency7d += costVal;
+
+      const appId = String(h.app_id || 'unknown');
+      const appName = String(h.app_name || appId);
+      const prevApp = appDriverMap.get(appId) ?? {
+        appId,
+        appName,
+        requestCount7d: 0,
+        settledCredits24h: 0,
+        settledCredits7d: 0,
+        retailCurrency7d: 0,
+        upstreamCostCurrency7d: 0,
+        llmCredits7d: 0,
+        apiMcpCredits7d: 0,
+      };
+      prevApp.requestCount7d += 1;
+      prevApp.settledCredits7d += settledCredits;
+      prevApp.retailCurrency7d += retailVal;
+      prevApp.upstreamCostCurrency7d += costVal;
+      if (category === 'api_mcp') prevApp.apiMcpCredits7d += settledCredits;
+      else prevApp.llmCredits7d += settledCredits;
+      if (settledMs >= oneDayAgoMs) {
+        prevApp.settledCredits24h += settledCredits;
+      }
+      appDriverMap.set(appId, prevApp);
+    }
+    if (settledMs >= oneDayAgoMs) {
+      settledCredits24h += settledCredits;
+      retailCurrency24h += retailVal;
+      upstreamCostCurrency24h += costVal;
+    }
+
+    const dKey = formatDayKey(settledAt, region);
+    const dIdx = dayIndexByKey.get(dKey);
+    if (dIdx !== undefined) {
+      for (const bucket of [dailySeries[dIdx].all, dailySeries[dIdx][scopeKey]]) {
+        bucket.frontendCredits += settledCredits;
+        bucket.frontendRetailCurrency += retailVal;
+        bucket.upstreamCostCurrency += costVal;
+        bucket.requestCount += 1;
+      }
+      if (matchedSupplierRow) {
+        const cfg = matchedSupplierRow.collector_config_json ?? {};
+        const metricIsQty = matchedSupplierRow.quota_kind === 'unit_pack' || cfg.deductionMetric === 'usage_qty';
+        const supDay = supplierDailyHistoryMap.get(matchedSupplierRow.id)[dIdx];
+        supDay.burn += metricIsQty ? qty : (officialCost ?? costVal);
+        supDay.costCurrency += costVal;
+        supDay.frontendCredits += settledCredits;
+      }
+    }
+  }
+
+  // Record topups per day & per supplier
+  for (const t of topupsRes.rows) {
+    const sup = supplierRows.find((s) => s.id === t.supplier_id);
+    if (!sup) continue;
+    const dKey = formatDayKey(new Date(t.created_at), region);
+    const dIdx = dayIndexByKey.get(dKey);
+    if (dIdx === undefined) continue;
+
+    let paidCurrencyVal = toNum(t.paid_amount_minor, 0) / 100;
+    if (t.paid_currency === 'USD' && currency === 'CNY') paidCurrencyVal *= usdToCny;
+    const scopeKey = sup.category === 'api_mcp' ? 'apiMcp' : 'llm';
+
+    if (t.action_type !== 'calibrate') {
+      dailySeries[dIdx].all.topupCurrency += paidCurrencyVal;
+      dailySeries[dIdx][scopeKey].topupCurrency += paidCurrencyVal;
+      const supDay = supplierDailyHistoryMap.get(sup.id)?.[dIdx];
+      if (supDay) supDay.topupAdded += toNum(t.added_quota, 0);
+    }
+  }
+
+  // Build end-of-day balance trajectory for each calibrated supplier
+  const snapsBySupplier = new Map();
+  for (const snap of snapshotsRes.rows) {
+    const arr = snapsBySupplier.get(snap.supplier_id) ?? [];
+    arr.push(snap);
+    snapsBySupplier.set(snap.supplier_id, arr);
+  }
+
+  for (const row of supplierRows) {
+    if (row.latest_balance == null) continue;
+    const currentBal = toNum(row.latest_balance, 0);
+    const supHistory = supplierDailyHistoryMap.get(row.id);
+    const snaps = snapsBySupplier.get(row.id) ?? [];
+
+    for (const snap of snaps) {
+      const dKey = formatDayKey(new Date(snap.sampled_at), region);
+      const dIdx = dayIndexByKey.get(dKey);
+      if (dIdx !== undefined) {
+        supHistory[dIdx].balance = toNum(snap.balance, 0);
+      }
+    }
+    supHistory[safeDays - 1].balance = currentBal;
+
+    // Forward-fill gaps after first known snapshot
+    let firstKnownIdx = supHistory.findIndex((p) => p.balance !== null);
+    if (firstKnownIdx === -1) firstKnownIdx = safeDays - 1;
+    for (let i = firstKnownIdx + 1; i < safeDays; i++) {
+      if (supHistory[i].balance === null) {
+        supHistory[i].balance = Math.max(0, supHistory[i - 1].balance + supHistory[i].topupAdded - supHistory[i].burn);
+      }
+    }
+    // Back-reconstruct days prior to first known snapshot using real burn & topup deltas
+    for (let i = firstKnownIdx - 1; i >= 0; i--) {
+      const nextDay = supHistory[i + 1];
+      supHistory[i].balance = round2(Math.max(0, nextDay.balance + nextDay.burn - nextDay.topupAdded));
+    }
+  }
+
+  // Aggregate daily cash & total equivalent backend supply curves across all / llm / apiMcp
+  for (let i = 0; i < safeDays; i++) {
+    for (const row of supplierRows) {
+      if (row.latest_balance == null) continue;
+      const supDay = supplierDailyHistoryMap.get(row.id)[i];
+      if (supDay.balance === null) continue;
+      const uCost = supplierUnitCost.get(row.id) ?? 0;
+      const equivVal = supDay.balance * uCost;
+      const isCash = row.quota_kind !== 'unit_pack' && (row.unit === currency || row.unit === 'CNY' || row.unit === 'USD');
+      const scopeKey = row.category === 'api_mcp' ? 'apiMcp' : 'llm';
+
+      for (const bucket of [dailySeries[i].all, dailySeries[i][scopeKey]]) {
+        if (uCost > 0) {
+          bucket.equivalentSupplyBalance = (bucket.equivalentSupplyBalance ?? 0) + equivVal;
+        }
+        if (isCash) {
+          bucket.cashSupplyBalance = (bucket.cashSupplyBalance ?? 0) + equivVal;
+        }
+      }
+    }
+    for (const scopeKey of ['all', 'llm', 'apiMcp']) {
+      const b = dailySeries[i][scopeKey];
+      b.frontendCredits = round2(b.frontendCredits);
+      b.frontendRetailCurrency = round2(b.frontendRetailCurrency);
+      b.upstreamCostCurrency = round2(b.upstreamCostCurrency);
+      b.topupCurrency = round2(b.topupCurrency);
+      if (b.cashSupplyBalance !== null) b.cashSupplyBalance = round2(b.cashSupplyBalance);
+      if (b.equivalentSupplyBalance !== null) b.equivalentSupplyBalance = round2(b.equivalentSupplyBalance);
+    }
+  }
+
+  // Pending frontend liability (active credit_batches + wallet_accounts)
+  const batchRow = batchesRes.rows[0] ?? {};
+  const walletRow = walletsRes.rows[0] ?? {};
+  const unconsumedCredits = round2(Number(BigInt(batchRow.available_units ?? 0)) / 1_000_000);
+  const heldBatchCredits = round2(Number(BigInt(batchRow.held_units ?? 0)) / 1_000_000);
+  const unconsumedCreditsRetailCurrency = round2(unconsumedCredits / 100);
+  const walletBalanceCurrency = round2(Number(BigInt(walletRow.wallet_available_minor ?? 0)) / 100);
+  const totalRetailLiabilityCurrency = round2(unconsumedCreditsRetailCurrency + walletBalanceCurrency);
+
+  const observedCostToRetailRatio = retailCurrency7d > 0.01
+    ? round4(Math.min(0.9, Math.max(0.2, upstreamCostCurrency7d / retailCurrency7d)))
+    : 0.5;
+  const estimatedUpstreamCostNeededCurrency = round2(totalRetailLiabilityCurrency * observedCostToRetailRatio);
+
+  // Build category supply summary & supplier replenishment baselines
+  const makeCatSupply = () => ({
+    calibratedCount: 0,
+    cashSupplyCurrency: 0,
+    packEquivalentCurrency: 0,
+    totalEquivalentCurrency: 0,
+    warnEquivalentCurrency: 0,
+    criticalEquivalentCurrency: 0,
+    baseDailyCostCurrency: 0,
+    avg7dDailyCostCurrency: 0,
+    baseDailyRetailCurrency: 0,
+  });
+  const byCategory = {
+    all: makeCatSupply(),
+    llm: makeCatSupply(),
+    apiMcp: makeCatSupply(),
+  };
+
+  const supplierForecasts = mappedSuppliers.map((sup) => {
+    const uCost = supplierUnitCost.get(sup.id) ?? 0;
+    const isCash = sup.quotaKind !== 'unit_pack' && (sup.unit === currency || sup.unit === 'CNY' || sup.unit === 'USD');
+    const scopeKey = sup.category === 'api_mcp' ? 'apiMcp' : 'llm';
+    const peakBurn = Math.max(sup.burn24h, sup.burn7dAvg);
+    const baseDailyCostCurrency = sup.cost24hCurrency > 0
+      ? Math.max(sup.cost24hCurrency, sup.burn7dAvg * uCost)
+      : round2(peakBurn * uCost);
+    const avg7dDailyCostCurrency = round2((sup.burn7dAvg > 0 ? sup.burn7dAvg : sup.burn24h) * uCost);
+
+    if (sup.latestBalance !== null) {
+      const equiv = sup.latestBalance * uCost;
+      const warnEquiv = sup.warnThreshold * uCost;
+      const critEquiv = sup.criticalThreshold * uCost;
+      for (const bucket of [byCategory.all, byCategory[scopeKey]]) {
+        bucket.calibratedCount += 1;
+        if (isCash) bucket.cashSupplyCurrency += equiv;
+        else bucket.packEquivalentCurrency += equiv;
+        bucket.totalEquivalentCurrency += equiv;
+        bucket.warnEquivalentCurrency += warnEquiv;
+        bucket.criticalEquivalentCurrency += critEquiv;
+        bucket.baseDailyCostCurrency += baseDailyCostCurrency;
+        bucket.avg7dDailyCostCurrency += avg7dDailyCostCurrency;
+      }
+    }
+
+    const dailyHistory = (supplierDailyHistoryMap.get(sup.id) ?? []).map((p) => ({
+      date: p.date,
+      balance: p.balance === null ? null : round2(p.balance),
+      burn: round2(p.burn),
+      costCurrency: round2(p.costCurrency),
+      topupAdded: round2(p.topupAdded),
+      frontendCredits: round2(p.frontendCredits),
+    }));
+
+    const baseline = {
+      id: sup.id,
+      slug: sup.slug,
+      name: sup.name,
+      category: sup.category,
+      subtype: sup.subtype,
+      riskLevel: sup.riskLevel,
+      quotaKind: sup.quotaKind,
+      unit: sup.unit,
+      rechargeUrl: sup.rechargeUrl,
+      healthStatus: sup.healthStatus,
+      latestBalance: sup.latestBalance,
+      expiresAt: sup.expiresAt,
+      daysToExpiry: sup.daysToExpiry,
+      burn24h: sup.burn24h,
+      burn7dAvg: sup.burn7dAvg,
+      baseDailyBurn: round4(peakBurn),
+      baseDailyCostCurrency: round2(baseDailyCostCurrency),
+      unitCostCurrency: round4(uCost),
+      warnThreshold: sup.warnThreshold,
+      criticalThreshold: sup.criticalThreshold,
+      warnRunwayDays: sup.warnRunwayDays,
+      criticalRunwayDays: sup.criticalRunwayDays,
+      warnExpiryDays: sup.warnExpiryDays,
+      dailyHistory,
+    };
+
+    const defaultProjection = projectSupplierReplenishment(baseline, { now });
+    return {
+      ...baseline,
+      defaultProjection,
+    };
+  });
+
+  // Populate daily retail currency averages per category
+  const last7Days = dailySeries.slice(-7);
+  for (const scopeKey of ['all', 'llm', 'apiMcp']) {
+    const b = byCategory[scopeKey];
+    const sumRetail7d = last7Days.reduce((acc, d) => acc + d[scopeKey].frontendRetailCurrency, 0);
+    const todayRetail = dailySeries[safeDays - 1]?.[scopeKey]?.frontendRetailCurrency ?? 0;
+    b.cashSupplyCurrency = round2(b.cashSupplyCurrency);
+    b.packEquivalentCurrency = round2(b.packEquivalentCurrency);
+    b.totalEquivalentCurrency = round2(b.totalEquivalentCurrency);
+    b.warnEquivalentCurrency = round2(b.warnEquivalentCurrency);
+    b.criticalEquivalentCurrency = round2(b.criticalEquivalentCurrency);
+    b.baseDailyCostCurrency = round2(b.baseDailyCostCurrency);
+    b.avg7dDailyCostCurrency = round2(b.avg7dDailyCostCurrency);
+    b.baseDailyRetailCurrency = round2(Math.max(todayRetail, sumRetail7d / 7));
+  }
+
+  const urgencyRank = { immediate: 0, soon: 1, watch: 2, ample: 3, unconfigured: 4 };
+  supplierForecasts.sort((a, b) => {
+    const ua = urgencyRank[a.defaultProjection.urgency] ?? 9;
+    const ub = urgencyRank[b.defaultProjection.urgency] ?? 9;
+    if (ua !== ub) return ua - ub;
+    const da = a.defaultProjection.recommendedOrderInDays ?? 9999;
+    const db = b.defaultProjection.recommendedOrderInDays ?? 9999;
+    if (da !== db) return da - db;
+    return a.name.localeCompare(b.name, 'zh-CN');
+  });
+
+  const appDrivers = [...appDriverMap.values()]
+    .sort((a, b) => b.settledCredits7d - a.settledCredits7d)
+    .map((app) => ({
+      appId: app.appId,
+      appName: app.appName,
+      requestCount7d: app.requestCount7d,
+      settledCredits24h: round2(app.settledCredits24h),
+      settledCredits7d: round2(app.settledCredits7d),
+      retailCurrency7d: round2(app.retailCurrency7d),
+      upstreamCostCurrency7d: round2(app.upstreamCostCurrency7d),
+      sharePct: settledCredits7d > 0 ? round2((app.settledCredits7d / settledCredits7d) * 100) : 0,
+      llmSharePct: app.settledCredits7d > 0 ? round2((app.llmCredits7d / app.settledCredits7d) * 100) : 0,
+      apiMcpSharePct: app.settledCredits7d > 0 ? round2((app.apiMcpCredits7d / app.settledCredits7d) * 100) : 0,
+    }));
+
+  const liabilityCoveragePct = estimatedUpstreamCostNeededCurrency > 0.01
+    ? round2((byCategory.all.totalEquivalentCurrency / estimatedUpstreamCostNeededCurrency) * 100)
+    : null;
+
+  return {
+    region,
+    currency,
+    days: safeDays,
+    dayKeys,
+    generatedAt: now.toISOString(),
+    frontendSummary: {
+      settledCredits24h: round2(settledCredits24h),
+      settledCredits7d: round2(settledCredits7d),
+      settledCredits14d: round2(settledCredits14d),
+      retailCurrency24h: round2(retailCurrency24h),
+      retailCurrency7d: round2(retailCurrency7d),
+      retailCurrency14d: round2(retailCurrency14d),
+      upstreamCostCurrency24h: round2(upstreamCostCurrency24h),
+      upstreamCostCurrency7d: round2(upstreamCostCurrency7d),
+      upstreamCostCurrency14d: round2(upstreamCostCurrency14d),
+      observedCostToRetailRatio,
+      grossMarginPct7d: retailCurrency7d > 0.01
+        ? round2(((retailCurrency7d - upstreamCostCurrency7d) / retailCurrency7d) * 100)
+        : null,
+      inFlight: {
+        activeHoldCount: inFlightHoldCount,
+        authorizedCredits: round2(inFlightAuthorizedCredits),
+        estimatedRetailCurrency: round2(inFlightRetailCurrency),
+      },
+      pendingLiability: {
+        activeBatchCount: Number(batchRow.active_batch_count ?? 0),
+        unconsumedCredits,
+        heldBatchCredits,
+        unconsumedCreditsRetailCurrency,
+        walletBalanceCurrency,
+        totalRetailLiabilityCurrency,
+        estimatedUpstreamCostNeededCurrency,
+      },
+    },
+    backendSupplySummary: {
+      totalCashPoolCurrency: byCategory.all.cashSupplyCurrency,
+      totalPackEquivalentCurrency: byCategory.all.packEquivalentCurrency,
+      totalEquivalentSupplyCurrency: byCategory.all.totalEquivalentCurrency,
+      liabilityCoveragePct,
+      byCategory,
+    },
+    dailySeries,
+    appDrivers,
+    supplierForecasts,
+  };
+}

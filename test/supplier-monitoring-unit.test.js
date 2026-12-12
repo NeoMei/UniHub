@@ -24,6 +24,7 @@ import {
 import { buildCredentialsHint, sealSupplierSecret, unsealSupplierSecret } from '../src/suppliers/crypto.js';
 import { registerAdminSupplierRoutes } from '../src/suppliers/index.js';
 import { dispatchSupplierAlertEmail, parseAlertRecipients } from '../src/suppliers/mailer.js';
+import { projectSupplierReplenishment } from '../src/suppliers/service.js';
 import { adminGroups, adminRoute } from '../web/src/lib/admin-navigation.js';
 import { isOperatorPath } from '../src/integrations/operator-paths.js';
 
@@ -39,20 +40,59 @@ function createSupplierMemoryPool() {
   const snapshots = [];
   const alertEvents = new Map(); // id -> row
   const settledHolds = [];
+  const apps = new Map();
+  const creditBatches = [];
+  const wallets = [];
   const users = new Map();
   let alertSettings = null;
 
   return {
-    state: { suppliers, topups, snapshots, alertEvents, settledHolds, users },
+    state: { suppliers, topups, snapshots, alertEvents, settledHolds, apps, creditBatches, wallets, users },
     seedUser(id, name, email) {
       users.set(id, { id, name, email });
     },
-    seedSettledHold({ settledAt = new Date(), settledUnits = '1000000', routeId, modelId, qty = 1, officialAmount = null }) {
+    seedApp(id, name) {
+      apps.set(id, { id, name });
+    },
+    seedCreditBatch({
+      availableUnits = '0',
+      heldUnits = '0',
+      frozen = false,
+      expiresAt = new Date(Date.now() + 30 * 86_400_000),
+    }) {
+      creditBatches.push({
+        available_units: BigInt(availableUnits),
+        held_units: BigInt(heldUnits),
+        frozen_for_new_holds: frozen,
+        expires_at: expiresAt,
+      });
+    },
+    seedWallet({ region = 'cn', availableMinor = '0' }) {
+      wallets.push({
+        region,
+        available_minor: BigInt(availableMinor),
+      });
+    },
+    seedSettledHold({
+      appId = 'app-superwagie',
+      status = 'settled',
+      settledAt = new Date(),
+      authorizedUnits = '1000000',
+      settledUnits = '1000000',
+      creditsPerCurrency = 100,
+      routeId,
+      modelId,
+      qty = 1,
+      officialAmount = null,
+    }) {
       settledHolds.push({
-        status: 'settled',
-        settled_at: settledAt,
-        settled_units: settledUnits,
-        pricing_snapshot: { routeId, modelId },
+        app_id: appId,
+        status,
+        created_at: settledAt,
+        settled_at: status === 'settled' ? settledAt : null,
+        authorized_units: authorizedUnits,
+        settled_units: status === 'settled' ? settledUnits : '0',
+        pricing_snapshot: { routeId, modelId, creditsPerCurrency },
         official_amount_json: officialAmount != null ? { amount: String(officialAmount), actualQty: qty } : { actualQty: qty },
         base_amount_json: officialAmount != null ? { amount: String(officialAmount) } : {},
         actual_usage_json: { routeId, modelId, qty },
@@ -305,10 +345,40 @@ function createSupplierMemoryPool() {
       }
 
       // Settled credit_holds query
+      if (sql.includes('FROM credit_holds h LEFT JOIN apps a')) {
+        const sinceMs = new Date(params[0]).getTime();
+        const inFlightStatuses = new Set(['reserved', 'dispatching', 'in_flight', 'reconciling']);
+        const matched = settledHolds
+          .filter((h) => (h.status === 'settled' && new Date(h.settled_at).getTime() >= sinceMs) || inFlightStatuses.has(h.status))
+          .map((h) => ({
+            ...h,
+            app_name: apps.get(h.app_id)?.name || String(h.app_id || 'unknown'),
+          }));
+        return { rows: matched, rowCount: matched.length };
+      }
       if (sql.includes('FROM credit_holds WHERE status = \'settled\'')) {
         const sinceMs = new Date(params[0]).getTime();
-        const matched = settledHolds.filter((h) => new Date(h.settled_at).getTime() >= sinceMs);
+        const matched = settledHolds.filter((h) => h.status === 'settled' && new Date(h.settled_at).getTime() >= sinceMs);
         return { rows: matched, rowCount: matched.length };
+      }
+      if (sql.includes('FROM credit_batches')) {
+        const nowMs = new Date(params[0]).getTime();
+        const active = creditBatches.filter(
+          (b) => (b.available_units > 0n || b.held_units > 0n) && !b.frozen_for_new_holds && new Date(b.expires_at).getTime() > nowMs,
+        );
+        const avail = active.reduce((acc, b) => acc + b.available_units, 0n);
+        const held = active.reduce((acc, b) => acc + b.held_units, 0n);
+        return {
+          rows: [{ available_units: avail.toString(), held_units: held.toString(), active_batch_count: active.length }],
+          rowCount: 1,
+        };
+      }
+      if (sql.includes('FROM wallet_accounts WHERE region = $1')) {
+        const reg = params[0];
+        const sumMinor = wallets
+          .filter((w) => w.region === reg)
+          .reduce((acc, w) => acc + w.available_minor, 0n);
+        return { rows: [{ wallet_available_minor: sumMinor.toString() }], rowCount: 1 };
       }
 
       // Snapshots
@@ -322,6 +392,13 @@ function createSupplierMemoryPool() {
           sampled_at: params[4],
         });
         return { rows: [], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT supplier_id, balance, burn_24h, sampled_at FROM supplier_balance_snapshots')) {
+        const since = new Date(params[0]).getTime();
+        const list = snapshots
+          .filter((s) => new Date(s.sampled_at).getTime() >= since)
+          .sort((a, b) => new Date(a.sampled_at) - new Date(b.sampled_at));
+        return { rows: list, rowCount: list.length };
       }
       if (sql.startsWith('SELECT balance, sampled_at FROM supplier_balance_snapshots')) {
         const cutoff = new Date(params[1]).getTime();
@@ -339,6 +416,13 @@ function createSupplierMemoryPool() {
       }
 
       // Topups
+      if (sql.startsWith('SELECT supplier_id, action_type, paid_amount_minor, paid_currency, added_quota, balance_after, created_at FROM supplier_topup_records')) {
+        const since = new Date(params[0]).getTime();
+        const list = [...topups.values()]
+          .filter((t) => new Date(t.created_at).getTime() >= since)
+          .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+        return { rows: list, rowCount: list.length };
+      }
       if (sql.startsWith('INSERT INTO supplier_topup_records')) {
         const row = {
           id: params[0],
@@ -1012,6 +1096,56 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   assert.equal(invRes.statusCode, 200);
   assert.equal(invRes.json().topup.invoiceStatus, 'received');
 
+  // 6b. Dynamic Supply-Demand & Replenishment Forecast endpoint (/api/admin/suppliers/supply-demand)
+  pool.seedApp('app-superwagie', 'SuperWagie 桌面智能体');
+  pool.seedApp('app-agentwiki', 'AgentWiki 知识库');
+  // Seed active unconsumed frontend credit batch (500,000 credits = ¥5,000 retail) + wallet (¥1,000)
+  pool.seedCreditBatch({ availableUnits: (500_000n * 1_000_000n).toString() });
+  pool.seedWallet({ region: 'cn', availableMinor: '100000' });
+  // Seed an active in-flight hold (2,000 credits) + an API/MCP settled hold from AgentWiki
+  pool.seedSettledHold({
+    appId: 'app-superwagie',
+    status: 'in_flight',
+    authorizedUnits: (2_000n * 1_000_000n).toString(),
+    routeId: 'ali:qwen3.8-max',
+    modelId: 'qwen3.8-max',
+  });
+  pool.seedSettledHold({
+    appId: 'app-agentwiki',
+    settledAt: new Date(Date.now() - 3600_000),
+    settledUnits: (30_000n * 1_000_000n).toString(), // 30,000 credits = ¥300 retail
+    routeId: 'shibo:bid:search',
+    modelId: 'shibo:bid:search',
+    qty: 1500,
+    officialAmount: 55.56,
+  });
+
+  const sdRes = await app.inject({ method: 'GET', url: '/api/admin/suppliers/supply-demand?days=14' });
+  assert.equal(sdRes.statusCode, 200);
+  const sd = sdRes.json();
+  assert.equal(sd.days, 14);
+  assert.equal(sd.dailySeries.length, 14);
+  assert.equal(sd.frontendSummary.inFlight.activeHoldCount, 1);
+  assert.equal(sd.frontendSummary.inFlight.authorizedCredits, 2000);
+  assert.equal(sd.frontendSummary.pendingLiability.unconsumedCredits, 500000);
+  assert.equal(sd.frontendSummary.pendingLiability.walletBalanceCurrency, 1000);
+  assert.equal(sd.frontendSummary.pendingLiability.totalRetailLiabilityCurrency, 6000);
+  assert.ok(sd.backendSupplySummary.totalEquivalentSupplyCurrency > 0);
+  assert.ok(sd.backendSupplySummary.liabilityCoveragePct > 0);
+  assert.ok(sd.appDrivers.some((a) => a.appName === 'AgentWiki 知识库'));
+  assert.ok(sd.appDrivers.some((a) => a.appName === 'SuperWagie 桌面智能体'));
+
+  // Verify projectSupplierReplenishment scenario math (1.0x vs 2.0x growth + lead time trigger)
+  const ocrForecastBase = sd.supplierForecasts.find((s) => s.slug === 'baidu-paddleocr');
+  assert.ok(ocrForecastBase);
+  const proj1x = projectSupplierReplenishment(ocrForecastBase, { growthMultiplier: 1.0, leadTimeDays: 3, targetBufferDays: 30 });
+  const proj2x = projectSupplierReplenishment(ocrForecastBase, { growthMultiplier: 2.0, leadTimeDays: 3, targetBufferDays: 30 });
+  assert.equal(proj1x.forecastPoints.length, 14);
+  assert.ok(proj2x.projectedDailyBurn > proj1x.projectedDailyBurn);
+  assert.ok(proj2x.daysToCritical < proj1x.daysToCritical);
+  assert.ok(proj2x.recommendedTopupQuota > proj1x.recommendedTopupQuota);
+  assert.ok(proj2x.recommendedTopupCashCurrency > 0);
+
   // 7. SSR rendering of /admin/suppliers must contain zero inline style="..." attributes (strict CSP style-src 'self')
   const ssrHtml = renderPage({
     session: {
@@ -1027,6 +1161,7 @@ test('Fastify 管理端全链路：LLM vs API/MCP 分类隔离、OCR 账本核�
   }, new URL('https://unihub.quukk.com/admin/suppliers'));
 
   assert.match(ssrHtml, /供货商额度与充值/);
+  assert.match(ssrHtml, /前端消耗 vs 后端供应/);
   assert.match(ssrHtml, /LLM 模型供应商/);
   assert.match(ssrHtml, /API 与 MCP 供应商/);
   assert.match(ssrHtml, /ffdeml@gmail\.com/);
@@ -1064,6 +1199,17 @@ test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、
   const pool = createSupplierMemoryPool();
   const operatorId = randomUUID();
   pool.seedUser(operatorId, 'NeoMei', 'neomei@quukk.com');
+  pool.seedApp('app-superwagie', 'SuperWagie');
+  pool.seedCreditBatch({ availableUnits: (200_000n * 1_000_000n).toString() });
+  pool.seedSettledHold({
+    appId: 'app-superwagie',
+    settledAt: new Date(Date.now() - 3600_000),
+    settledUnits: (15_000n * 1_000_000n).toString(),
+    routeId: 'baidu:PaddleOCR-VL-1.6',
+    modelId: 'PaddleOCR-VL-1.6',
+    qty: 2500,
+    officialAmount: 75,
+  });
   const sessionPayload = {
     csrf: 'browser-op-csrf',
     region: 'cn',
@@ -1182,6 +1328,29 @@ test('真实 Chromium + 严格 CSP 端到端回归：双分区供应商切换、
   await dialog.getByRole('button', { name: '确认入账并重算水位' }).click();
   await page.locator('[role="status"]', { hasText: '已入账并更新' }).waitFor({ state: 'visible' });
   assert.match(await ocrCard.textContent(), /20,000 页/);
+
+  // Trigger sync-all so Baidu OCR burn24h (2,500 pages/day) populates and activates dynamic forecast curve!
+  await page.getByRole('button', { name: '立即全量巡检' }).click();
+  await page.locator('[role="status"]', { hasText: '已完成全量巡检' }).waitFor({ state: 'visible' });
+
+  // Verify Dynamic Supply-Demand Forecast Panel & SVG Dual-Zone Chart render with zero CSP violations
+  const forecastPanel = page.locator('section[aria-label="前端消耗与后端供应动态预测"]');
+  await forecastPanel.waitFor({ state: 'visible' });
+  await forecastPanel.locator('svg[aria-label="前后端供需历史与未来14天补货推演图"]').waitFor({ state: 'visible' });
+
+  // Simulate 2.0x frontend traffic growth and focus Baidu OCR single-supplier native curve
+  await forecastPanel.getByRole('button', { name: '2.0x' }).click();
+  assert.match(await forecastPanel.textContent(), /2\.0x \(\+100%\)/);
+  await forecastPanel.locator('.sup-fc-plan-row', { hasText: '百度飞桨 AI Studio' }).getByRole('button', { name: /百度飞桨 AI Studio/ }).click();
+  assert.match(await forecastPanel.textContent(), /原生单位：页/);
+
+  // Click 1-click recommended replenishment button and verify modal pre-fills recommended quota
+  await forecastPanel.locator('.sup-fc-plan-row', { hasText: '百度飞桨 AI Studio' }).getByRole('button', { name: '按建议补货' }).click();
+  const prefilledDialog = page.getByRole('dialog', { name: '登记供货商充值或校准' });
+  await prefilledDialog.waitFor({ state: 'visible' });
+  const prefilledVal = await prefilledDialog.locator('input[type="number"]').first().inputValue();
+  assert.ok(Number(prefilledVal) > 50000, `Expected prefilled recommended quota > 50000, got ${prefilledVal}`);
+  await prefilledDialog.getByRole('button', { name: '取消' }).click();
 
   // Open trend & config modal (renders SVG trend line without CSP inline style violations)
   await ocrCard.getByRole('button', { name: '配置与趋势' }).click();

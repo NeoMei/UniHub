@@ -8,6 +8,7 @@ import {
   listSupplierSnapshots,
   listSupplierTopups,
   readSuppliersDashboard,
+  readSupplyDemandForecast,
   recordSupplierTopup,
   runSupplierMonitoringCycle,
   sendTestSupplierAlertEmail,
@@ -36,6 +37,21 @@ export function registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOp
     reply.header('cache-control', 'no-store');
     try {
       return await readSuppliersDashboard(pool, { region, currency });
+    } catch (error) {
+      return sendBillingError(reply, error);
+    }
+  });
+
+  app.get('/api/admin/suppliers/supply-demand', auth, async (request, reply) => {
+    if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
+    reply.header('cache-control', 'no-store');
+    try {
+      return await readSupplyDemandForecast(pool, {
+        region,
+        currency,
+        days: request.query?.days,
+        fxRates,
+      });
     } catch (error) {
       return sendBillingError(reply, error);
     }
