@@ -1794,20 +1794,46 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   await cropDialog.waitFor({ state: 'visible' });
   await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
 
-  // Verify zero inline styles exist anywhere in the DOM while crop modal is open
-  const inlineStyleCount = await page.evaluate(() => document.querySelectorAll('[style]').length);
-  assert.equal(inlineStyleCount, 0);
+  // Verify initial zoom is 100% and zero inline styles exist anywhere in the DOM
+  const zoomBadge = cropDialog.getByTestId('qr-crop-zoom-value');
+  assert.equal(await zoomBadge.textContent(), '100%');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
 
-  // Test interactive pointer drag on crop stage canvas (drag inside crop box + resize)
+  // Test 1-click "放大选区" zoom-to-selection + mouse wheel zoom + pan tool!
+  await cropDialog.getByRole('button', { name: '放大选区' }).click();
+  const focusZoomPct = parseInt((await zoomBadge.textContent()).replace('%', ''), 10);
+  assert.ok(focusZoomPct >= 180, `expected focus zoom >= 180%, got ${focusZoomPct}%`);
+
   const stageCanvas = cropDialog.getByTestId('qr-crop-stage');
   const stageBox = await stageCanvas.boundingBox();
   assert.ok(stageBox);
+
+  // Mouse wheel zoom-in directly over the stage canvas
+  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+  await page.mouse.wheel(0, -250);
+  const wheelZoomPct = parseInt((await zoomBadge.textContent()).replace('%', ''), 10);
+  assert.ok(wheelZoomPct > focusZoomPct, `expected wheel zoom > ${focusZoomPct}%, got ${wheelZoomPct}%`);
+
+  // Toggle "平移底图" hand mode -> dragging pans the base image without modifying the 702x702 crop pixels!
+  await cropDialog.getByRole('button', { name: '平移底图' }).click();
+  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(stageBox.x + stageBox.width / 2 + 40, stageBox.y + stageBox.height / 2 + 30, { steps: 4 });
+  await page.mouse.up();
+  await cropDialog.getByText('选区像素：702 × 702 px').waitFor({ state: 'visible' });
+
+  // Verify zero inline styles even while zoomed & panned
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+
+  // Reset zoom to 100% and test interactive crop drag + 1:1 square toggle + 90-degree rotation round-trip
+  await cropDialog.getByRole('button', { name: '复位 100%' }).click();
+  assert.equal(await zoomBadge.textContent(), '100%');
+
   await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
   await page.mouse.down();
   await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2 + 25, { steps: 4 });
   await page.mouse.up();
 
-  // Test 1:1 square toggle and 90-degree rotation round-trip
   await cropDialog.getByRole('button', { name: '1:1 正方形' }).click();
   await cropDialog.getByRole('button', { name: '向右旋转 90 度' }).click();
   await cropDialog.getByRole('button', { name: '向左旋转 90 度' }).click();
