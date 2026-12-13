@@ -1,4 +1,10 @@
 import { QrCode } from './qrcodegen.js';
+import {
+  buildPosterBrandHeaderMarkup,
+  resolvePosterBrand,
+} from './productBrandMarks.js';
+
+export { resolvePosterBrand };
 
 export const DEFAULT_QR_TEMPLATE_ID = 'celadon';
 export const QR_TEMPLATE_STORAGE_KEY = 'unihub.partner.qrTemplateId';
@@ -152,39 +158,23 @@ export function clampPosterText(value, maxChars) {
 }
 
 export function resolvePosterCopy(targetApp) {
-  if (!targetApp) {
+  const brand = resolvePosterBrand(targetApp);
+  if (!targetApp || brand.key === 'unihub') {
     return {
       badge: '官方伙伴邀请',
-      headline: '一个账号，畅享归一全生态 AI',
-      subtitle: '统一身份认证 · 共享钱包 · 多端产品无缝互通',
+      headline: brand.defaultHeadline,
+      subtitle: brand.defaultSubtitle,
     };
   }
+  if (brand.defaultHeadline && brand.defaultSubtitle) {
+    return {
+      badge: '官方伙伴邀请',
+      headline: brand.defaultHeadline,
+      subtitle: brand.defaultSubtitle,
+    };
+  }
+
   const rawName = String(targetApp.name || '').trim();
-  const lower = rawName.toLowerCase();
-  const badge = clampPosterText(rawName || '专属邀请', 12);
-
-  if (lower.includes('superwagie')) {
-    return {
-      badge,
-      headline: 'SuperWagie 全栈智能体工作台',
-      subtitle: '原生集成前沿大模型 · 扫码注册开箱即用',
-    };
-  }
-  if (lower.includes('agentwiki')) {
-    return {
-      badge,
-      headline: 'AgentWiki 活体团队知识库',
-      subtitle: '代码与文档双向同步 · AI 驱动知识沉淀',
-    };
-  }
-  if (lower.includes('router') || rawName.includes('万流')) {
-    return {
-      badge,
-      headline: clampPosterText(`${rawName} 统一模型网关`, 18),
-      subtitle: '多路由高可用负载均衡 · 扫码注册即刻接入',
-    };
-  }
-
   const headline = Array.from(rawName).length <= 12
     ? `${rawName} 专属注册邀请`
     : clampPosterText(rawName, 17);
@@ -193,7 +183,11 @@ export function resolvePosterCopy(targetApp) {
     ? clampPosterText(rawDesc, 24)
     : '扫码首次注册自动绑定专属权益 · 全生态互通';
 
-  return { badge, headline, subtitle };
+  return {
+    badge: '官方伙伴邀请',
+    headline,
+    subtitle,
+  };
 }
 
 // --- SVG Path Geometry Primitives ---
@@ -809,6 +803,7 @@ export function buildShareExportSvg({
   showInviter = true,
   avatarDataUrl = null,
   includeSvgAvatarTag = false,
+  includeSvgLogoTag = true,
   uid = 'exp',
 }) {
   const tpl = getArtisticTemplateById(templateId);
@@ -839,7 +834,14 @@ export function buildShareExportSvg({
         }
       : null;
 
-    return { svgMarkup, fmt, tpl, avatarDrawRect };
+    return {
+      svgMarkup,
+      fmt,
+      tpl,
+      avatarDrawRect,
+      logoDrawRect: null,
+      logoDataUrl: null,
+    };
   }
 
   const copy = resolvePosterCopy(targetApp);
@@ -854,18 +856,21 @@ export function buildShareExportSvg({
   const inviterInitial = escapeXml(Array.from(cleanInviter)[0] || 'U');
   const safeInviterLine = cleanInviter ? escapeXml(`来自 ${cleanInviter} 的专属邀请`) : '';
 
-  const brandMark = `<g transform="translate(26, 23)">`
-    + `<path d="M3,3 V11.2 A6.2,6.2 0 0 0 15.4,11.2 V3" fill="none" stroke="#087F8C" stroke-width="4.0" stroke-linecap="round" />`
-    + `<circle cx="9.2" cy="8.0" r="2.9" fill="#29C79C" />`
-    + `<text x="23" y="14.5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="800" fill="${tpl.ink}">UniHub</text>`
-    + `<circle cx="77" cy="9.8" r="1.9" fill="#29C79C" />`
-    + `<text x="83" y="14.5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="800" fill="${tpl.ink}">归一</text>`
-    + `</g>`;
-
   if (fmt.id === 'square') {
     const W = 360;
     const H = 360;
     const scale = fmt.exportW / W;
+    const {
+      brandMarkMarkup: brandMark,
+      logoDrawRect,
+      logoDataUrl,
+    } = buildPosterBrandHeaderMarkup(targetApp, tpl, {
+      x: 26,
+      y: 23,
+      scale,
+      uid,
+      includeSvgLogoTag,
+    });
     const qrBox = 198;
     const qrIn = 182;
     const qrBoxX = (W - qrBox) / 2;
@@ -881,8 +886,8 @@ export function buildShareExportSvg({
       + `<rect x="12" y="12" width="336" height="336" rx="16" fill="none" stroke="${tpl.border}" stroke-width="1.15" />`
       + brandMark
       + `<g transform="translate(334, 23)">`
-      + `<rect x="-92" y="0" width="92" height="21" rx="10.5" fill="${tpl.soft}" stroke="${tpl.border}" stroke-width="0.8" />`
-      + `<text x="-46" y="14.2" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.2" font-weight="700" fill="${tpl.acc}">${badge}</text>`
+      + `<rect x="-92" y="0" width="92" height="22" rx="11" fill="${tpl.soft}" stroke="${tpl.border}" stroke-width="0.8" />`
+      + `<text x="-46" y="14.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.2" font-weight="700" fill="${tpl.acc}">${badge}</text>`
       + `</g>`
       + `<rect x="${qrBoxX}" y="${qrBoxY}" width="${qrBox}" height="${qrBox}" rx="18" fill="${tpl.qrBg}" stroke="${tpl.border}" stroke-width="1.05" />`
       + `<svg x="${qrInX}" y="${qrInY}" width="${qrIn}" height="${qrIn}" viewBox="${-M} ${-M} ${V} ${V}">`
@@ -907,13 +912,31 @@ export function buildShareExportSvg({
         }
       : null;
 
-    return { svgMarkup, fmt, tpl, avatarDrawRect };
+    return {
+      svgMarkup,
+      fmt,
+      tpl,
+      avatarDrawRect,
+      logoDrawRect,
+      logoDataUrl,
+    };
   }
 
   // Default 3:4 Vertical Social Poster (360 x 480 -> 1080 x 1440)
   const W = 360;
   const H = 480;
   const scale = fmt.exportW / W;
+  const {
+    brandMarkMarkup: brandMark,
+    logoDrawRect,
+    logoDataUrl,
+  } = buildPosterBrandHeaderMarkup(targetApp, tpl, {
+    x: 26,
+    y: 24,
+    scale,
+    uid,
+    includeSvgLogoTag,
+  });
   const qrBox = cleanInviter ? 232 : 242;
   const qrIn = qrBox - 18;
   const qrBoxX = (W - qrBox) / 2;
@@ -1001,5 +1024,12 @@ export function buildShareExportSvg({
       }
     : null;
 
-  return { svgMarkup, fmt, tpl, avatarDrawRect };
+  return {
+    svgMarkup,
+    fmt,
+    tpl,
+    avatarDrawRect,
+    logoDrawRect,
+    logoDataUrl,
+  };
 }

@@ -2364,6 +2364,28 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   await partnerTargetGroup.waitFor({ state: 'visible' });
   await partnerTargetGroup.getByRole('radio', { name: 'SuperWagie' }).click();
   await page.getByText('专属分销链接（定向推广：SuperWagie）').waitFor({ state: 'visible' });
+
+  // Verify product-targeted Poster Studio renders product brand logo header (NOT UniHub · 归一) in preview & Canvas PNG export
+  await page.getByRole('button', { name: '定制海报' }).click();
+  await posterDialog.waitFor({ state: 'visible' });
+  const previewStage = posterDialog.getByTestId('poster-studio-preview');
+  const previewText = await previewStage.textContent();
+  assert.match(previewText, /犇马/);
+  assert.match(previewText, /SuperWagie/);
+  assert.doesNotMatch(previewText, /UniHub|归一/);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[style]').length), 0);
+
+  const swPosterDlPromise = page.waitForEvent('download');
+  await posterDialog.getByRole('button', { name: /下载3:4 社交海报/ }).click();
+  const swPosterDl = await swPosterDlPromise;
+  assert.equal(swPosterDl.suggestedFilename(), `unihub-partner-${createdPartner.referral_code}-SuperWagie.png`);
+  const swLogoStats = await sharp(await swPosterDl.path())
+    .extract({ left: 78, top: 72, width: 66, height: 66 })
+    .stats();
+  assert.ok(swLogoStats.channels[0].stdev > 15, 'expected visible SuperWagie logo pixels in top-left poster header');
+  await posterDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await posterDialog.waitFor({ state: 'hidden' });
+
   await partnerTargetGroup.getByRole('radio', { name: '全生态通用链接' }).click();
   await page.getByText('专属分销链接（全生态通用）').waitFor({ state: 'visible' });
 
@@ -2483,4 +2505,138 @@ test('艺术二维码矢量引擎：6 款形状模板 × 3 种导出画幅无内
       assert.equal(meta.height, fmt.exportH);
     }
   }
+});
+
+test('定制推广海报与社群方卡抬头：各产品展示专属品牌 Logo 而非归一，全生态通用展示 UniHub · 归一', async () => {
+  const {
+    buildShareExportSvg,
+    resolvePosterBrand,
+  } = await import('../web/src/lib/artisticQr.js');
+
+  const productCases = [
+    {
+      app: { id: '7fbf453e-8967-402b-93c8-6919483adc4d', name: 'AgentsBB', description: '虾说 · 多 AI 智能体圆桌讨论平台' },
+      expectedKey: 'agentsbb',
+      expectedTokens: ['虾说', 'AgentsBB'],
+      expectRasterLogo: true,
+    },
+    {
+      app: { name: 'SuperWagie', description: '全能 AI Agent 工作台' },
+      expectedKey: 'superwagie',
+      expectedTokens: ['犇马', 'SuperWagie'],
+      expectRasterLogo: true,
+    },
+    {
+      app: { id: 'fae72367-e7b4-433c-a26e-dad7b6a8231f', name: 'AgentWiki' },
+      expectedKey: 'agentwiki',
+      expectedTokens: ['天枢', 'AgentWiki'],
+      expectRasterLogo: false,
+    },
+    {
+      app: { id: 'd5d870f8-71d9-4195-8ec6-42f56cb11082', name: 'Knowisp', description: '灵犀知识库' },
+      expectedKey: 'knowisp',
+      expectedTokens: ['灵犀', 'Knowisp'],
+      expectRasterLogo: false,
+    },
+    {
+      app: { id: '2bb25304-cd2a-48a8-9a98-2671adcd53be', name: '估界·招投标商机雷达' },
+      expectedKey: 'tender-radar',
+      expectedTokens: ['估界', 'Tender Radar'],
+      expectRasterLogo: false,
+    },
+    {
+      app: { id: 'a31542d1-3f55-4b1c-b8ad-22b714bd0e24', name: '通用招投标信息查询' },
+      expectedKey: 'biddinginfo',
+      expectedTokens: ['标讯雷达', 'BiddingInfo'],
+      expectRasterLogo: false,
+    },
+    {
+      app: { id: 'b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab', name: 'LLMRouter' },
+      expectedKey: 'llmrouter',
+      expectedTokens: ['万流', 'LLMRouter'],
+      expectRasterLogo: false,
+    },
+    {
+      app: { id: 'c8d4e520-7a1b-4c9f-8e34-6b2d91f428cd', name: 'APIRouter', description: '通过归一统一密钥安全代调商业数据 API' },
+      expectedKey: 'apirouter',
+      expectedTokens: ['百源', 'APIRouter'],
+      expectRasterLogo: false,
+    },
+    {
+      app: { name: 'XuanGene', description: '璇玑多智能体工作流' },
+      expectedKey: 'xuangene',
+      expectedTokens: ['璇玑', 'XuanGene'],
+      expectRasterLogo: false,
+    },
+    {
+      app: { name: 'DocFlow <AI>', description: '企业智能文档解析 & 归一接入' },
+      expectedKey: 'custom',
+      expectedTokens: ['DocFlow &lt;AI&gt;'],
+      expectRasterLogo: false,
+    },
+  ];
+
+  for (const tc of productCases) {
+    const resolved = resolvePosterBrand(tc.app);
+    assert.equal(resolved.key, tc.expectedKey);
+
+    for (const formatId of ['poster', 'square']) {
+      const { svgMarkup, logoDrawRect, logoDataUrl } = buildShareExportSvg({
+        value: 'https://unihub.quukk.com/r/XXKKW7GG?app=test',
+        templateId: 'celadon',
+        formatId,
+        referralCode: 'XXKKW7GG',
+        targetApp: tc.app,
+        inviterName: 'NeoMei',
+        showInviter: true,
+        includeSvgLogoTag: true,
+      });
+
+      assert.doesNotMatch(svgMarkup, /\bstyle=/i);
+      assert.doesNotMatch(svgMarkup, />UniHub<\/text>/);
+      assert.doesNotMatch(svgMarkup, />归一<\/text>/);
+      for (const token of tc.expectedTokens) {
+        assert.ok(svgMarkup.includes(token), `expected ${tc.expectedKey} (${formatId}) SVG to contain "${token}"`);
+      }
+
+      if (tc.expectRasterLogo) {
+        assert.ok(logoDataUrl?.startsWith('data:image/png;base64,'));
+        assert.deepEqual(logoDrawRect, {
+          x: 78,
+          y: formatId === 'poster' ? 72 : 69,
+          w: 66,
+          h: 66,
+        });
+      } else {
+        assert.equal(logoDataUrl, null);
+        assert.equal(logoDrawRect, null);
+      }
+
+      // Verify top-left logo box actually renders visible, non-uniform brand mark pixels
+      const pngBuf = await sharp(Buffer.from(svgMarkup)).png().toBuffer();
+      const logoStats = await sharp(pngBuf)
+        .extract({ left: 78, top: formatId === 'poster' ? 72 : 69, width: 66, height: 66 })
+        .stats();
+      const maxChannelStdev = Math.max(
+        logoStats.channels[0].stdev,
+        logoStats.channels[1].stdev,
+        logoStats.channels[2].stdev,
+      );
+      assert.ok(
+        maxChannelStdev > 12,
+        `expected non-uniform brand logo pixels for ${tc.expectedKey} (${formatId}), got stdev=${maxChannelStdev}`,
+      );
+    }
+  }
+
+  // Ecosystem-wide (targetApp = null) keeps UniHub · 归一 masthead
+  const ecosystem = buildShareExportSvg({
+    value: 'https://unihub.quukk.com/r/XXKKW7GG',
+    templateId: 'celadon',
+    formatId: 'poster',
+    referralCode: 'XXKKW7GG',
+    targetApp: null,
+  });
+  assert.match(ecosystem.svgMarkup, />UniHub<\/text>/);
+  assert.match(ecosystem.svgMarkup, />归一<\/text>/);
 });

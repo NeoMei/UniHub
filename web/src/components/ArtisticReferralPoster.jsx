@@ -41,7 +41,7 @@ export async function exportReferralSharePng({
 }) {
   if (!referralCode || !value) return false;
 
-  const { svgMarkup, fmt, avatarDrawRect } = buildShareExportSvg({
+  const { svgMarkup, fmt, avatarDrawRect, logoDrawRect, logoDataUrl } = buildShareExportSvg({
     value,
     templateId,
     formatId,
@@ -52,14 +52,19 @@ export async function exportReferralSharePng({
     showInviter,
     avatarDataUrl,
     includeSvgAvatarTag: false,
+    includeSvgLogoTag: false,
     uid: 'export',
   });
 
   const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
   let baseImg;
+  let logoImg = null;
   let avatarImg = null;
   try {
     baseImg = await loadImageFromDataUrl(svgDataUrl);
+    if (logoDataUrl && logoDrawRect) {
+      logoImg = await loadImageFromDataUrl(logoDataUrl);
+    }
     if (avatarDataUrl && avatarDrawRect) {
       avatarImg = await loadImageFromDataUrl(avatarDataUrl);
     }
@@ -74,6 +79,10 @@ export async function exportReferralSharePng({
   if (!ctx) return false;
 
   ctx.drawImage(baseImg, 0, 0, fmt.exportW, fmt.exportH);
+
+  if (logoImg && logoDrawRect) {
+    ctx.drawImage(logoImg, logoDrawRect.x, logoDrawRect.y, logoDrawRect.w, logoDrawRect.h);
+  }
 
   if (avatarImg && avatarDrawRect) {
     ctx.save();
