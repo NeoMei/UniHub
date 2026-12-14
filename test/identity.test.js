@@ -478,13 +478,17 @@ test('device login returns to consent, binds the payer and issues one bearer und
   assert.deepEqual(stored.access_token_hash, createHash('sha256').update(accessToken).digest());
   assert.equal(stored.app_id, appId);
   assert.deepEqual((await bearer(accessToken)).json(), {
-    user: session.user, provider: { id: 'superwagie', name: 'SuperWagie' }, accountId: enterprise, accessTier: 'paid', usageMode: 'paid', expiresAt,
+    user: session.user, provider: { id: 'superwagie', name: 'SuperWagie' },
+    accountId: enterprise, accountKind: 'enterprise', accountName: 'Finance', memberRole: 'owner',
+    accessTier: 'paid', usageMode: 'paid', expiresAt,
   });
   assert.equal((await change(app, session, 'PUT', '/api/accounts/' + enterprise + '/members/' + session.user.id, {
     role: 'owner', canRecharge: true, canPurchase: true, hasSeat: true, accessTier: 'free',
   })).statusCode, 204);
   assert.deepEqual((await bearer(accessToken)).json(), {
-    user: session.user, provider: { id: 'superwagie', name: 'SuperWagie' }, accountId: enterprise, accessTier: 'free', usageMode: 'included', expiresAt,
+    user: session.user, provider: { id: 'superwagie', name: 'SuperWagie' },
+    accountId: enterprise, accountKind: 'enterprise', accountName: 'Finance', memberRole: 'owner',
+    accessTier: 'free', usageMode: 'included', expiresAt,
   });
   const store = await bearer(accessToken, '/api/device/store');
   assert.equal(store.json().account.accessTier, 'free');
@@ -997,4 +1001,124 @@ test('企业分组隔离成员归属、保留企业权限并随成员离开清�
     await writer.query('COMMIT');
     assert.equal((await queued).statusCode, 403);
   } finally { await writer.query('ROLLBACK'); writer.release(); }
+});
+
+test('device session exposes memberRole and device enterprise groups enforces role-scoped directory access', async t => {
+  const { app, pool, login, session: owner, begin, approve, poll, bearer } = await deviceFixture(t);
+  const admin = await signIn({ app, login }, 'admin');
+  const member = await signIn({ app, login }, 'member');
+  const enterprise = (await change(app, owner, 'POST', '/api/accounts/enterprises', { name: '灵犀科技' })).json().accountId;
+  const otherEnterprise = (await change(app, owner, 'POST', '/api/accounts/enterprises', { name: '兄弟公司' })).json().accountId;
+
+  const setRole = (actor, role) => change(app, owner, 'PUT', '/api/accounts/' + enterprise + '/members/' + actor.user.id,
+    { role, canRecharge: false, canPurchase: false, hasSeat: false });
+  assert.equal((await setRole(admin, 'admin')).statusCode, 204);
+  assert.equal((await setRole(member, 'member')).statusCode, 204);
+
+  const groupsBase = '/api/accounts/' + enterprise + '/groups';
+  const makeGroup = (name, parentId, base = groupsBase) => change(app, owner, 'POST', base, { name, parentId });
+  const rd = (await makeGroup('研发部')).json();
+  const sales = (await makeGroup('市场部')).json();
+  const aiTeam = (await makeGroup('AI 组', rd.id)).json();
+  await makeGroup('外部部门', undefined, '/api/accounts/' + otherEnterprise + '/groups');
+  assert.equal((await change(app, owner, 'PUT', groupsBase + '/' + aiTeam.id + '/members/' + member.user.id)).statusCode, 204);
+  assert.equal((await change(app, owner, 'PUT', groupsBase + '/' + sales.id + '/members/' + admin.user.id)).statusCode, 204);
+
+  async function issueFor(actorSession, accountId) {
+    const device = await begin();
+    const path = new URL(device.verificationUrl).pathname;
+    const review = await change(app, actorSession, 'POST', path, {
+      userCode: device.userCode, accountId, decision: 'review',
+    });
+    assert.equal(review.statusCode, 200, review.body);
+    const approved = await change(app, actorSession, 'POST', path, {
+      userCode: device.userCode, accountId, decision: 'approve', payerConfirmation: payerConfirmation(review),
+    });
+    assert.equal(approved.statusCode, 200, approved.body);
+    await pool.query('UPDATE device_authorizations SET next_poll_at = NULL');
+    const exchanged = await poll(device);
+    assert.equal(exchanged.statusCode, 200, exchanged.body);
+    return exchanged.json().accessToken;
+  }
+
+  // Personal account token: memberRole is null and enterprise groups returns 403 enterprise_unavailable
+  const personalToken = await issueFor(owner, owner.activeAccountId);
+  const personalSession = (await bearer(personalToken)).json();
+  assert.equal(personalSession.accountKind, 'personal');
+  assert.equal(personalSession.accountName, '个人账户');
+  assert.equal(personalSession.memberRole, null);
+  const personalGroups = await bearer(personalToken, '/api/device/enterprise/groups');
+  assert.equal(personalGroups.statusCode, 403);
+  assert.deepEqual(personalGroups.json(), { error: 'enterprise_unavailable' });
+
+  // Unauthenticated access returns 401
+  assert.equal((await app.inject('/api/device/enterprise/groups')).statusCode, 401);
+
+  // Owner & admin get full enterprise tree, memberIds, and members with roles (no email/phone)
+  const ownerToken = await issueFor(owner, enterprise);
+  const adminToken = await issueFor(admin, enterprise);
+  const memberToken = await issueFor(member, enterprise);
+
+  assert.equal((await bearer(ownerToken)).json().memberRole, 'owner');
+  assert.equal((await bearer(ownerToken)).json().accountKind, 'enterprise');
+  assert.equal((await bearer(ownerToken)).json().accountName, '灵犀科技');
+  assert.equal((await bearer(adminToken)).json().memberRole, 'admin');
+  assert.equal((await bearer(memberToken)).json().memberRole, 'member');
+
+  const adminDirRes = await bearer(adminToken, '/api/device/enterprise/groups');
+  assert.equal(adminDirRes.statusCode, 200, adminDirRes.body);
+  assert.equal(adminDirRes.headers['cache-control'], 'private, no-store');
+  const adminDir = adminDirRes.json();
+  assert.equal(adminDir.accountId, enterprise);
+  assert.equal(adminDir.accountName, '灵犀科技');
+  assert.equal(adminDir.memberRole, 'admin');
+  assert.equal(adminDir.canManage, true);
+  assert.deepEqual(
+    adminDir.groups.map(g => ({ id: g.id, name: g.name, parentId: g.parentId, memberIds: g.memberIds })).sort((a, b) => a.id.localeCompare(b.id)),
+    [
+      { id: aiTeam.id, name: 'AI 组', parentId: rd.id, memberIds: [member.user.id] },
+      { id: sales.id, name: '市场部', parentId: null, memberIds: [admin.user.id] },
+      { id: rd.id, name: '研发部', parentId: null, memberIds: [] },
+    ].sort((a, b) => a.id.localeCompare(b.id)),
+  );
+  assert.equal(adminDir.members.length, 3);
+  assert.deepEqual(
+    adminDir.members.map(m => ({ id: m.id, role: m.role })).sort((a, b) => a.id.localeCompare(b.id)),
+    [
+      { id: owner.user.id, role: 'owner' },
+      { id: admin.user.id, role: 'admin' },
+      { id: member.user.id, role: 'member' },
+    ].sort((a, b) => a.id.localeCompare(b.id)),
+  );
+  assert.ok(adminDir.members.every(m => !Object.hasOwn(m, 'email') && !Object.hasOwn(m, 'phone')));
+
+  // Regular member only sees joined groups + ancestor chain up to top-level department; no memberIds, no members, no unrelated departments
+  const memberDirRes = await bearer(memberToken, '/api/device/enterprise/groups');
+  assert.equal(memberDirRes.statusCode, 200, memberDirRes.body);
+  const memberDir = memberDirRes.json();
+  assert.equal(memberDir.accountId, enterprise);
+  assert.equal(memberDir.accountName, '灵犀科技');
+  assert.equal(memberDir.memberRole, 'member');
+  assert.equal(memberDir.canManage, false);
+  assert.equal(Object.hasOwn(memberDir, 'members'), false);
+  assert.deepEqual(
+    [...memberDir.groups].sort((a, b) => a.id.localeCompare(b.id)),
+    [
+      { id: aiTeam.id, name: 'AI 组', parentId: rd.id, joined: true },
+      { id: rd.id, name: '研发部', parentId: null, joined: false },
+    ].sort((a, b) => a.id.localeCompare(b.id)),
+  );
+
+  // Demoting admin -> member immediately takes effect on both /api/device/session and /api/device/enterprise/groups
+  assert.equal((await setRole(admin, 'member')).statusCode, 204);
+  assert.equal((await bearer(adminToken)).json().memberRole, 'member');
+  const demotedDir = (await bearer(adminToken, '/api/device/enterprise/groups')).json();
+  assert.equal(demotedDir.canManage, false);
+  assert.equal(demotedDir.memberRole, 'member');
+  assert.equal(Object.hasOwn(demotedDir, 'members'), false);
+  assert.deepEqual(demotedDir.groups, [{ id: sales.id, name: '市场部', parentId: null, joined: true }]);
+
+  // Removing member from enterprise revokes device grant access
+  assert.equal((await change(app, owner, 'DELETE', '/api/accounts/' + enterprise + '/members/' + member.user.id)).statusCode, 204);
+  assert.equal((await bearer(memberToken, '/api/device/enterprise/groups')).statusCode, 401);
 });

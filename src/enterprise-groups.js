@@ -3,7 +3,7 @@ import { isUuid, transaction } from './database.js';
 
 const missingGroup = { error: 'group_not_found' };
 
-async function readDirectory(db, accountId, userId, canManage) {
+async function readDirectory(db, accountId, userId, canManage, { includeMemberRole = false } = {}) {
   if (!canManage) {
     const { rows: groups } = await db.query(`
       WITH RECURSIVE visible(id, parent_id) AS (
@@ -24,8 +24,9 @@ async function readDirectory(db, accountId, userId, canManage) {
       ARRAY(SELECT m.user_id FROM enterprise_group_members m
             WHERE m.account_id = g.account_id AND m.group_id = g.id ORDER BY m.user_id) AS "memberIds"
     FROM enterprise_groups g WHERE g.account_id = $1 ORDER BY g.name, g.id`, [accountId]);
+  const memberCols = includeMemberRole ? 'u.id, u.name, m.role' : 'u.id, u.name';
   const { rows: members } = await db.query(`
-    SELECT u.id, u.name FROM enterprise_members m JOIN users u ON u.id = m.user_id
+    SELECT ${memberCols} FROM enterprise_members m JOIN users u ON u.id = m.user_id
     WHERE m.account_id = $1 ORDER BY u.name, u.id`, [accountId]);
   return { groups, members, canManage };
 }
@@ -154,4 +155,32 @@ export function registerEnterpriseGroups(app, pool, auth, write, isPlatformOpera
       return [204];
     }));
   }
+}
+
+export function registerDeviceEnterpriseGroups(app, pool, deviceAuth) {
+  app.get('/api/device/enterprise/groups', deviceAuth, async (request, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    const { accountId, userId } = request.deviceGrant;
+    const [status, body] = await transaction(pool, async db => {
+      const account = await db.query(
+        `SELECT id, name FROM accounts WHERE id = $1 AND kind = 'enterprise' FOR SHARE`,
+        [accountId],
+      );
+      if (!account.rowCount) return [403, { error: 'enterprise_unavailable' }];
+      const { rows: [actor] } = await db.query(
+        `SELECT role FROM enterprise_members WHERE account_id = $1 AND user_id = $2 FOR SHARE`,
+        [accountId, userId],
+      );
+      if (!actor) return [403, { error: 'account_forbidden' }];
+      const canManage = ['owner', 'admin'].includes(actor.role);
+      const directory = await readDirectory(db, accountId, userId, canManage, { includeMemberRole: true });
+      return [200, {
+        accountId,
+        accountName: account.rows[0].name ?? '',
+        memberRole: actor.role,
+        ...directory,
+      }];
+    });
+    return reply.code(status).send(body);
+  });
 }

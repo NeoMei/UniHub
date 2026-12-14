@@ -9,7 +9,7 @@ import { registerAdminEnterprises } from './admin-enterprises.js';
 import { registerAccountContacts } from './account-contacts.js';
 import { registerSharedProfile } from './shared-profile.js';
 import { registerDeviceAccountActivity } from './device-account-activity.js';
-import { registerEnterpriseGroups } from './enterprise-groups.js';
+import { registerDeviceEnterpriseGroups, registerEnterpriseGroups } from './enterprise-groups.js';
 import { accountContext, listPublicApps, portalSession, registerAccountRoutes } from './accounts.js';
 import {
   appHandoffPath,
@@ -240,6 +240,7 @@ export async function buildApp({
   registerAccountRoutes(app, pool, auth, write, portalOptions);
   registerAdminEnterprises(app, pool, auth, write, isPlatformOperator);
   registerEnterpriseGroups(app, pool, auth, write, isPlatformOperator);
+  registerDeviceEnterpriseGroups(app, pool, deviceBearer);
   registerAppRoutes(app, pool, auth, write, isPlatformOperator, {
     protectedAppIds: allowedNativeAppIds,
     onRevokeModelKeys: (keyIds) => Promise.all(

@@ -87,7 +87,8 @@
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| `GET` | `/api/device/session` | `Device Bearer` | 返回 `user`、`accountId`、`accessTier`、`usageMode`、`provider`、`expiresAt` |
+| `GET` | `/api/device/session` | `Device Bearer` | 返回 `user`、`accountId`、`accountKind`（`personal`/`enterprise`）、`accountName`、`memberRole`（`owner`/`admin`/`member` 或 `null`）、`accessTier`、`usageMode`、`provider`、`expiresAt` |
+| `GET` | `/api/device/enterprise/groups` | `Device Bearer` | 读取当前设备令牌绑定企业账户的组织分组树与成员归属：`owner`/`admin`（`canManage: true`）返回全量 `groups`（含 `memberIds`）与 `members`（`{ id, name, role }`）；普通 `member`（`canManage: false`）仅返回本人已加入分组及其向上祖先链（含 `joined`，不暴露 `memberIds` 与其他成员）；个人账户返回 `403 enterprise_unavailable` |
 | `POST` | `/api/device/exchange` | `Device Bearer`（跨应用限流 30/分） | 同会话换取指定 `nativeAppIds` 白名单内目标 `appId` 的独立设备令牌（若当前令牌已属于该 `appId`，原样返回且 `exchanged: false`） |
 | `POST` | `/api/device/logout` | `Device Bearer` | 吊销当前设备令牌（HTTP 204） |
 | `GET` | `/api/device/store` | `Device Bearer` | 拉取商品目录、钱包、积分、订阅、订单、可用扫码渠道与充值单 |
