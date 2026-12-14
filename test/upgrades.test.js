@@ -704,3 +704,41 @@ test('portal upgrades and new renewal commitments require a current subscription
   assert.equal(await wallet(), before);
   assert.equal((await ctx.req(buyer, 'GET', '/api/billing/orders')).json().orders.length, 1);
 });
+
+test('reconciliation detects unmatched orders even when wallet and credit ledgers balance', async t => {
+  const ctx = await fixture(t);
+  const op = await ctx.signIn('operator');
+  const user = await ctx.signIn('order-audit');
+  const { app } = await seedDocFlow(ctx.pool, { operatorUserId: op.user.id, region: 'cn', currency: 'CNY' });
+  await ctx.topUp(user, 20000, 'funds-audit');
+  const sale = await ctx.req(user, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'standard_monthly' });
+  assert.equal(sale.statusCode, 201, sale.body);
+  const inspect = async () => {
+    const res = await ctx.req(op, 'GET', '/api/admin/billing/reconciliation');
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json();
+  };
+  assert.equal((await inspect()).ok, true);
+  const { rows: [copy] } = await ctx.pool.query(`INSERT INTO commerce_orders (
+    id,order_no,account_id,buyer_user_id,app_id,order_type,commerce_version_id,card_tier_id,
+    quantity,region,currency,paid_minor,snapshot_json,status)
+    SELECT gen_random_uuid(), 'missing', account_id,buyer_user_id,app_id,order_type,
+      commerce_version_id,card_tier_id,quantity,region,currency,paid_minor,snapshot_json,'fulfilled'
+    FROM commerce_orders WHERE id=$1 RETURNING id`, [sale.json().order.id]);
+  const report = await inspect();
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.cashMismatches, []);
+  assert.deepEqual(report.batchMismatches, []);
+  assert.deepEqual(report.orderMismatches, [{
+    accountId: user.activeAccountId, orderId: copy.id, currency: 'CNY', entryType: 'purchase',
+    expectedMinor: '-5900', ledgerMinor: '0', ledgerCount: 0,
+  }]);
+  await ctx.pool.query('UPDATE commerce_orders SET paid_minor=0 WHERE id=$1', [copy.id]);
+  assert.equal((await inspect()).ok, true);
+  await ctx.pool.query('UPDATE payment_orders SET amount_minor=amount_minor+1 WHERE account_id=$1', [user.activeAccountId]);
+  const [mismatch] = (await inspect()).orderMismatches;
+  assert.equal(mismatch.entryType, 'recharge');
+  assert.equal(mismatch.expectedMinor, '20001');
+  assert.equal(mismatch.ledgerMinor, '20000');
+  assert.equal(mismatch.ledgerCount, 1);
+});

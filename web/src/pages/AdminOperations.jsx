@@ -128,11 +128,11 @@ function waiting(resource) {
 
 function balanceResult(resource) {
   const result = resource.data;
-  if (typeof result?.ok !== 'boolean') return { value: waiting(resource), detail: '现金流水与钱包、积分流水与批次余额' };
+  if (typeof result?.ok !== 'boolean') return { value: waiting(resource), detail: '订单与现金流水、钱包与积分余额' };
   return {
     value: result.ok ? '守恒一致' : '异常待核', tone: result.ok ? 'good' : 'warn',
     detail: result.ok ? `已核对 ${result.walletCount} 个钱包 · ${formatDateTime(result.checkedAt)}`
-      : `现金差异 ${result.cashMismatches.length} 条 · 积分批次差异 ${result.batchMismatches.length} 条`,
+      : `订单 ${result.orderMismatches?.length ?? 0} · 现金 ${result.cashMismatches.length} · 积分 ${result.batchMismatches.length} · 分佣 ${result.affiliateMismatches?.length ?? 0}`,
   };
 }
 
@@ -192,7 +192,7 @@ function Overview({ session, onNavigate }) {
     [affiliate.data?.pendingWithdrawalCount, '分销合伙人提现待打款', '/admin/affiliates'],
     [stats?.reconcilingHoldsCount, '预扣等待网关证据', reconciliationPath],
     [stats?.failedLagoSyncsCount, 'Lago 出账失败', reconciliationPath],
-    [balance.data && balance.data.cashMismatches.length + balance.data.batchMismatches.length + (balance.data.affiliateMismatches?.length ?? 0), '账本差异待核对', reconciliationPath],
+    [balance.data && balance.data.cashMismatches.length + balance.data.batchMismatches.length + (balance.data.orderMismatches?.length ?? 0) + (balance.data.affiliateMismatches?.length ?? 0), '账本差异待核对', reconciliationPath],
   ];
   return <div className="admin-page ops-page">
     <Header title="运营总览" description={`当前部署区 ${session.region} / ${session.currency} · 应用接入、账务巡检与服务状态`}>
@@ -301,6 +301,14 @@ function Reconciliation({ session }) {
         detail={stats && `${stats.pendingLagoCount} 笔待推 · ${stats.failedLagoSyncsCount} 笔失败`} />
     </div>
     {balance.data?.ok === false && <Panel title="守恒异常明细">
+      {balance.data.orderMismatches?.map((row, index) => <div key={`order-${row.orderId}-${index}`} className="ops-row">
+        <div><strong>{row.entryType === 'purchase' ? '商品订单' : '充值单'}</strong> <code>{row.orderId}</code>
+          <p>付款账户 <code>{row.accountId}</code></p></div>
+        <span>{row.expectedMinor == null ? '未匹配到订单' : '应记 ' + formatMoney(row.expectedMinor, row.currency)}
+          {' · '}实际 {formatMoney(row.ledgerMinor, row.currency)}（{row.ledgerCount} 笔流水）</span></div>)}
+      {balance.data.affiliateMismatches?.map(row => <div key={row.partnerId} className="ops-row"><code>{row.partnerId}</code>
+        <span>分佣净额 {formatMoney(row.netPartnerEquityMinor, session.currency)} · 流水净额 {formatMoney(row.ledgerNetMinor, session.currency)}
+          {' · '}待结算 {formatMoney(row.pendingMinor, session.currency)} · 佣金合计 {formatMoney(row.commissionPendingSum, session.currency)}</span></div>)}
       {balance.data.cashMismatches.map(row => <div key={row.accountId} className="ops-row"><code>{row.accountId}</code>
         <span>钱包净额 {formatMoney(row.netWalletMinor, row.currency)} · 流水净额 {formatMoney(row.ledgerNetMinor, row.currency)}</span></div>)}
       {balance.data.batchMismatches.map(row => <div key={row.batchId} className="ops-row"><code>{row.batchId}</code>

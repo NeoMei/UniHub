@@ -29,6 +29,29 @@ export async function runReconciliation(pool, { region, currency }) {
         AND (w.available_minor + w.refund_pending_minor - w.arrears_minor) <> COALESCE(l.net_minor, 0)`,
     [region, currency]);
 
+    // Wallet totals cannot detect a missing order posting or a debit attributed to
+    // the wrong account. Compare original amounts, since returns have separate entries.
+    const { rows: orderMismatches } = await connection.query(`
+      WITH expected AS (
+        SELECT account_id, id AS ref_id, 'commerce_order' AS ref_type, 'purchase' AS entry_type,
+          -paid_minor AS amount
+        FROM commerce_orders WHERE region = $1 AND currency = $2
+        UNION ALL
+        SELECT account_id, id, 'payment_order', 'recharge', amount_minor
+        FROM payment_orders WHERE region = $1 AND currency = $2
+          AND status IN ('succeeded', 'refunded', 'chargeback')
+      ), posted AS (
+        SELECT account_id, ref_id, ref_type, entry_type, sum(delta_minor) AS amount, count(*)::int AS entries
+        FROM cash_ledger_entries WHERE region = $1 AND currency = $2 AND entry_type IN ('purchase', 'recharge')
+        GROUP BY account_id, ref_id, ref_type, entry_type
+      )
+      SELECT account_id AS "accountId", ref_id AS "orderId", entry_type AS "entryType",
+        $2::text AS currency, e.amount::text AS "expectedMinor",
+        COALESCE(p.amount, 0)::text AS "ledgerMinor", COALESCE(p.entries, 0) AS "ledgerCount"
+      FROM expected e FULL JOIN posted p USING (account_id, ref_id, ref_type, entry_type)
+      WHERE e.amount IS NULL OR COALESCE(p.amount, 0) <> e.amount OR p.entries > 1
+      ORDER BY entry_type, ref_id, account_id`, [region, currency]);
+
     const { rows: batchMismatches } = await connection.query(`
       WITH ledger_sums AS (
         SELECT batch_id,
@@ -75,7 +98,8 @@ export async function runReconciliation(pool, { region, currency }) {
     const { affiliateMismatches } = await reconcileAffiliateLedgers(connection, { region, currency });
 
     return {
-      ok: cashMismatches.length === 0 && batchMismatches.length === 0 && affiliateMismatches.length === 0,
+      ok: cashMismatches.length === 0 && orderMismatches.length === 0
+        && batchMismatches.length === 0 && affiliateMismatches.length === 0,
       region,
       currency,
       checkedAt: new Date().toISOString(),
@@ -85,6 +109,7 @@ export async function runReconciliation(pool, { region, currency }) {
       totalArrearsMinor: totals.totalArrearsMinor,
       expiredUnresolvedHolds: expiredHoldsRow.count,
       cashMismatches,
+      orderMismatches,
       batchMismatches,
       affiliateMismatches,
     };
