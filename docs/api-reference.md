@@ -163,10 +163,10 @@
 | `GET` | `/api/wallet/ledger` | `Session` | 查询现金账本流水 |
 | `POST` | `/api/webhooks/payments/:provider` | `Public`（渠道验签） | 微信（V3）、支付宝（RSA2）、Stripe 支付回调入账 |
 | `GET` | `/api/billing/overview` | `Session` | 钱包余额与各应用积分池总览 |
-| `POST` | `/api/billing/checkout` | `Session + CSRF` | 钱包余额结账（余额不足时返回 402 并附带待恢复充值单） |
+| `POST` | `/api/billing/checkout` | `Session + CSRF` | 钱包余额结账。余额不足时返回 402 和待恢复充值单。到账后提交原待购参数及 `resumePaymentOrderId`，仅原发起人可恢复一次，付款单与商品不符时返回 409 |
 | `GET` | `/api/billing/orders` / `/api/billing/orders/:orderId` | `Session` | 查询商品订单与历史快照 |
 | `GET` | `/api/billing/subscriptions` | `Session` | 查询当前付款账户全部应用订阅 |
-| `POST` | `/api/billing/upgrades/quote` / `/api/billing/upgrades` | `Session + CSRF` | 个人套餐升级折算报价与执行 |
+| `POST` | `/api/billing/upgrades/quote` / `/api/billing/upgrades` | `Session + CSRF` | 个人套餐升级折算报价与执行。补款后执行升级时同时传入 `resumePaymentOrderId` 锁定原付款单 |
 | `POST` | `/api/billing/subscriptions/:subscriptionId/seats/expand-quote` / `expand` | `Session + CSRF` | 企业订阅加席位按剩余周期折算报价与执行 |
 | `PUT` / `DELETE` | `/api/billing/subscriptions/:subscriptionId/scheduled-change` | `Session + CSRF` | 预约或取消次周期生效的降档/减席/换期变更 |
 | `PUT` | `/api/billing/subscriptions/:subscriptionId/auto-renew` | `Session + CSRF` | 开关自动续费及更新授权价格上限 |

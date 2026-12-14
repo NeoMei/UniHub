@@ -39,6 +39,7 @@ function walletRecoveryPath(paymentOrderId, handoff) {
 
 function checkoutError(error) {
   const messages = {
+    pending_checkout_changed: '这笔待购订单已处理或已变更，请刷新钱包查看最新状态。',
     membership_required: '该积分包仅供本应用的有效会员购买。',
     membership_tier_too_low: '当前会员档位未达到该积分包的购买门槛。',
     invalid_pack_eligibility: '该积分包的购买条件尚未配置完整，请联系应用运营。',
@@ -76,7 +77,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
 
   const canRecharge = session.activeAccount?.kind !== 'enterprise' || Boolean(session.activeAccount?.canRecharge);
 
-  async function refresh() {
+  async function refresh(paidOrderId = null) {
     const [w, po, l] = await Promise.all([
       apiRequest('/api/wallet'),
       apiRequest('/api/wallet/payment-orders'),
@@ -89,16 +90,20 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
     const paymentOrders = po.data.paymentOrders ?? [];
     setOrders(paymentOrders);
     setLedger(l.data.entries ?? []);
-    const resumable = paymentOrders.find((o) => o.id === requestedPaymentOrderId && o.status === 'pending');
+    const resumable = paymentOrders.find(o => o.id === requestedPaymentOrderId && o.status === 'pending'
+      && (!o.pendingCheckout || o.initiatorUserId === session.user.id));
     setResumableOrder(resumable ?? null);
     if (resumable) {
       setAmountYuan((Number(resumable.amountMinor) / 100).toFixed(2));
       setProvider(resumable.provider);
     }
-    const withPending = paymentOrders.find((o) => o.pendingCheckout && o.status === 'succeeded');
+    const owned = paymentOrders.filter(o => o.pendingCheckout && o.status === 'succeeded'
+      && o.initiatorUserId === session.user.id && o.accountId === session.activeAccountId);
+    const paid = owned.find(o => o.id === paidOrderId);
+    const withPending = paid ?? owned.find(o => o.id === requestedPaymentOrderId) ?? owned[0];
     const nextPending = withPending ? { id: withPending.id, pendingCheckout: withPending.pendingCheckout } : null;
     setPendingOrder(nextPending);
-    return { resumable: resumable ?? null, pending: nextPending };
+    return { resumable: resumable ?? null, pending: paid ?? null };
   }
 
   async function initiatePaymentSession(targetOrder) {
@@ -146,7 +151,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
         const { data } = await apiRequest(`/api/wallet/payment-orders/${checkoutSession.orderId}`);
         if (stopped) return;
         if (data.paymentOrder.status === 'succeeded') {
-          const { pending } = await refresh();
+          const { pending } = await refresh(checkoutSession.orderId);
           if (stopped) return;
           setCheckoutSession(null);
           if (pending?.pendingCheckout && autoCompletedOrderRef.current !== pending.id) {
@@ -213,7 +218,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
         csrf: session.csrf,
         body: { providerTradeNo: `ui-sb-${Date.now()}` },
       });
-      const { pending } = await refresh();
+      const { pending } = await refresh(paymentOrderId);
       if (pending?.pendingCheckout && autoCompletedOrderRef.current !== pending.id) {
         autoCompletedOrderRef.current = pending.id;
         await resumePendingCheckout(pending);
@@ -233,7 +238,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
       const body = pendingCheckout.orderType === 'upgrade'
         ? { appId: pendingCheckout.appId, targetTierId: pendingCheckout.tierId, targetVersionId: pendingCheckout.versionId, autoRenew: pendingCheckout.autoRenew === true }
         : pendingCheckout;
-      await apiRequest(endpoint, { method: 'POST', csrf: session.csrf, body });
+      await apiRequest(endpoint, { method: 'POST', csrf: session.csrf, body: { ...body, resumePaymentOrderId: targetOrder.id } });
       setStatusMsg({ tone: 'info', text: '支付成功，已自动完成购买并提交权益发放！' });
       setPendingOrder(null);
       await refresh();
