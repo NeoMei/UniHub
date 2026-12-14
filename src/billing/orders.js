@@ -473,7 +473,7 @@ export async function processPendingOutbox(pool, { limit = 20, lagoConfig = null
           const handler = outboxHandlers.get(pending.topic);
           if (!handler) throw new Error('outbox_handler_missing');
           const result = await handler(connection, pending.payload_json, { pool, lagoConfig });
-          if (result?.status === 'skipped') {
+          if (result?.status === 'skipped' && !result.terminal) {
             // A disabled integration keeps its durable jobs and retry budget until resumed.
             pausedTopics.push(pending.topic);
             return 'paused';

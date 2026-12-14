@@ -28,13 +28,12 @@ async function allocate(connection, orderId, event, sources, amount) {
 
 export async function applyManualFunds(connection, order) {
   const price = BigInt(order.paid_minor);
-  if (!price) return;
   const { rows } = await connection.query(`
     SELECT id, kind, remaining_minor FROM manual_wallet_balances
     WHERE account_id=$1 AND remaining_minor>0
     ORDER BY (kind='offline'), created_at, id`, [order.account_id]);
   const promo = await allocate(connection, order.id, 'purchase', rows, price);
-  if (!promo) return;
+  if (price && !promo) return;
   // paid_minor remains the gross wallet debit for subscription proration.
   order.promotional_minor = promo.toString();
   if (promo === price) order.lago_sync_status = 'skipped';

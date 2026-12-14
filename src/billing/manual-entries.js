@@ -43,9 +43,11 @@ async function history(pool, { region, currency }, { accountId, page }) {
   const args = [region, currency, accountId ?? null];
   const { rows } = await pool.query(`
     SELECT ${entryFields}, a.name AS "accountName", a.kind AS "accountKind",
+      coalesce(nullif(owner.email,''), nullif(owner.phone,''), nullif(owner.name,''), a.id::text) AS "ownerContact",
       u.name AS "operatorName", u.email AS "operatorEmail",
       b.remaining_minor::text AS "remainingMinor", b.reversal_id AS "reversalId"
     FROM manual_wallet_entries e JOIN accounts a ON a.id=e.account_id JOIN users u ON u.id=e.operator_id
+    JOIN users owner ON owner.id=a.owner_id
     LEFT JOIN manual_wallet_balances b ON b.id=e.id
     WHERE ${filter} ORDER BY e.created_at DESC,e.id DESC LIMIT 21 OFFSET $4`, [...args, offset(page)]);
   const { rows: [summary] } = await pool.query(`

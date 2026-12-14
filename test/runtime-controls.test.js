@@ -300,3 +300,27 @@ for (const promo of [9900, 4101]) {
     assert.equal(wallet.giftMinor, '0');
   });
 }
+
+test('zero-value orders skip invoicing and legacy zero jobs do not pause later paid invoices', async t => {
+  const { fundOrderAndEnqueueInvoice, processPendingOutbox } = await import('../src/billing/orders.js');
+  const { pool, order, config, calls } = await invoicingFixture(t);
+  const { rows: [free] } = await pool.query(`
+    INSERT INTO commerce_orders (id,order_no,account_id,buyer_user_id,app_id,order_type,commerce_version_id,
+      card_tier_id,quantity,region,currency,paid_minor,snapshot_json,status,lago_sync_status)
+    SELECT $1,'FREE',account_id,buyer_user_id,app_id,order_type,commerce_version_id,
+      card_tier_id,quantity,region,currency,0,snapshot_json,'fulfilled','pending'
+    FROM commerce_orders WHERE id=$2 RETURNING *`, [randomUUID(), order.id]);
+  await fundOrderAndEnqueueInvoice(pool, free, true);
+  const status = async () => (await pool.query('SELECT lago_sync_status FROM commerce_orders WHERE id=$1', [free.id])).rows[0].lago_sync_status;
+  assert.equal(await status(), 'skipped');
+  assert.equal((await pool.query("SELECT * FROM billing_outbox WHERE topic='lago_invoice_sync'")).rowCount, 1);
+
+  await pool.query("UPDATE commerce_orders SET lago_sync_status='pending' WHERE id=$1", [free.id]);
+  await pool.query(`INSERT INTO billing_outbox (id,dedupe_key,topic,payload_json,created_at)
+    VALUES ($1,'legacy-zero','lago_invoice_sync',$2,now()-interval '1 day')`, [randomUUID(), { orderId: free.id }]);
+  const run = await processPendingOutbox(pool, { lagoConfig: config.lagoConfig });
+  assert.deepEqual(run.failed, []);
+  assert.equal(await status(), 'skipped');
+  assert.equal((await pool.query("SELECT * FROM billing_outbox WHERE topic='lago_invoice_sync' AND status='done'")).rowCount, 2);
+  assert.equal(calls.filter(call => call === 'POST /api/v1/invoices').length, 1);
+});

@@ -26,6 +26,7 @@ export async function verifyManualEntries({ page, origin, operator }) {
   await dialog.getByRole('searchbox').fill(operator.activeAccountId);
   await dialog.getByRole('button').filter({ hasText: operator.activeAccountId }).click();
   await button('清除筛选').waitFor();
+  await page.getByRole('cell').first().getByText(operator.user.email, { exact: true }).waitFor();
   await button('冲正').click();
   await dialog.getByLabel('冲正原因').fill('误操作');
   await button('核对冲正').click();

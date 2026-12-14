@@ -211,7 +211,7 @@ function History({ entries, reverse }) {
       <thead><tr><th>账户 / 时间</th><th>类型 / 变动</th><th>入账前 → 入账后</th><th>原因 / 凭证号</th><th>操作人</th><th>状态 / 操作</th></tr></thead>
       <tbody>{entries.map(row => <tr key={row.id}>
         <td><strong>{row.accountName}</strong> <span className="admin-count">{accountType(row.accountKind)}</span>
-          <small>{formatDateTime(row.createdAt)}</small>
+          <small>{row.ownerContact}</small><small>{formatDateTime(row.createdAt)}</small>
           <details><summary>查看编号</summary>账户 <code>{row.accountId}</code><br />记录 <code>{row.id}</code>
             {(row.reversalOf || row.reversalId) && <><br />{row.reversalOf ? '原记录' : '冲正记录'} <code>{row.reversalOf || row.reversalId}</code></>}
           </details></td>
