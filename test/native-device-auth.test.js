@@ -201,7 +201,7 @@ test('native account authorization is short lived, one time and bound to the sel
   assert.equal(selection.json().status, 'account_required');
   assert.match(selection.json().authorizationId, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(selection.json().accessToken, undefined);
-  assert.deepEqual(selection.json().user, { id: userId, name: 'Native User', email: 'native@example.test' });
+  assert.deepEqual(selection.json().user, { id: userId, name: 'Native User', email: 'native@example.test', phone: '' });
   assert.deepEqual(selection.json().accounts.find(account => account.id === enterpriseId), { id: enterpriseId, name: 'Native Team', kind: 'enterprise' });
   const authorizationId = selection.json().authorizationId;
   const { rows: portalSessions } = await env.pool.query('SELECT id FROM portal_sessions');

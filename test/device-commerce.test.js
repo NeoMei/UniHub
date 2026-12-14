@@ -262,10 +262,11 @@ test('store returns the published SuperWagie catalog descriptions, perks and eli
   const { catalog } = await store();
   const pro = catalog.cards.find(card => card.tierId === 'pro_monthly');
   assert.equal(pro.display.description, '每月发放订阅积分');
-  assert.deepEqual(pro.display.benefits, ['每月 2,000 基础积分 + 2,000 限时赠送积分', '本期积分在月度周期结束时到期', '全五类云 API 模型目录接入']);
+  assert.deepEqual(pro.display.benefits, ['每月 2,000 基础积分 + 800 限时赠送积分', '本期积分在月度周期结束时到期', '全五类云 API 模型目录接入']);
   assert.equal(pro.rule.priceMinor, 9900);
   assert.equal(pro.rule.recurringPriceMinor, 7000);
-  assert.equal(pro.rule.bonusCredits, 2000);
+  assert.equal(pro.rule.baseCredits, 2000);
+  assert.equal(pro.rule.bonusCredits, 800);
   const personalPacks = catalog.cards.filter(card => card.productType === 'credit_pack');
   assert.deepEqual(personalPacks.map(card => ({
     tierId: card.tierId,
