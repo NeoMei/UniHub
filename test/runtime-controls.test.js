@@ -53,12 +53,28 @@ async function fixture(t) {
       return json({ organization: { lago_id: 'test-org', private: secret } });
     }
     if (req.method === 'POST' && req.url === '/api/v1/customers') return json({ customer: {} });
+    if (req.method === 'GET' && req.url.startsWith('/api/v1/invoices?purchase_order_number=')) {
+      return json({ invoices: controlProbe.previous ? [controlProbe.previous] : [] });
+    }
     if (req.method === 'POST' && req.url === '/api/v1/invoices') {
-      const [{ units, unit_amount_cents }] = body.invoice.fees;
+      if (controlProbe.dropResponse) {
+        controlProbe.previous = {
+          lago_id: 'local-invoice', invoice_type: 'one_off', purchase_order_number: body.invoice.purchase_order_number,
+          customer: { external_id: body.invoice.external_customer_id }, currency: body.invoice.currency,
+          total_amount_cents: body.invoice.fees[0].unit_amount_cents,
+        };
+        return req.socket.destroy();
+      }
+      controlProbe.fees = body.invoice.fees;
+      const total = body.invoice.fees.reduce((sum, fee) => sum + fee.units * fee.unit_amount_cents, 0);
       return json({ invoice: { lago_id: 'local-invoice', invoice_type: 'one_off', currency: body.invoice.currency,
-        total_amount_cents: units * unit_amount_cents, private_notes: secret } });
+        total_amount_cents: controlProbe.wrongAmount ? total + 1 : total, private_notes: secret } });
     }
     if (req.method === 'PUT' && req.url === '/api/v1/invoices/local-invoice') {
+      if (controlProbe.failUpdate) {
+        res.statusCode = 503;
+        return json({ error: 'unavailable' });
+      }
       return json({ invoice: { lago_id: 'local-invoice', ...body.invoice } });
     }
     res.statusCode = 404;
@@ -180,7 +196,8 @@ test('worker observes changes from API, preserves paused jobs, and sample verifi
   await worker.runOnce();
   assert.deepEqual(errors, []);
   assert.deepEqual(await job(), { status: 'done', attempts: 1 });
-  assert.deepEqual(calls.slice(2), ['POST /api/v1/customers', 'POST /api/v1/invoices', 'PUT /api/v1/invoices/local-invoice']);
+  assert.equal(calls[2], 'GET /api/v1/invoices?purchase_order_number=' + order.orderNo);
+  assert.deepEqual(calls.slice(3), ['POST /api/v1/customers', 'POST /api/v1/invoices', 'PUT /api/v1/invoices/local-invoice']);
   await toggle(false);
   const before = [...calls];
   const verified = await sample();
@@ -197,4 +214,55 @@ test('worker observes changes from API, preserves paused jobs, and sample verifi
   assert.equal(mismatch.status, 'mismatch');
   assert.equal(mismatch.checks.amount, false);
   assert.deepEqual(calls, before);
+});
+
+async function invoicingFixture(t) {
+  const ctx = await fixture(t);
+  const { pool, userId, activeAccountId, request, config } = ctx;
+  const { app } = await seedSuperWagie(pool, { operatorUserId: userId, region: 'cn', currency: 'CNY' });
+  await pool.query('UPDATE wallet_accounts SET available_minor = 100000 WHERE account_id = $1', [activeAccountId]);
+  await request(adminPath + '/lago', 'PUT', { enabled: true });
+  const checkout = await request('/api/billing/checkout', 'POST', { appId: app.id, tierId: 'pro_monthly' });
+  assert.equal(checkout.statusCode, 201, checkout.body);
+  const { order } = checkout.json();
+  return { ...ctx, order, sync: () => syncOrderToLago(pool, order.id, config.lagoConfig) };
+}
+
+test('Lago retries a failed payment update on the same invoice, including concurrent retries', async t => {
+  const { calls, sync, controlProbe, request } = await invoicingFixture(t);
+  controlProbe.failUpdate = true;
+  await assert.rejects(sync(), /503/);
+  controlProbe.failUpdate = false;
+  const results = await Promise.all([sync(), sync()]);
+  assert.equal(calls.filter(call => call === 'POST /api/v1/invoices').length, 1);
+  assert.equal(calls.filter(call => call.startsWith('PUT /api/v1/invoices/')).length, 2);
+  assert.equal(results.filter(r => r.duplicate).length, 1);
+  assert.equal((await request(adminPath + '/lago/sample')).json().status, 'verified');
+});
+
+test('Lago prorated seats preserve the paid total down to the cent', async t => {
+  const { pool, sync, order, controlProbe } = await invoicingFixture(t);
+  await pool.query("UPDATE commerce_orders SET quantity=3,paid_minor=100,order_type='seat_expand' WHERE id=$1", [order.id]);
+  await sync();
+  assert.equal(controlProbe.fees.reduce((sum, f) => sum + f.units * f.unit_amount_cents, 0), 100);
+  assert.equal(controlProbe.fees.reduce((sum, f) => sum + f.units, 0), 3);
+});
+
+test('Lago invoice with a mismatched total is never marked paid or recreated on retry', async t => {
+  const { sync, controlProbe, calls } = await invoicingFixture(t);
+  controlProbe.wrongAmount = true;
+  await assert.rejects(sync(), /invoice_mismatch/);
+  await assert.rejects(sync(), /invoice_mismatch/);
+  assert.equal(calls.filter(call => call.startsWith('PUT /api/v1/invoices/')).length, 0);
+  assert.equal(calls.filter(call => call === 'POST /api/v1/invoices').length, 1);
+});
+
+test('Lago retry recovers a lost invoice response by purchase order before sending any new POST', async t => {
+  const { sync, controlProbe, calls, order } = await invoicingFixture(t);
+  controlProbe.dropResponse = true;
+  await assert.rejects(sync());
+  controlProbe.dropResponse = false;
+  assert.equal((await sync()).status, 'synced');
+  assert.equal(controlProbe.previous.purchase_order_number, order.orderNo);
+  assert.equal(calls.filter(call => call === 'POST /api/v1/invoices').length, 1);
 });
