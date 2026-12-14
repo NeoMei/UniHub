@@ -11,7 +11,10 @@ function jsonSafe(value) {
 
 function addMonthsUtc(date, months) {
   const next = new Date(date.getTime());
-  next.setUTCMonth(next.getUTCMonth() + months);
+  // Match PostgreSQL interval arithmetic used by checkout, including Feb 29.
+  // Always calculate from the supplied anchor, without rolling into the next month.
+  next.setUTCMonth(next.getUTCMonth() + months + 1, 0);
+  next.setUTCDate(Math.min(date.getUTCDate(), next.getUTCDate()));
   return next;
 }
 
