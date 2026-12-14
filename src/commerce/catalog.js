@@ -213,19 +213,19 @@ export async function resolveCatalogModels(pool, {
   const provider = productProviderForApp(appRow);
 
   // Per-app seat check for enterprise accounts: prefer Stage 2b active subscription seats,
-  // falling back to Stage 2a seat contracts / legacy flag when no active subscription exists.
+  // fall back to legacy seats only for apps with no subscription history.
   let hasAppSeat = true;
   if (accountKind === 'enterprise') {
-    const { rows: [activeSub] } = await pool.query(`
-      SELECT id FROM app_subscriptions
-      WHERE account_id = $1 AND app_id = $2 AND status = 'active'
-      LIMIT 1`, [accountId, appId]);
-    if (activeSub) {
-      const { rowCount } = await pool.query(`
-        SELECT 1 FROM enterprise_app_seats
-        WHERE account_id = $1 AND app_id = $2 AND subscription_id = $3 AND user_id = $4`,
-      [accountId, appId, activeSub.id, userId]);
-      hasAppSeat = rowCount === 1;
+    const { rows: [subscription] } = await pool.query(`
+      SELECT s.status = 'active' AND s.period_start <= $4 AND s.period_end > $4 AND EXISTS (
+        SELECT 1 FROM enterprise_app_seats e
+        WHERE e.account_id = $1 AND e.app_id = $2 AND e.subscription_id = s.id AND e.user_id = $3
+      ) AS seated
+      FROM app_subscriptions s
+      WHERE s.account_id = $1 AND s.app_id = $2
+      ORDER BY (s.status = 'active') DESC LIMIT 1`, [accountId, appId, userId, at]);
+    if (subscription) {
+      hasAppSeat = subscription.seated;
     } else {
       const { rows: [seatCheck] } = await pool.query(`
         SELECT

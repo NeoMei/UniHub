@@ -425,7 +425,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
   app.post('/api/billing/subscriptions/:subscriptionId/seats/expand-quote', write, async (request, reply) => {
     try {
       const account = await activeAccount(pool, request.auth);
-      return quoteSeatExpansion(pool, {
+      return await quoteSeatExpansion(pool, {
         accountId: account.id,
         subscriptionId: request.params.subscriptionId,
         deltaSeats: request.body?.deltaSeats,
