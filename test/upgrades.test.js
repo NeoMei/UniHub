@@ -324,6 +324,13 @@ test('Stage 2c (2c-2 & 2c-3): 企业增席补差、预约降档/减席与取消�
   assert.equal(entSub.seatCount, 2);
   assert.equal(entSub.autoRenew, true);
 
+  // Only the dedicated expansion flow can price the remaining part of a period.
+  const legacy = await ctx.req(entOwner, 'POST', '/api/billing/checkout', {
+    appId: dfApp.id, tierId: 'ent_seat_monthly', quantity: 1, orderType: 'seat_expand',
+  });
+  assert.equal(legacy.statusCode, 409, legacy.body);
+  assert.equal(legacy.json().error, 'seat_expansion_required');
+
   // Quote & execute +2 seat expansion -> wallet deducted & enterprise credit pool increased proportionally
   const quoteRes = await ctx.req(entOwner, 'POST', `/api/billing/subscriptions/${entSub.id}/seats/expand-quote`, {
     deltaSeats: 2,
@@ -571,4 +578,32 @@ test('enterprise renewals carry assigned seats and existing keys across periods 
   assert.equal((await renew()).expiredGracefully[0].reason, 'auto_renew_off');
   assert.deepEqual(await seats(), []);
   await assert.rejects(resolveModelKey(ctx.pool, key, region), { message: 'app_seat_required' });
+});
+
+test('portal upgrades and new renewal commitments require a current subscription period', async t => {
+  const ctx = await fixture(t);
+  const operator = await ctx.signIn('operator');
+  const buyer = await ctx.signIn('expired-buyer');
+  const { app } = await seedDocFlow(ctx.pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
+  await ctx.topUp(buyer, 50000, 'expired-upgrade');
+  const checkout = await ctx.req(buyer, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'standard_monthly' });
+  assert.equal(checkout.statusCode, 201, checkout.body);
+  await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  const [sub] = (await ctx.req(buyer, 'GET', '/api/billing/subscriptions')).json().subscriptions;
+  await ctx.pool.query(`UPDATE app_subscriptions SET period_start = now() - interval '2 months',
+    period_end = now() - interval '1 minute' WHERE id = $1`, [sub.id]);
+  const wallet = async () => (await ctx.req(buyer, 'GET', '/api/wallet')).json().wallet.availableMinor;
+  const before = await wallet();
+  for (const path of ['upgrades/quote', 'upgrades']) {
+    const res = await ctx.req(buyer, 'POST', '/api/billing/' + path, { appId: app.id, targetTierId: 'pro_monthly' });
+    assert.equal(res.statusCode, 409, res.body);
+    assert.equal(res.json().error, 'upgrade_not_allowed');
+  }
+  for (const [action, body] of [['auto-renew', { autoRenew: true }], ['scheduled-change', { targetTierId: 'pro_monthly' }]]) {
+    const res = await ctx.req(buyer, 'PUT', `/api/billing/subscriptions/${sub.id}/${action}`, body);
+    assert.equal(res.statusCode, 409, res.body);
+    assert.equal(res.json().error, 'subscription_out_of_period');
+  }
+  assert.equal(await wallet(), before);
+  assert.equal((await ctx.req(buyer, 'GET', '/api/billing/orders')).json().orders.length, 1);
 });

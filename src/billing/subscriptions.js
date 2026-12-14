@@ -242,10 +242,11 @@ export async function scheduleSubscriptionChange(pool, {
   }
   return transaction(pool, async (connection) => {
     const { rows: [sub] } = await connection.query(
-      "SELECT * FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND status = 'active' FOR UPDATE",
+      "SELECT *, period_start <= statement_timestamp() AND period_end > statement_timestamp() AS in_period FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND status = 'active' FOR UPDATE",
       [subscriptionId, accountId],
     );
     if (!sub) throw new BillingError('subscription_not_found', 404);
+    if (!sub.in_period) throw new BillingError('subscription_out_of_period', 409);
     const { rows: [account] } = await connection.query('SELECT kind FROM accounts WHERE id = $1', [accountId]);
     if (account.kind === 'enterprise') await lockEnterpriseManagerOrPurchaser(connection, accountId, userId, sub.app_id);
 
@@ -305,10 +306,11 @@ export async function setAutoRenew(pool, {
   return transaction(pool, async (connection) => {
     if (lockForWrite) await lockForWrite(connection);
     const { rows: [sub] } = await connection.query(
-      "SELECT * FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND ($3::uuid IS NULL OR app_id = $3) AND status = 'active' FOR UPDATE",
+      "SELECT *, period_start <= statement_timestamp() AND period_end > statement_timestamp() AS in_period FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND ($3::uuid IS NULL OR app_id = $3) AND status = 'active' FOR UPDATE",
       [subscriptionId, accountId, appId],
     );
     if (!sub) throw new BillingError('subscription_not_found', 404);
+    if (autoRenew && !sub.in_period) throw new BillingError('subscription_out_of_period', 409);
     const { rows: [account] } = await connection.query('SELECT kind FROM accounts WHERE id = $1', [accountId]);
     if (account.kind === 'enterprise') await lockEnterpriseManagerOrPurchaser(connection, accountId, userId, sub.app_id);
 

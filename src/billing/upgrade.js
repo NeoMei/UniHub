@@ -150,7 +150,7 @@ async function readUpgradeState(connection, { accountId, appId, targetTierId, ta
 }
 
 export async function quotePersonalUpgrade(pool, {
-  accountId, appId, targetTierId, targetVersionId = null, region, currency, autoRenew = false, deviceQuote = false,
+  accountId, appId, targetTierId, targetVersionId = null, region, currency, autoRenew = false,
 }) {
   if (!isUuid(accountId) || !isUuid(appId) || typeof targetTierId !== 'string') {
     throw new BillingError('invalid_upgrade_request', 400);
@@ -164,7 +164,7 @@ export async function quotePersonalUpgrade(pool, {
     const state = await readUpgradeState(connection, {
       accountId, appId, targetTierId, targetVersionId, region, currency,
     });
-    if (deviceQuote && !state.activeSub.in_period) throw new BillingError('upgrade_not_allowed', 409);
+    if (!state.activeSub.in_period) throw new BillingError('upgrade_not_allowed', 409);
     const newPriceMinor = BigInt(subscriptionPriceMinor(state.targetCard.rule, autoRenew));
     return {
       appId,
@@ -324,6 +324,7 @@ export async function executePersonalUpgrade(pool, {
     const state = await readUpgradeState(connection, {
       accountId, appId, targetTierId, targetVersionId, region, currency,
     });
+    if (!device && !state.activeSub.in_period) throw new BillingError('upgrade_not_allowed', 409);
     if (device && (!state.activeSub.in_period || state.version.id !== device.versionId || state.activeSub.id !== device.oldSubscriptionId
         || state.returnMinor.toString() !== device.returnMinor)) throw new BillingError('quote_changed', 409);
     if (!device && resumePaymentOrderId !== undefined) {
