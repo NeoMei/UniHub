@@ -168,7 +168,7 @@
 | `GET` | `/api/billing/subscriptions` | `Session` | 查询当前付款账户全部应用订阅。站内提醒 `renewalNotice` 同步至设备商店的 `memberships`，`upcoming_auto_renew_3d` 表示 3 天内自动续费，`price_increased_reauth_required` 表示涨价停扣 |
 | `POST` | `/api/billing/upgrades/quote` / `/api/billing/upgrades` | `Session + CSRF` | 个人套餐升级折算报价与执行。补款后执行升级时同时传入 `resumePaymentOrderId` 锁定原付款单 |
 | `POST` | `/api/billing/subscriptions/:subscriptionId/seats/expand-quote` / `expand` | `Session + CSRF` | 企业订阅加席位按剩余周期折算报价与执行 |
-| `PUT` / `DELETE` | `/api/billing/subscriptions/:subscriptionId/scheduled-change` | `Session + CSRF` | 预约或取消次周期生效的降档/减席/换期变更 |
+| `PUT` / `DELETE` | `/api/billing/subscriptions/:subscriptionId/scheduled-change` | `Session + CSRF` | 预约或取消下周期变更。可传 expectedUnitPriceMinor 核对展示单价，报价变化返回 409。预约按目标单价封顶，涨价或计费周期变更停扣。未开自动续费时仅预约扣款一次，关闭已开启的自动续费会一并取消预约 |
 | `PUT` | `/api/billing/subscriptions/:subscriptionId/auto-renew` | `Session + CSRF` | 开关自动续费及更新授权价格上限 |
 | `GET` | `/api/billing/credits` / `/api/billing/credits/ledger` | `Session` | 查询应用积分余额与积分流水 |
 | `POST` | `/api/billing/credits/holds` / `/:holdId/settle` / `/:holdId/release` | `Session + CSRF` | 门户调试/测试用积分预扣、结算与释放 |

@@ -462,6 +462,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         subscriptionId: request.params.subscriptionId,
         targetTierId: request.body?.targetTierId,
         targetSeatCount: request.body?.targetSeatCount ?? null,
+        expectedUnitPriceMinor: request.body?.expectedUnitPriceMinor,
         region,
       });
     } catch (error) {
