@@ -10,6 +10,7 @@ import { seedKnowisp } from './knowisp.js';
 import { seedLLMRouter } from './llmrouter.js';
 import { seedSuperWagie } from './superwagie.js';
 import { seedTenderApps } from './tender.js';
+import { seedXuanGene } from './xuangene.js';
 
 const config = readConfig(process.env);
 const pool = new pg.Pool({ connectionString: config.databaseUrl, connectionTimeoutMillis: 5000 });
@@ -79,6 +80,12 @@ try {
   const tenders = await seedTenderApps(pool, {
     operatorUserId, region: config.region, currency: config.currency,
   });
+  const xg = await seedXuanGene(pool, {
+    operatorUserId,
+    region: config.region,
+    currency: config.currency,
+    appId: process.env.XUANGENE_APP_ID || undefined,
+  });
 
   console.log(JSON.stringify({
     ok: true,
@@ -92,6 +99,7 @@ try {
       { id: lr.app.id, name: lr.app.name },
       { id: apir.app.id, name: apir.app.name },
       { id: kw.app.id, name: kw.app.name },
+      { id: xg.app.id, name: xg.app.name },
       ...tenders.map((t) => ({ id: t.app.id, name: t.app.name })),
     ],
   }, null, 2));

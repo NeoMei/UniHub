@@ -18,6 +18,7 @@ const CANONICAL_APP_ID_MAP = {
   'b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab': 'llmrouter',
   '2bb25304-cd2a-48a8-9a98-2671adcd53be': 'tender-radar',
   'a31542d1-3f55-4b1c-b8ad-22b714bd0e24': 'biddinginfo',
+  '44b9d50e-5d24-42e4-9fd6-b9ed91a48cec': 'xuangene',
 };
 
 const BRAND_CATALOG = {
