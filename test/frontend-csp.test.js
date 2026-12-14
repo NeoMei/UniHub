@@ -239,7 +239,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     ['/admin/reconciliation', '账务核对与巡检'], ['/admin/integrations/subsystems', '子系统对接'],
     [billPath, 'Lago 组织账单'], ['/admin/users', '用户管理'], ['/admin/integrations/subsystems/users', '用户管理'],
     ['/admin/integrations/payments', '支付渠道配置'], ['/admin/enterprises', '企业管理'],
-    ['/admin/affiliates', '分销与提现'], ['/admin/suppliers', '供货商额度与充值'],
+    ['/admin/affiliates', '分销与提现管理'], ['/admin/suppliers', '供货商额度与充值'],
   ]);
   for (const [url, title] of operatorPages) {
     const page = await markup(url, op.cookies);

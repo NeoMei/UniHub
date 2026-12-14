@@ -478,13 +478,13 @@ test('device login returns to consent, binds the payer and issues one bearer und
   assert.deepEqual(stored.access_token_hash, createHash('sha256').update(accessToken).digest());
   assert.equal(stored.app_id, appId);
   assert.deepEqual((await bearer(accessToken)).json(), {
-    user: session.user, accountId: enterprise, accessTier: 'paid', usageMode: 'paid', expiresAt,
+    user: session.user, provider: { id: 'superwagie', name: 'SuperWagie' }, accountId: enterprise, accessTier: 'paid', usageMode: 'paid', expiresAt,
   });
   assert.equal((await change(app, session, 'PUT', '/api/accounts/' + enterprise + '/members/' + session.user.id, {
     role: 'owner', canRecharge: true, canPurchase: true, hasSeat: true, accessTier: 'free',
   })).statusCode, 204);
   assert.deepEqual((await bearer(accessToken)).json(), {
-    user: session.user, accountId: enterprise, accessTier: 'free', usageMode: 'included', expiresAt,
+    user: session.user, provider: { id: 'superwagie', name: 'SuperWagie' }, accountId: enterprise, accessTier: 'free', usageMode: 'included', expiresAt,
   });
   const store = await bearer(accessToken, '/api/device/store');
   assert.equal(store.json().account.accessTier, 'free');
@@ -799,7 +799,7 @@ test('device session represents missing profile fields as strings, including leg
     await pool.query('UPDATE users SET name = $2, email = $2 WHERE id = $1', [session.user.id, value]);
     const response = await bearer(accessToken);
     assert.equal(response.statusCode, 200);
-    assert.deepEqual(response.json().user, { id: session.user.id, name: '', email: '' });
+    assert.deepEqual(response.json().user, { id: session.user.id, name: '', email: '', phone: '' });
   }
 });
 
