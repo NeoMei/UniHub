@@ -57,7 +57,8 @@ async function verifyKeySubjectAccess(connection, { accountId, appId, userId }) 
   // ALL enterprise members (including owner and admin) must hold an active per-app seat!
   const { rowCount } = await connection.query(`
     SELECT 1 FROM enterprise_app_seats e
-    JOIN app_subscriptions s ON s.id = e.subscription_id AND s.status = 'active'
+    JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
+      AND s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()
     WHERE e.account_id = $1 AND e.app_id = $2 AND e.user_id = $3`, [accountId, appId, userId]);
   if (rowCount === 0) throw new BillingError('app_seat_required', 403);
   return { accountKind: 'enterprise' };
@@ -86,7 +87,8 @@ export async function resolveModelKey(pool, rawKey, { region, currency }) {
     if (keyRow.access_tier === 'free') throw new BillingError('free_member_token_not_allowed', 403);
     const { rowCount } = await pool.query(`
       SELECT 1 FROM enterprise_app_seats e
-      JOIN app_subscriptions s ON s.id = e.subscription_id AND s.status = 'active'
+      JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
+        AND s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()
       WHERE e.account_id = $1 AND e.app_id = $2 AND e.user_id = $3`,
     [keyRow.account_id, keyRow.app_id, keyRow.user_id]);
     if (rowCount === 0) throw new BillingError('app_seat_required', 403);

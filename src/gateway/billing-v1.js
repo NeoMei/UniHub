@@ -318,7 +318,8 @@ export function registerGatewayBillingRoutes(app, pool, {
           const { rows: [sub] } = await connection.query(`
             SELECT s.id AS "subscriptionId", s.current_grant_cycle_index AS "cycleIndex"
             FROM enterprise_app_seats e
-            JOIN app_subscriptions s ON s.id = e.subscription_id AND s.status = 'active'
+            JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
+              AND s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()
             WHERE e.account_id = $1 AND e.app_id = $2 AND e.user_id = $3
             FOR SHARE OF s`, [keyCtx.accountId, keyCtx.appId, keyCtx.userId]);
           if (!sub) throw new BillingError('app_seat_required', 403);

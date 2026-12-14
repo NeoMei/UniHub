@@ -432,3 +432,65 @@ test('continuous subscription consent determines the amount charged at checkout,
   const expiry = await ctx.pool.query("SELECT abs(extract(epoch from (expires_at - (created_at + interval '1 month')))) AS drift FROM credit_batches WHERE source_order_id=$1", [pack.json().order.id]);
   assert.ok(Number(expiry.rows[0].drift) < 2);
 });
+
+test('enterprise renewals carry assigned seats and existing keys across periods within purchased capacity', async t => {
+  const { resolveModelKey } = await import('../src/gateway/keys.js');
+  const ctx = await fixture(t);
+  const operator = await ctx.signIn('operator');
+  const owner = await ctx.signIn('seat-owner');
+  const member = await ctx.signIn('seat-member');
+  const region = { region: 'cn', currency: 'CNY' };
+  const { app } = await seedDocFlow(ctx.pool, { ...region, operatorUserId: operator.user.id });
+  const { accountId } = (await ctx.req(owner, 'POST', '/api/accounts/enterprises', { name: 'Seat renewal' })).json();
+  await ctx.req(owner, 'POST', '/api/session/account', { accountId });
+  await ctx.topUp(owner, 200000, 'seat-renewal');
+  const added = await ctx.req(owner, 'PUT', `/api/accounts/${accountId}/members/${member.user.id}`, {
+    role: 'member', canPurchase: true, canRecharge: false, hasSeat: false, accessTier: 'paid',
+  });
+  assert.equal(added.statusCode, 204, added.body);
+  const order = await ctx.req(owner, 'POST', '/api/billing/checkout', {
+    appId: app.id, tierId: 'ent_seat_monthly', quantity: 2, autoRenew: true,
+  });
+  assert.equal(order.statusCode, 201, order.body);
+  await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  const [sub] = (await ctx.req(owner, 'GET', '/api/billing/subscriptions')).json().subscriptions;
+  const path = `/api/accounts/${accountId}/apps/${app.id}/seats`;
+  const seats = async () => (await ctx.req(owner, 'GET', path)).json().seats;
+  for (const userId of [owner.user.id, member.user.id]) {
+    const res = await ctx.req(owner, 'POST', path, { userId, subscriptionId: sub.id });
+    assert.equal(res.statusCode, 201, res.body);
+  }
+  const issued = await ctx.req(owner, 'POST', '/api/keys', { appId: app.id });
+  assert.equal(issued.statusCode, 201);
+  const key = issued.json().plaintextKey;
+  const renew = async () => {
+    await ctx.pool.query(`UPDATE app_subscriptions SET period_start = now() - interval '1 month 1 minute',
+      period_end = now() - interval '1 minute' WHERE account_id = $1 AND status = 'active'`, [accountId]);
+    assert.deepEqual(await seats(), []);
+    const [{ id }] = (await ctx.req(owner, 'GET', '/api/billing/subscriptions')).json().subscriptions;
+    for (const action of ['expand-quote', 'expand']) {
+      const res = await ctx.req(owner, 'POST', `/api/billing/subscriptions/${id}/seats/${action}`, { deltaSeats: 1 });
+      assert.equal(res.statusCode, 404, res.body);
+      assert.equal(res.json().error, 'subscription_not_found', res.body);
+    }
+    await assert.rejects(resolveModelKey(ctx.pool, key, region), { code: 'app_seat_required' });
+    const run = await ctx.req(operator, 'POST', '/api/internal/billing/renewals/process', {});
+    assert.equal(run.statusCode, 200, run.body);
+    return run.json();
+  };
+  const first = (await renew()).renewed[0];
+  assert.equal(first.oldSubscriptionId, sub.id);
+  assert.deepEqual((await seats()).map(s => s.subscriptionId), [first.newSubscriptionId, first.newSubscriptionId]);
+  assert.equal((await resolveModelKey(ctx.pool, key, region)).accountId, accountId);
+  const schedule = await ctx.req(owner, 'PUT', `/api/billing/subscriptions/${first.newSubscriptionId}/scheduled-change`, {
+    targetTierId: 'ent_seat_monthly', targetSeatCount: 1,
+  });
+  assert.equal(schedule.statusCode, 200, schedule.body);
+  const second = (await renew()).renewed[0];
+  assert.deepEqual((await seats()).map(s => [s.subscriptionId, s.userId]), [[second.newSubscriptionId, owner.user.id]]);
+  const off = await ctx.req(owner, 'PUT', `/api/billing/subscriptions/${second.newSubscriptionId}/auto-renew`, { autoRenew: false });
+  assert.equal(off.statusCode, 200);
+  assert.equal((await renew()).expiredGracefully[0].reason, 'auto_renew_off');
+  assert.deepEqual(await seats(), []);
+  await assert.rejects(resolveModelKey(ctx.pool, key, region), { message: 'app_seat_required' });
+});

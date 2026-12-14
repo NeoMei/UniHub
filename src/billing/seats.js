@@ -36,6 +36,7 @@ export async function assignEnterpriseSeat(pool, { accountId, appId, subscriptio
     const { rows: [subscription] } = await connection.query(`
       SELECT id, app_id, account_id, seat_count FROM app_subscriptions
       WHERE id = $1 AND account_id = $2 AND app_id = $3 AND status = 'active'
+        AND period_start <= statement_timestamp() AND period_end > statement_timestamp()
       FOR UPDATE`, [subscriptionId, accountId, appId]);
     if (!subscription) throw new BillingError('subscription_not_found', 404);
     const { rows: [member] } = await connection.query(
@@ -65,6 +66,12 @@ export async function revokeEnterpriseSeat(pool, { accountId, appId, subscriptio
   }
   return transaction(pool, async (connection) => {
     await managerAccount(connection, accountId, revokedBy);
+    // Serialize revocation with renewal so a stale request cannot silently revoke only the old seat.
+    const { rowCount: active } = await connection.query(`
+      SELECT 1 FROM app_subscriptions
+      WHERE id = $1 AND account_id = $2 AND app_id = $3 AND status = 'active' FOR SHARE`,
+    [subscriptionId, accountId, appId]);
+    if (!active) return { removed: false };
     const { rowCount } = await connection.query(`
       DELETE FROM enterprise_app_seats
       WHERE account_id = $1 AND app_id = $2 AND subscription_id = $3 AND user_id = $4`,
@@ -76,9 +83,12 @@ export async function revokeEnterpriseSeat(pool, { accountId, appId, subscriptio
 export async function listEnterpriseSeats(pool, { accountId, appId, requestedBy }) {
   await transaction(pool, (connection) => managerAccount(connection, accountId, requestedBy));
   const { rows } = await pool.query(`
-    SELECT account_id, app_id, subscription_id, user_id, assigned_by, assigned_at
-    FROM enterprise_app_seats WHERE account_id = $1 AND app_id = $2
-    ORDER BY assigned_at, user_id`, [accountId, appId]);
+    SELECT e.account_id, e.app_id, e.subscription_id, e.user_id, e.assigned_by, e.assigned_at
+    FROM enterprise_app_seats e
+    JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
+      AND s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()
+    WHERE e.account_id = $1 AND e.app_id = $2
+    ORDER BY e.assigned_at, e.user_id`, [accountId, appId]);
   return rows.map(mapSeat);
 }
 
@@ -294,7 +304,10 @@ export async function setMemberLimit(pool, { accountId, appId, userId, cycleLimi
 
 export async function hasEnterpriseAppSeat(pool, { accountId, appId, userId }) {
   const { rowCount } = await pool.query(`
-    SELECT 1 FROM enterprise_app_seats WHERE account_id = $1 AND app_id = $2 AND user_id = $3`,
+    SELECT 1 FROM enterprise_app_seats e
+    JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
+      AND s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()
+    WHERE e.account_id = $1 AND e.app_id = $2 AND e.user_id = $3`,
   [accountId, appId, userId]);
   return rowCount === 1;
 }

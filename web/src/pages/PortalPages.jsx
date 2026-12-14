@@ -1120,6 +1120,11 @@ export function OrdersPage({ session, publicApps = [] }) {
                     <div>
                       <label className="mb-1 block text-xs text-[#142B35]/70">目标席位数</label>
                       <input type="number" min="1" value={targetSeatCount} onChange={(e) => setTargetSeatCount(Math.max(1, Number(e.target.value) || 1))} className="w-24 rounded-lg border border-[#DEE8EC] bg-white px-2.5 py-1.5 text-xs" />
+                      {targetSeatCount < sub.seatCount && (
+                        <p className="mt-2 max-w-xs text-xs text-[#142B35]/80">
+                          下周期优先保留最早分配的席位。如需调整保留名单，请在续费前到企业管理中释放其他席位。
+                        </p>
+                      )}
                     </div>
                   )}
                   <button type="submit" className="rounded-lg bg-[#087F8C] px-3 py-1.5 text-xs font-semibold text-white">确认预约</button>

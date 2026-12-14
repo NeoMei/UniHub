@@ -51,6 +51,8 @@ async function lockEnterpriseManagerOrPurchaser(connection, accountId, userId, a
     SELECT a.id, a.kind, m.role, COALESCE(m.can_purchase, false) AS can_purchase,
       EXISTS (
         SELECT 1 FROM enterprise_app_seats e
+        JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
+          AND s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()
         WHERE e.account_id = a.id AND e.app_id = $3 AND e.user_id = $2
       ) AS has_app_seat
     FROM accounts a
@@ -72,8 +74,9 @@ export async function quoteSeatExpansion(pool, {
     throw new BillingError('invalid_seat_expansion', 400);
   }
   const { rows: [sub] } = await pool.query(
-    "SELECT * FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND status = 'active'",
-    [subscriptionId, accountId],
+    `SELECT * FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND status = 'active'
+       AND period_start <= $3 AND period_end > $3`,
+    [subscriptionId, accountId, now],
   );
   if (!sub) throw new BillingError('subscription_not_found', 404);
   const { rows: [order] } = await pool.query('SELECT * FROM commerce_orders WHERE id = $1', [sub.source_order_id]);
@@ -114,8 +117,9 @@ export async function executeSeatExpansion(pool, {
   }
   return transaction(pool, async (connection) => {
     const { rows: [sub] } = await connection.query(
-      "SELECT * FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND status = 'active' FOR UPDATE",
-      [subscriptionId, accountId],
+      `SELECT * FROM app_subscriptions WHERE id = $1 AND account_id = $2 AND status = 'active'
+       AND period_start <= $3 AND period_end > $3 FOR UPDATE`,
+      [subscriptionId, accountId, now],
     );
     if (!sub) throw new BillingError('subscription_not_found', 404);
     await lockEnterpriseManagerOrPurchaser(connection, accountId, userId, sub.app_id);
@@ -502,6 +506,19 @@ export async function processRenewalCycle(pool, { now = new Date(), region, curr
         targetCard.tierRank ?? 0, nextCycle, targetQuantity, Boolean(sub.auto_renew),
         unitPrice.toString(), newPeriodStart, newPeriodEnd,
       ]);
+
+      // Preserve the original assignment order across renewals. A scheduled reduction
+      // retains the earliest assignments up to the newly paid capacity.
+      if (sub.account_kind === 'enterprise') {
+        await connection.query(`
+          INSERT INTO enterprise_app_seats (account_id, app_id, subscription_id, user_id, assigned_by, assigned_at)
+          SELECT e.account_id, e.app_id, $4, e.user_id, e.assigned_by, e.assigned_at
+          FROM enterprise_app_seats e
+          JOIN enterprise_members m ON m.account_id = e.account_id AND m.user_id = e.user_id
+          WHERE e.account_id = $1 AND e.app_id = $2 AND e.subscription_id = $3 AND m.access_tier = 'paid'
+          ORDER BY e.assigned_at, e.user_id LIMIT $5`,
+        [sub.account_id, sub.app_id, sub.id, newSubId, targetQuantity]);
+      }
 
       await insertCreditBatch(connection, {
         accountId: sub.account_id, appId: sub.app_id, sourceType: 'plan_base', sourceOrderId: newOrderId,
