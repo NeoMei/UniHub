@@ -500,7 +500,6 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
   // Modals
   const [topupModal, setTopupModal] = useState(null);
   const [configModal, setConfigModal] = useState(null);
-  const [configSnapshots, setConfigSnapshots] = useState([]);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [modalBusy, setModalBusy] = useState(false);
 
@@ -1010,12 +1009,11 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
     }
   }
 
-  async function openConfig(supplier) {
+  function openConfig(supplier) {
     setConfigModal(supplier);
     setConfirmDeleteId('');
     setConfigModalError('');
     setConnTestResult(null);
-    setConfigSnapshots([]);
     setConfigForm({
       name: supplier.name,
       enabled: supplier.enabled !== false,
@@ -1039,12 +1037,6 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
       providerId: supplier.collectorConfig?.providerId || '',
       dailyLimit: String(supplier.collectorConfig?.dailyLimit ?? 20000),
     });
-    try {
-      const res = await apiRequest(`/api/admin/suppliers/${supplier.id}/snapshots?days=14`);
-      setConfigSnapshots(res.data?.snapshots ?? []);
-    } catch {
-      setConfigSnapshots([]);
-    }
   }
 
   async function submitConfig(e) {
@@ -2196,7 +2188,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
               ) : null}
             </div>
 
-            <SnapshotTrendChart snapshots={configSnapshots} unit={configModal.unit} />
+            <SnapshotTrendChart key={configModal.id} supplierId={configModal.id} unit={configModal.unit} />
 
             {['aliyun_bss', 'volcengine_billing'].includes(configForm.collectorType) && (
               <div className="sup-step-card" data-step="1">
@@ -5113,9 +5105,22 @@ function AlertsSubpage({
 }
 
 /* ==================== CHARTS & PROJECTION MATH HELPERS ==================== */
-function SnapshotTrendChart({ snapshots, unit }) {
-  if (!snapshots || snapshots.length === 0) {
-    return <p className="ops-state">暂无历史水位采样点，执行巡检或登记充值后将自动绘制剩余额度变化曲线。</p>;
+function SnapshotTrendChart({ supplierId, unit }) {
+  const [snapshots, setSnapshots] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    apiRequest(`/api/admin/suppliers/${supplierId}/snapshots?days=14`)
+      .then(res => { if (active) setSnapshots(res.data?.snapshots ?? []); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [supplierId]);
+
+  const heading = <small>近期剩余额度水位趋势（单位：{unit}）</small>;
+  if (!snapshots?.length) {
+    const message = failed ? '加载水位趋势失败，请重新打开配置。'
+      : snapshots === null ? '正在加载水位趋势…' : '暂无历史水位采样点，执行巡检或登记充值后将自动绘制剩余额度变化曲线。';
+    return <div className="sup-chart-box">{heading}<p className="sup-chart-state" role="status">{message}</p></div>;
   }
   const recent = snapshots.slice(-7);
   const maxVal = Math.max(...recent.map((s) => Number(s.balance) || 0), 1);
@@ -5129,7 +5134,7 @@ function SnapshotTrendChart({ snapshots, unit }) {
 
   return (
     <div className="sup-chart-box">
-      <small>近期剩余额度水位趋势（单位：{unit}）</small>
+      {heading}
       <svg viewBox="0 0 530 135" className="sup-chart-svg" role="img" aria-label="供货商剩余额度变化趋势图">
         <line x1="28" y1="108" x2="505" y2="108" className="sup-chart-axis" />
         {points.length > 1 && <polyline points={polyline} className="sup-chart-line" />}
