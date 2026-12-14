@@ -1896,8 +1896,12 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   };
 
   let originUrl = new URL('http://127.0.0.1:0');
-  const app = Fastify({ logger: false, bodyLimit: 4096 });
-  t.after(() => app.close());
+  const app = Fastify({ logger: false, bodyLimit: 4096, forceCloseConnections: true });
+  let browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { await app.close(); }
+  });
 
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => {
     if (!body) return done(null, undefined);
@@ -1997,10 +2001,11 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
     .toBuffer();
   assert.ok(overOneMbPng.length > 1024 * 1024, `expected >1MB test image, got ${overOneMbPng.length}`);
 
-  const browser = await chromium.launch({ executablePath: execPath });
-  t.after(() => browser.close());
+  browser = await chromium.launch({ executablePath: execPath });
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // A missing download or an unrendered locator must fail at its call site.
+  context.setDefaultTimeout(30_000);
   const page = await context.newPage();
   const pageErrors = [];
   const cspViolations = [];
