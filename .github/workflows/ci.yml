@@ -22,9 +22,9 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm ci --prefix web
-      - name: Install Chromium and its system dependencies
+      - name: Install pinned Chromium on the browser-ready Ubuntu runner
         working-directory: web
-        run: ./node_modules/.bin/playwright install --with-deps chromium
+        run: ./node_modules/.bin/playwright install chromium
       - run: npm run build:web
       - name: Run database, AgentWiki and browser tests
         env:

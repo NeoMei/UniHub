@@ -2092,6 +2092,10 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   // Mouse wheel zoom-in directly over the stage canvas -> stageBox STILL must not grow!
   await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
   await page.mouse.wheel(0, -250);
+  // Playwright dispatches wheel input before the browser processes it.
+  await page.waitForFunction(before => parseInt(
+    document.querySelector('[data-testid="qr-crop-zoom-value"]')?.textContent, 10,
+  ) > before, afterBtnZoomPct);
   const wheelZoomPct = parseInt((await zoomBadge.textContent()).replace('%', ''), 10);
   assert.ok(wheelZoomPct > afterBtnZoomPct, `expected wheel zoom > ${afterBtnZoomPct}%, got ${wheelZoomPct}%`);
   assert.equal(await stageCanvas.getAttribute('data-stage-box'), initialStageBoxAttr);
@@ -2437,8 +2441,9 @@ test('真实 Chromium + 严格 CSP 端到端回归：合伙人开通表单逐字
   await rateInput.fill('12.5');
   await page.getByRole('button', { name: '保存代理商提成率' }).click();
   await page.getByText(/提成率调整为 12\.5%/).waitFor({ state: 'visible' });
-  assert.ok(await page.getByText('定制', { exact: true }).isVisible());
-  assert.ok(await page.getByText(/1 位定制比例/).isVisible());
+  // The success message precedes the asynchronous partner list refresh.
+  await page.getByText('定制', { exact: true }).waitFor({ state: 'visible' });
+  await page.getByText(/1 位定制比例/).waitFor({ state: 'visible' });
 
   // Partner console dynamically reflects the customized 12.5% commission rate
   await page.goto(address + '/console/partner', { waitUntil: 'networkidle' });
