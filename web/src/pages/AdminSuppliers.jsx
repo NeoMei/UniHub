@@ -1391,7 +1391,7 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
         csrf: session.csrf,
         body: {},
       });
-      await loadAlertsPage(true);
+      await loadAll(true);
       setNotice(`已确认静默「${ev.supplierName}」的当前告警，24 小时内不再重复发信。`);
     } catch {
       setError('确认告警状态失败。');
@@ -1434,7 +1434,8 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
   const shortest = summary?.shortestRunway;
   const recipientsLabel = dashboard?.alertSettings?.recipients || 'ffdeml@gmail.com';
   const pendingInvoicesCount = topupPageData.summary?.pendingInvoiceCount ?? 0;
-  const activeAlertsCount = alertPageData.summary?.activeCount ?? 0;
+  const activeAlertsCount = summary?.activeAlertEventsCount ?? 0;
+  const unsentAlertsCount = summary?.unsentActiveAlertCount ?? 0;
 
   return (
     <div className="admin-page ops-page sup-page">
@@ -1460,6 +1461,12 @@ function SuppliersAdminView({ session, onNavigate, locationSearch = '' }) {
         </button>
       </Header>
 
+      {unsentAlertsCount > 0 && (
+        <p role="alert" className="ops-feedback warn">
+          有 {unsentAlertsCount} 条活跃预警的最近一次邮件发送尚未确认。请检查发信配置和投递记录。
+          {' '}<button type="button" className="admin-action sup-btn-sm" onClick={jumpToMailSettings}>检查邮件设置</button>
+        </p>
+      )}
       {error && <p role="alert" className="ops-feedback warn">{error}</p>}
       {notice && <p role="status" className="ops-feedback">{notice}</p>}
 
@@ -5049,7 +5056,7 @@ function AlertsSubpage({
                       <th>类别</th>
                       <th>供货商账户</th>
                       <th>完整预警原因</th>
-                      <th>邮件投递回执 &amp; 次数</th>
+                      <th>最近一次邮件投递</th>
                       <th>状态与操作</th>
                     </tr>
                   </thead>
@@ -5067,8 +5074,8 @@ function AlertsSubpage({
                         <td>{ev.reason}</td>
                         <td>
                           <div className="sup-tbl-primary">
+                            <strong>{ev.deliveryStatus === 'sent' ? '已提交发送' : ev.deliveryStatus === 'failed' ? '发送失败' : ev.deliveryStatus === 'pending' ? '待确认' : '未发送'}</strong>
                             <span>{ev.deliveryDetail || ev.deliveryStatus}</span>
-                            {ev.notificationCount > 1 && <small>累计通知 {ev.notificationCount} 次</small>}
                           </div>
                         </td>
                         <td>

@@ -611,9 +611,10 @@ function createSupplierMemoryPool() {
       }
 
       // Alert events
-      if (sql.startsWith('SELECT COUNT(*)::int AS active_count FROM supplier_alert_events')) {
-        const activeCount = [...alertEvents.values()].filter((e) => e.status === 'active').length;
-        return { rows: [{ active_count: activeCount }], rowCount: 1 };
+      if (sql.startsWith('SELECT COUNT(*)::int AS active_count,') && sql.includes('FROM supplier_alert_events')) {
+        const active = [...alertEvents.values()].filter((e) => e.status === 'active');
+        const unsent = active.filter((e) => e.delivery_status !== 'sent');
+        return { rows: [{ active_count: active.length, unsent_count: unsent.length }], rowCount: 1 };
       }
       if (sql.startsWith('SELECT * FROM supplier_alert_events WHERE supplier_id = $1 AND status IN (\'active\', \'acked\')')) {
         const list = [...alertEvents.values()]
@@ -673,15 +674,23 @@ function createSupplierMemoryPool() {
         alertEvents.set(row.id, row);
         return { rows: [{ ...row }], rowCount: 1 };
       }
+      if (sql.startsWith('UPDATE supplier_alert_events SET last_notified_at = $2')) {
+        const ev = alertEvents.get(params[0]);
+        if (!ev || ev.status !== params[2] || ev.notification_count !== params[3]
+            || +ev.last_notified_at !== +params[4] || ev.delivery_status !== params[5]) return { rowCount: 0 };
+        alertEvents.set(ev.id, {
+          ...ev, status: 'active', last_notified_at: params[1], delivery_status: 'pending', delivery_detail: '',
+        });
+        return { rowCount: 1 };
+      }
       if (sql.startsWith('UPDATE supplier_alert_events SET subject = $2')) {
         const ev = alertEvents.get(params[0]);
+        if (ev?.delivery_status !== 'pending' || +ev.last_notified_at !== +params[3]) return { rowCount: 0 };
         const updated = {
           ...ev,
           subject: params[1],
           reason: params[2],
-          status: 'active',
           notification_count: ev.notification_count + 1,
-          last_notified_at: params[3],
           delivery_status: params[4],
           delivery_detail: params[5],
         };
@@ -1847,6 +1856,13 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
     return reply.type('text/html; charset=utf-8').send(webIndex.replace('<div id="root"></div>', () => shell));
   });
 
+  const seeded = (await app.inject({ method: 'GET', url: '/api/admin/suppliers' })).json();
+  const alertId = randomUUID();
+  pool.state.alertEvents.set(alertId, {
+    id: alertId, supplier_id: seeded.suppliers[0].id, category: 'llm', subtype: 'llm_model',
+    level: 'critical', status: 'active', notification_count: 22, created_at: new Date(),
+    delivery_status: 'skipped_unconfigured', delivery_detail: '测试发信配置缺失',
+  });
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   originUrl = new URL(address);
 
@@ -1875,6 +1891,13 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   await llmSection.waitFor({ state: 'visible' });
   await apiSection.waitFor({ state: 'visible' });
   assert.ok(await page.getByText('邮件预警：ffdeml@gmail.com').isVisible());
+  assert.match(await page.getByRole('alert').textContent(), /1 条活跃预警/);
+  await page.getByRole('button', { name: '检查邮件设置' }).click();
+  await page.getByRole('button', { name: '收起通道配置' }).click();
+  const skippedRow = page.getByRole('row').filter({ hasText: '测试发信配置缺失' });
+  assert.match(await skippedRow.textContent(), /未发送/);
+  assert.doesNotMatch(await skippedRow.textContent(), /累计通知/);
+  await page.getByRole('tab', { name: /供货商账户与水位/ }).click();
   assert.equal(await llmSection.locator('article.sup-card').count(), 4);
 
   // Navigate LLM section pager to Page 2 (shows remaining 2 of 6 LLM suppliers) and back to Page 1

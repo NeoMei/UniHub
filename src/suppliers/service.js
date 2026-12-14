@@ -739,11 +739,26 @@ async function processAlertTransitionForSupplier(pool, {
       ? Number(alertSettingsRow.critical_repeat_minutes ?? 120)
       : Number(alertSettingsRow.warning_repeat_minutes ?? 1440);
     const lastSentMs = topOpen.last_notified_at ? new Date(topOpen.last_notified_at).getTime() : 0;
-    if (now.getTime() - lastSentMs < repeatMinutes * 60_000) {
+    // A skipped delivery never contacted a provider. Allow one early retry after
+    // the operator saves settings, but keep throttling sent or uncertain mail.
+    const retrySkipped = alertSettingsRow.enabled
+      && topOpen.delivery_status.startsWith('skipped_')
+      && new Date(alertSettingsRow.updated_at).getTime() > lastSentMs;
+    if (!retrySkipped && now.getTime() - lastSentMs < repeatMinutes * 60_000) {
       return { status: 'cooldown', eventId: topOpen.id };
     }
 
-    // Cooldown expired: send repeat reminder on existing active event
+    // A manual sync can overlap the background worker. Claim the reminder
+    // before sending and do not undo an acknowledgement made during delivery.
+    const claim = await pool.query(
+      `UPDATE supplier_alert_events SET last_notified_at = $2, status = 'active',
+         delivery_status = 'pending', delivery_detail = ''
+       WHERE id = $1 AND status = $3 AND notification_count = $4
+         AND date_trunc('milliseconds', last_notified_at) IS NOT DISTINCT FROM $5 AND delivery_status = $6`,
+      [topOpen.id, now, topOpen.status, topOpen.notification_count, topOpen.last_notified_at, topOpen.delivery_status],
+    );
+    if (claim.rowCount !== 1) return { status: 'cooldown', eventId: topOpen.id };
+
     const mailContent = buildSupplierAlertEmailContent({
       level: status,
       supplier: mappedSupplier,
@@ -776,12 +791,10 @@ async function processAlertTransitionForSupplier(pool, {
       `UPDATE supplier_alert_events SET
          subject = $2,
          reason = $3,
-         status = 'active',
          notification_count = notification_count + 1,
-         last_notified_at = $4,
          delivery_status = $5,
          delivery_detail = $6
-       WHERE id = $1`,
+       WHERE id = $1 AND last_notified_at = $4 AND delivery_status = 'pending'`,
       [topOpen.id, mailContent.subject, alertReason, now, delivery.status, delivery.detail],
     );
     return delivery;
@@ -2224,7 +2237,8 @@ export async function readSuppliersDashboard(pool, {
       [currency],
     ),
     pool.query(
-      `SELECT COUNT(*)::int AS active_count
+      `SELECT COUNT(*)::int AS active_count,
+              COUNT(*) FILTER (WHERE delivery_status <> 'sent')::int AS unsent_count
        FROM supplier_alert_events
        WHERE status = 'active'`,
     ),
@@ -2280,6 +2294,7 @@ export async function readSuppliersDashboard(pool, {
       shortestRunway,
       topupPaidMinorByCategory: topupByCat,
       activeAlertEventsCount: Number(activeAlertsRows[0]?.active_count ?? 0),
+      unsentActiveAlertCount: Number(activeAlertsRows[0]?.unsent_count ?? 0),
     },
     suppliers,
   };
