@@ -1923,12 +1923,20 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
 
   // Verify Baidu AI Studio Config Modal: 2-column CSS grid alignment (P1/P0 thresholds & 5/2 runway days side-by-side) + live Token probe,
   // then switch to manual ledger_deduction to also verify prepaid pack deduction & replenishment workflow end-to-end
+  // Keep the trend response pending until the operator can already see the fields.
+  const trend = Promise.withResolvers();
+  await page.route('**/api/admin/suppliers/*/snapshots?days=14', async route => {
+    await trend.promise;
+    await route.continue();
+  }, { times: 1 });
   await ocrCard.getByRole('button', { name: '配置与趋势' }).click();
   const ocrDailyCfg = page.getByRole('dialog', { name: '供货商采集配置与趋势' });
   await ocrDailyCfg.waitFor({ state: 'visible' });
   assert.match(await ocrDailyCfg.textContent(), /每日自动重置免费配额上限/);
   assert.match(await ocrDailyCfg.textContent(), /飞桨 AI Studio Access Token/);
   const p1Box = await ocrDailyCfg.getByLabel(/P1 预警水位线/).boundingBox();
+  trend.resolve();
+  await ocrDailyCfg.getByRole('img', { name: '供货商剩余额度变化趋势图' }).waitFor();
   const p0Box = await ocrDailyCfg.getByLabel(/P0 紧急水位线/).boundingBox();
   assert.ok(p1Box && p0Box && Math.abs(p1Box.y - p0Box.y) <= 2, `Expected P1/P0 threshold inputs aligned side-by-side, got y=${p1Box?.y} vs ${p0Box?.y}`);
   const warnDayBox = await ocrDailyCfg.getByLabel('预警天数').boundingBox();
