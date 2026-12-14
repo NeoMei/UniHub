@@ -1005,8 +1005,8 @@ test('企业分组隔离成员归属、保留企业权限并随成员离开清�
 
 test('device session exposes memberRole and device enterprise groups enforces role-scoped directory access', async t => {
   const { app, pool, login, session: owner, begin, approve, poll, bearer } = await deviceFixture(t);
-  const admin = await login('admin');
-  const member = await login('member');
+  const admin = await signIn({ app, login }, 'admin');
+  const member = await signIn({ app, login }, 'member');
   const enterprise = (await change(app, owner, 'POST', '/api/accounts/enterprises', { name: '灵犀科技' })).json().accountId;
   const otherEnterprise = (await change(app, owner, 'POST', '/api/accounts/enterprises', { name: '兄弟公司' })).json().accountId;
 
@@ -1026,22 +1026,15 @@ test('device session exposes memberRole and device enterprise groups enforces ro
 
   async function issueFor(actorSession, accountId) {
     const device = await begin();
-    const review = await app.inject({
-      method: 'POST',
-      url: new URL(device.verificationUrl).pathname,
-      cookies: actorSession.cookies,
-      headers: { origin: 'http://127.0.0.1:14000' },
-      payload: { _csrf: actorSession.csrf, userCode: device.userCode, accountId, decision: 'review' },
+    const path = new URL(device.verificationUrl).pathname;
+    const review = await change(app, actorSession, 'POST', path, {
+      userCode: device.userCode, accountId, decision: 'review',
     });
-    assert.equal(review.statusCode, 200);
-    const approved = await app.inject({
-      method: 'POST',
-      url: new URL(device.verificationUrl).pathname,
-      cookies: actorSession.cookies,
-      headers: { origin: 'http://127.0.0.1:14000' },
-      payload: { _csrf: actorSession.csrf, userCode: device.userCode, accountId, decision: 'approve', payerConfirmation: payerConfirmation(review) },
+    assert.equal(review.statusCode, 200, review.body);
+    const approved = await change(app, actorSession, 'POST', path, {
+      userCode: device.userCode, accountId, decision: 'approve', payerConfirmation: payerConfirmation(review),
     });
-    assert.equal(approved.statusCode, 200);
+    assert.equal(approved.statusCode, 200, approved.body);
     await pool.query('UPDATE device_authorizations SET next_poll_at = NULL');
     const exchanged = await poll(device);
     assert.equal(exchanged.statusCode, 200, exchanged.body);
