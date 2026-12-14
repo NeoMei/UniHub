@@ -177,7 +177,7 @@ export function registerDeviceCommerce(app, pool, requireDeviceGrant, {
     const target = { appId, accountId, userId, region, currency, targetTierId: body.tierId, autoRenew: body.autoRenew === true };
     try {
       if (body.operation === 'quote' && Object.keys(body).every(k => ['operation', 'versionId', 'tierId', 'autoRenew'].includes(k))) {
-        const quote = await quotePersonalUpgrade(pool, { ...target, deviceQuote: true });
+        const quote = await quotePersonalUpgrade(pool, target);
         if (quote.targetVersionId !== body.versionId.toLowerCase()) throw new BillingError('offer_changed', 409);
         return { quote: { oldSubscriptionId: quote.oldSubscriptionId, estimatedReturnMinor: quote.estimatedReturnNowMinor,
           priceMinor: quote.newPriceMinor } };

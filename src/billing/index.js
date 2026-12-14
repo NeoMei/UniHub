@@ -381,7 +381,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
     try {
       const account = await activeAccount(pool, request.auth);
       const body = request.body ?? {};
-      return quotePersonalUpgrade(pool, {
+      return await quotePersonalUpgrade(pool, {
         accountId: account.id,
         appId: body.appId,
         targetTierId: body.targetTierId,
@@ -456,7 +456,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
   app.put('/api/billing/subscriptions/:subscriptionId/scheduled-change', write, async (request, reply) => {
     try {
       const account = await activeAccount(pool, request.auth);
-      return scheduleSubscriptionChange(pool, {
+      return await scheduleSubscriptionChange(pool, {
         accountId: account.id,
         userId: request.auth.userId,
         subscriptionId: request.params.subscriptionId,
@@ -485,7 +485,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
   app.put('/api/billing/subscriptions/:subscriptionId/auto-renew', write, async (request, reply) => {
     try {
       const account = await activeAccount(pool, request.auth);
-      return setAutoRenew(pool, {
+      return await setAutoRenew(pool, {
         accountId: account.id,
         userId: request.auth.userId,
         subscriptionId: request.params.subscriptionId,

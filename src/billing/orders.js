@@ -305,6 +305,9 @@ export async function createCheckout(pool, {
     if (orderType === 'renew' || orderType === 'upgrade') {
       throw new BillingError('order_type_requires_stage2c', 409);
     }
+    // New expansions must use the subscription endpoint with period proration.
+    // The fulfillment worker still supports previously confirmed expansion orders.
+    if (orderType === 'seat_expand') throw new BillingError('seat_expansion_required', 409);
     if (orderType === 'subscribe') {
       const pending = await connection.query(`
         SELECT 1 FROM commerce_orders WHERE account_id = $1 AND app_id = $2
@@ -323,9 +326,6 @@ export async function createCheckout(pool, {
       FOR UPDATE`, [accountId, normalized.appId]);
     const activeSubscription = active.rows[0] ?? null;
     if (orderType === 'subscribe' && activeSubscription) throw new BillingError('subscription_active', 409);
-    if (orderType === 'seat_expand' && (!activeSubscription || account.kind !== 'enterprise')) {
-      throw new BillingError('subscription_not_found', 409);
-    }
     if (productType === 'credit_pack') {
       checkPackEligibility(card, activeSubscription);
       if (normalized.versionId && !device) {
