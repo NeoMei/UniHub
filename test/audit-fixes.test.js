@@ -195,9 +195,13 @@ test('Audit fixes: enterprise canRecharge guard, pendingCheckout cleanup, upgrad
     lagoHandler: async ({ method, url, body }) => {
       if (failLago) return { status: 503, body: { error: 'down' } };
       if (url === '/api/v1/customers' && method === 'POST') return { status: 200, body: { customer: body.customer } };
+      if (method === 'GET' && url.startsWith('/api/v1/invoices?purchase_order_number=')) {
+        return { status: 200, body: { invoices: [] } };
+      }
       if (url === '/api/v1/invoices' && method === 'POST') {
         invoicedOrders.push(body.invoice.fees[0].description);
-        return { status: 200, body: { invoice: { lago_id: `inv-${invoicedOrders.length}` } } };
+        const total = body.invoice.fees.reduce((sum, fee) => sum + fee.units * fee.unit_amount_cents, 0);
+        return { status: 200, body: { invoice: { lago_id: `inv-${invoicedOrders.length}`, ...body.invoice, total_amount_cents: total } } };
       }
       if (url.startsWith('/api/v1/invoices/') && method === 'PUT') return { status: 200, body: { invoice: { payment_status: 'succeeded' } } };
       return { status: 404 };

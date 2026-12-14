@@ -323,9 +323,13 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
       lagoCalls.push({ method, url, body });
       if (lagoDown) return { status: 503, body: { error: 'lago_unavailable' } };
       if (url === '/api/v1/customers' && method === 'POST') return { status: 200, body: { customer: body.customer } };
+      if (method === 'GET' && url.startsWith('/api/v1/invoices?purchase_order_number=')) {
+        return { status: 200, body: { invoices: [] } };
+      }
       if (url === '/api/v1/invoices' && method === 'POST') {
         assert.equal(body.invoice.skip_psp, true);
-        return { status: 200, body: { invoice: { lago_id: 'lago-inv-001', ...body.invoice } } };
+        const total = body.invoice.fees.reduce((sum, fee) => sum + fee.units * fee.unit_amount_cents, 0);
+        return { status: 200, body: { invoice: { lago_id: 'lago-inv-001', ...body.invoice, total_amount_cents: total } } };
       }
       if (url.startsWith('/api/v1/invoices/') && method === 'PUT') {
         assert.equal(body.invoice.payment_status, 'succeeded');
