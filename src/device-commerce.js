@@ -4,7 +4,7 @@ import { resolveCommerceVersion } from './commerce/versions.js';
 import { isUuid } from './database.js';
 import { quotePersonalUpgrade, executePersonalUpgrade } from './billing/upgrade.js';
 import { setAutoRenew } from './billing/subscriptions.js';
-import { createCheckout, readPurchaseAccount } from './billing/orders.js';
+import { createCheckout, readPurchaseAccount, renewalNoticeSql } from './billing/orders.js';
 import { createPaymentOrder, readWallet, serializeWallet } from './billing/wallet.js';
 import { parseAmountMinor } from './billing/validation.js';
 import { BillingError, sendBillingError } from './billing/errors.js';
@@ -37,6 +37,7 @@ async function readStore(pool, { accountId, userId, appId, appName, provider }, 
     memberships: async () => (await pool.query(`
       SELECT s.id, s.tier_id AS "tierId", COALESCE(o.snapshot_json #>> '{card,display,name}', s.tier_id) AS name,
              s.tier_rank AS "tierRank", s.seat_count AS "seatCount", s.status, (s.status = 'active' AND s.period_start <= statement_timestamp() AND s.period_end > statement_timestamp()) AS current,
+             ${renewalNoticeSql} AS "renewalNotice",
              s.auto_renew AS "autoRenew", s.period_end AS "periodEnd", s.billing_cycle AS "billingCycle",
              COALESCE(o.snapshot_json #> '{card,rule,entitlementKeys}', '[]'::jsonb) AS "entitlementKeys"
       FROM app_subscriptions s JOIN commerce_orders o ON o.id = s.source_order_id

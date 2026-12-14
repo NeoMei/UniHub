@@ -1091,6 +1091,12 @@ export function OrdersPage({ session, publicApps = [] }) {
                   <div className="text-xs text-[#142B35]/70">
                     周期：{sub.billingCycle} · 席位：{sub.seatCount} · 到期：{formatDateTime(sub.periodEnd)}
                   </div>
+                  {sub.renewalNotice === 'upcoming_auto_renew_3d' && (
+                    <p className="text-sm font-medium text-[#087F8C]">将在 3 天内自动续费，请确认钱包余额。如需取消，请在到期前关闭自动续费。</p>
+                  )}
+                  {sub.renewalNotice === 'price_increased_reauth_required' && (
+                    <p className="text-sm font-medium text-amber-800">续费价格已超过授权金额，本期未扣款。如需继续使用，请到商店确认新价格并重新订阅。</p>
+                  )}
                   {sub.scheduledChange && (
                     <div className="text-xs font-medium text-[#087F8C]">
                       已预约下周期变更为：{sub.scheduledChange.targetTierId}（{sub.scheduledChange.targetSeatCount} 席）

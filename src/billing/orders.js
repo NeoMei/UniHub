@@ -31,6 +31,7 @@ function mapSubscription(row) {
     periodEnd: row.period_end,
     currentGrantCycleIndex: row.current_grant_cycle_index,
     scheduledChange: row.scheduled_change_json,
+    ...(row.renewal_notice ? { renewalNotice: row.renewal_notice } : {}),
     updatedAt: row.updated_at,
   };
 }
@@ -419,9 +420,22 @@ export async function listOrders(pool, accountId) {
   return rows.map(mapOrder);
 }
 
+// A completed renewal_notice publishes a message in the portal and device store.
+// Use the outbox's unique key to select only this subscription and billing period.
+export const renewalNoticeSql = `(
+  SELECT b.payload_json->>'reason' FROM billing_outbox b
+  WHERE b.topic = 'renewal_notice' AND b.status = 'done'
+    AND b.dedupe_key = (CASE
+      WHEN s.status = 'active' AND s.auto_renew AND s.period_end > statement_timestamp() THEN 'renewal_notice:'
+      WHEN s.status = 'expired' THEN 'reauth:'
+    END) || s.id::text || ':' || to_char(s.period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+    AND b.payload_json->>'accountId' = s.account_id::text
+    AND b.payload_json->>'appId' = s.app_id::text
+)`;
+
 export async function listSubscriptions(pool, accountId) {
   const { rows } = await pool.query(`
-    SELECT * FROM app_subscriptions WHERE account_id = $1
+    SELECT s.*, ${renewalNoticeSql} AS renewal_notice FROM app_subscriptions s WHERE account_id = $1
     ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, period_end DESC LIMIT 100`, [accountId]);
   return rows.map(mapSubscription);
 }
@@ -446,9 +460,10 @@ export async function processPendingOutbox(pool, { limit = 20, lagoConfig = null
         currentPendingId = pending.id;
         if (pending.topic === 'grant_entitlement') {
           await fulfillOrder(connection, pending.payload_json.orderId);
-        } else {
+        } else if (pending.topic !== 'renewal_notice') {
           const handler = outboxHandlers.get(pending.topic);
-          const result = await handler?.(connection, pending.payload_json, { pool, lagoConfig });
+          if (!handler) throw new Error('outbox_handler_missing');
+          const result = await handler(connection, pending.payload_json, { pool, lagoConfig });
           if (result?.status === 'skipped') {
             // A disabled integration keeps its durable jobs and retry budget until resumed.
             pausedTopics.push(pending.topic);

@@ -385,6 +385,15 @@ test('Stage 2c (2c-2 & 2c-3): 企业增席补差、预约降档/减席与取消�
   const noticeRun = await ctx.req(operator, 'POST', '/api/internal/billing/renewals/process', { now: nearEnd });
   assert.equal(noticeRun.statusCode, 200);
   assert.ok(noticeRun.json().noticesSent.includes(proSub.id));
+  const readNotice = async () => {
+    const res = await ctx.req(dfUser, 'GET', '/api/billing/subscriptions');
+    return res.json().subscriptions.find(s => s.id === proSub.id).renewalNotice;
+  };
+  assert.equal(await readNotice(), undefined);
+  await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  assert.equal(await readNotice(), 'upcoming_auto_renew_3d');
+  const replay = await ctx.req(operator, 'POST', '/api/internal/billing/renewals/process', { now: nearEnd });
+  assert.deepEqual(replay.json().noticesSent, []);
 
   // Publish higher price for pro_monthly (¥129 -> ¥159) effective before period_end -> auto-renew halts & requests re-auth!
   const cardsRes = await ctx.req(operator, 'GET', `/api/admin/apps/${dfApp.id}/product-drafts?kind=personal`);
@@ -408,6 +417,9 @@ test('Stage 2c (2c-2 & 2c-3): 企业增席补差、预约降档/减席与取消�
   assert.equal(priceGuardRun.statusCode, 200);
   assert.equal(priceGuardRun.json().haltedPriceIncrease.length, 1);
   assert.equal(priceGuardRun.json().haltedPriceIncrease[0].subscriptionId, proSub.id);
+  assert.equal(await readNotice(), undefined);
+  await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  assert.equal(await readNotice(), 'price_increased_reauth_required');
   // Zero charge on price increase
   assert.equal((await ctx.req(dfUser, 'GET', '/api/wallet')).json().wallet.availableMinor, walletBeforeRenew);
 
