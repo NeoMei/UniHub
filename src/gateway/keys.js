@@ -41,18 +41,22 @@ function mapKey(row) {
 }
 
 async function verifyKeySubjectAccess(connection, { accountId, appId, userId }) {
-  const { rows: [account] } = await connection.query(`
-    SELECT a.id, a.kind, a.owner_id, m.role, m.access_tier
-    FROM accounts a
-    LEFT JOIN enterprise_members m ON m.account_id = a.id AND m.user_id = $2
-    WHERE a.id = $1 FOR SHARE OF a`, [accountId, userId]);
+  // Membership writers serialize on the account. A join in the locking
+  // statement could still see the member snapshot from before the wait.
+  const { rows: [account] } = await connection.query(
+    'SELECT kind, owner_id FROM accounts WHERE id = $1 FOR SHARE', [accountId],
+  );
   if (!account) throw new BillingError('account_forbidden', 403);
   if (account.kind === 'personal') {
     if (account.owner_id !== userId) throw new BillingError('account_forbidden', 403);
     return { accountKind: 'personal' };
   }
-  if (!account.role) throw new BillingError('account_forbidden', 403);
-  if (account.access_tier === 'free') throw new BillingError('free_member_token_not_allowed', 403);
+  const { rows: [member] } = await connection.query(
+    'SELECT access_tier FROM enterprise_members WHERE account_id = $1 AND user_id = $2 FOR SHARE',
+    [accountId, userId],
+  );
+  if (!member) throw new BillingError('account_forbidden', 403);
+  if (member.access_tier === 'free') throw new BillingError('free_member_token_not_allowed', 403);
 
   // ALL enterprise members (including owner and admin) must hold an active per-app seat!
   const { rowCount } = await connection.query(`

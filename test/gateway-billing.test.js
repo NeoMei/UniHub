@@ -520,8 +520,16 @@ test('Stage 3: 企业撤席 vs 在途原周期结算、并发额度竞争、补�
   try {
     await keyWriter.query('BEGIN');
     await keyWriter.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [entId]);
-    const issuance = ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'RacingDowngrade' });
-    await new Promise(resolve => setImmediate(resolve));
+    const issuance = Promise.resolve(ctx.req(member, 'POST', '/api/keys', { appId: swApp.id, name: 'RacingDowngrade' }));
+    // Wait for the account lock, not just one event-loop turn.
+    const deadline = Date.now() + 5000;
+    while (true) {
+      const { rows: [wait] } = await keyWriter.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
+      if (wait.blocked) break;
+      assert.ok(Date.now() < deadline, 'key issuance did not wait for the membership writer');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
     await keyWriter.query(`UPDATE enterprise_members SET access_tier='free' WHERE account_id=$1 AND user_id=$2`, [entId, member.user.id]);
     await keyWriter.query(`UPDATE model_api_keys SET status='revoked', revoked_at=statement_timestamp() WHERE account_id=$1 AND user_id=$2`, [entId, member.user.id]);
     await keyWriter.query('COMMIT');
