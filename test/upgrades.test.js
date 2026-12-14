@@ -355,6 +355,12 @@ test('Stage 2c (2c-2 & 2c-3): 企业增席补差、预约降档/减席与取消�
   const cancelSched = await ctx.req(entOwner, 'DELETE', `/api/billing/subscriptions/${entSub.id}/scheduled-change`, {});
   assert.equal(cancelSched.statusCode, 200);
   assert.equal(cancelSched.json().subscription.scheduledChange, null);
+  const scheduled = await ctx.req(entOwner, 'PUT', `/api/billing/subscriptions/${entSub.id}/scheduled-change`, {
+    targetTierId: 'ent_seat_monthly', targetSeatCount: 2,
+  });
+  assert.equal(scheduled.statusCode, 200);
+  const off = await ctx.req(entOwner, 'PUT', `/api/billing/subscriptions/${entSub.id}/auto-renew`, { autoRenew: false });
+  assert.equal(off.json().subscription.scheduledChange, null);
 
   // Personal DocFlow subscription: OCR pack expires sooner & is consumed first + upgrade + renewal price-increase protection
   const dfUser = await ctx.signIn('df-personal');
@@ -474,6 +480,47 @@ test('resumed purchases consume exactly the matching paid order once and preserv
   assert.equal((await read(intent.paymentOrder.id)).pendingCheckout, null);
 });
 
+test('scheduled purchases respect the accepted target price with or without automatic renewals', async t => {
+  const ctx = await fixture(t);
+  const operator = await ctx.signIn('operator');
+  const { app } = await seedDocFlow(ctx.pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
+  const accounts = [];
+  for (const autoRenew of [true, false]) {
+    const user = await ctx.signIn('schedule-' + autoRenew);
+    await ctx.topUp(user, 50000, 'schedule-' + autoRenew);
+    const sale = await ctx.req(user, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'standard_monthly', autoRenew });
+    assert.equal(sale.statusCode, 201, sale.body);
+    await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+    const [sub] = (await ctx.req(user, 'GET', '/api/billing/subscriptions')).json().subscriptions;
+    const endpoint = '/api/billing/subscriptions/' + sub.id + '/scheduled-change';
+    const stale = await ctx.req(user, 'PUT', endpoint, { targetTierId: 'pro_monthly', expectedUnitPriceMinor: '500' });
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.equal(stale.json().error, 'quote_changed');
+    const schedule = await ctx.req(user, 'PUT', endpoint, { targetTierId: 'pro_monthly', expectedUnitPriceMinor: '12900' });
+    assert.equal(schedule.statusCode, 200, schedule.body);
+    accounts.push({ user, sub, before: sale.json().wallet.availableMinor, schedule: schedule.json() });
+  }
+  const base = '/api/admin/apps/' + app.id + '/product-drafts';
+  const cards = (await ctx.req(operator, 'GET', base + '?kind=personal')).json().cards;
+  const pro = cards.find(card => card.tierId === 'pro_monthly');
+  const updated = await ctx.req(operator, 'PUT', base + '/' + pro.id, {
+    accountKind: 'personal', productType: 'membership', tierId: pro.tierId, tierRank: 30,
+    rule: { billingCycle: 'monthly', priceMinor: 15900, baseCredits: 3200, bonusCredits: 600 }, display: pro.display,
+  });
+  assert.equal(updated.statusCode, 200, updated.body);
+  const published = await ctx.req(operator, 'POST', base + '/' + pro.id + '/publish', {});
+  assert.equal(published.statusCode, 201, published.body);
+  const now = new Date(Date.parse(accounts.at(-1).sub.periodEnd) + 60000);
+  const run = await ctx.req(operator, 'POST', '/api/internal/billing/renewals/process', { now });
+  assert.equal(run.statusCode, 200, run.body);
+  assert.equal(run.json().haltedPriceIncrease.length, 2);
+  assert.deepEqual(run.json().renewed, []);
+  for (const { user, before, schedule } of accounts) {
+    assert.equal(schedule.subscription.scheduledChange.authorizedUnitPriceMinor, '12900');
+    assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.availableMinor, before);
+  }
+});
+
 test('continuous subscription consent determines the amount charged at checkout, upgrade and renewal', async (t) => {
   const ctx = await fixture(t);
   const operator = await ctx.signIn('operator');
@@ -516,6 +563,49 @@ test('continuous subscription consent determines the amount charged at checkout,
   await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
   const expiry = await ctx.pool.query("SELECT abs(extract(epoch from (expires_at - (created_at + interval '1 month')))) AS drift FROM credit_batches WHERE source_order_id=$1", [pack.json().order.id]);
   assert.ok(Number(expiry.rows[0].drift) < 2);
+});
+
+test('disabling an app stops new portal charges and due renewals without removing purchase history', async t => {
+  const ctx = await fixture(t);
+  const op = await ctx.signIn('operator');
+  const buyer = await ctx.signIn('subscriber');
+  const { app } = await seedSuperWagie(ctx.pool, { operatorUserId: op.user.id, region: 'cn', currency: 'CNY' });
+  await ctx.topUp(buyer, 100000, 'disabled-charge-test');
+  const post = (url, body) => ctx.req(buyer, 'POST', '/api/billing/' + url, { appId: app.id, ...body });
+  assert.equal((await post('checkout', { tierId: 'pro_monthly', autoRenew: true })).statusCode, 201);
+  await ctx.req(op, 'POST', '/api/internal/billing/outbox/process', {});
+  const sub = (await ctx.req(buyer, 'GET', '/api/billing/subscriptions')).json().subscriptions[0];
+  const balance = async () => (await ctx.req(buyer, 'GET', '/api/wallet')).json().wallet.availableMinor;
+  const before = await balance();
+  const upcoming = new Date(Date.parse(sub.periodEnd) - 2 * 86400000);
+  await ctx.req(op, 'POST', '/api/internal/billing/renewals/process', { now: upcoming });
+  await ctx.req(op, 'POST', '/api/internal/billing/outbox/process', {});
+  const notice = async () => (await ctx.req(buyer, 'GET', '/api/billing/subscriptions')).json().subscriptions[0].renewalNotice;
+  assert.equal(await notice(), 'upcoming_auto_renew_3d');
+  await ctx.pool.query('UPDATE apps SET enabled = false WHERE id = $1', [app.id]);
+  assert.equal(await notice(), undefined);
+  for (const [url, body] of [
+    ['checkout', { tierId: 'pack_200', versionId: sub.commerceVersionId }],
+    ['upgrades/quote', { targetTierId: 'max_monthly' }],
+    ['upgrades', { targetTierId: 'max_monthly' }],
+  ]) {
+    const denied = await post(url, body);
+    assert.equal(denied.statusCode, 403, denied.body);
+    assert.equal(denied.json().error, 'app_forbidden');
+  }
+  const change = await ctx.req(buyer, 'PUT', '/api/billing/subscriptions/' + sub.id + '/scheduled-change', {
+    targetTierId: 'max_monthly',
+  });
+  assert.equal(change.statusCode, 403);
+  const auto = '/api/billing/subscriptions/' + sub.id + '/auto-renew';
+  assert.equal((await ctx.req(buyer, 'PUT', auto, { autoRenew: true })).statusCode, 403);
+  const soon = new Date(new Date(sub.periodEnd) - 86400000);
+  const reminder = await ctx.req(op, 'POST', '/api/internal/billing/renewals/process', { now: soon });
+  assert.deepEqual(reminder.json().noticesSent, []);
+  const run = await ctx.req(op, 'POST', '/api/internal/billing/renewals/process', { now: new Date(Date.parse(sub.periodEnd) + 1000) });
+  assert.deepEqual(run.json().expiredGracefully, [{ subscriptionId: sub.id, reason: 'app_disabled' }]);
+  assert.equal(await balance(), before);
+  assert.equal((await ctx.req(buyer, 'GET', '/api/billing/orders')).json().orders.length, 1);
 });
 
 test('enterprise renewals carry assigned seats and existing keys across periods within purchased capacity', async t => {
@@ -573,8 +663,15 @@ test('enterprise renewals carry assigned seats and existing keys across periods 
   assert.equal(schedule.statusCode, 200, schedule.body);
   const second = (await renew()).renewed[0];
   assert.deepEqual((await seats()).map(s => [s.subscriptionId, s.userId]), [[second.newSubscriptionId, owner.user.id]]);
+  await ctx.pool.query('UPDATE apps SET enabled = false WHERE id = $1', [app.id]);
+  for (const action of ['expand-quote', 'expand']) {
+    const res = await ctx.req(owner, 'POST', `/api/billing/subscriptions/${second.newSubscriptionId}/seats/${action}`, { deltaSeats: 1 });
+    assert.equal(res.statusCode, 403, res.body);
+    assert.equal(res.json().error, 'app_forbidden');
+  }
   const off = await ctx.req(owner, 'PUT', `/api/billing/subscriptions/${second.newSubscriptionId}/auto-renew`, { autoRenew: false });
   assert.equal(off.statusCode, 200);
+  await ctx.pool.query('UPDATE apps SET enabled = true WHERE id = $1', [app.id]);
   assert.equal((await renew()).expiredGracefully[0].reason, 'auto_renew_off');
   assert.deepEqual(await seats(), []);
   await assert.rejects(resolveModelKey(ctx.pool, key, region), { message: 'app_seat_required' });
@@ -606,4 +703,42 @@ test('portal upgrades and new renewal commitments require a current subscription
   }
   assert.equal(await wallet(), before);
   assert.equal((await ctx.req(buyer, 'GET', '/api/billing/orders')).json().orders.length, 1);
+});
+
+test('reconciliation detects unmatched orders even when wallet and credit ledgers balance', async t => {
+  const ctx = await fixture(t);
+  const op = await ctx.signIn('operator');
+  const user = await ctx.signIn('order-audit');
+  const { app } = await seedDocFlow(ctx.pool, { operatorUserId: op.user.id, region: 'cn', currency: 'CNY' });
+  await ctx.topUp(user, 20000, 'funds-audit');
+  const sale = await ctx.req(user, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'standard_monthly' });
+  assert.equal(sale.statusCode, 201, sale.body);
+  const inspect = async () => {
+    const res = await ctx.req(op, 'GET', '/api/admin/billing/reconciliation');
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json();
+  };
+  assert.equal((await inspect()).ok, true);
+  const { rows: [copy] } = await ctx.pool.query(`INSERT INTO commerce_orders (
+    id,order_no,account_id,buyer_user_id,app_id,order_type,commerce_version_id,card_tier_id,
+    quantity,region,currency,paid_minor,snapshot_json,status)
+    SELECT gen_random_uuid(), 'missing', account_id,buyer_user_id,app_id,order_type,
+      commerce_version_id,card_tier_id,quantity,region,currency,paid_minor,snapshot_json,'fulfilled'
+    FROM commerce_orders WHERE id=$1 RETURNING id`, [sale.json().order.id]);
+  const report = await inspect();
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.cashMismatches, []);
+  assert.deepEqual(report.batchMismatches, []);
+  assert.deepEqual(report.orderMismatches, [{
+    accountId: user.activeAccountId, orderId: copy.id, currency: 'CNY', entryType: 'purchase',
+    expectedMinor: '-5900', ledgerMinor: '0', ledgerCount: 0,
+  }]);
+  await ctx.pool.query('UPDATE commerce_orders SET paid_minor=0 WHERE id=$1', [copy.id]);
+  assert.equal((await inspect()).ok, true);
+  await ctx.pool.query('UPDATE payment_orders SET amount_minor=amount_minor+1 WHERE account_id=$1', [user.activeAccountId]);
+  const [mismatch] = (await inspect()).orderMismatches;
+  assert.equal(mismatch.entryType, 'recharge');
+  assert.equal(mismatch.expectedMinor, '20001');
+  assert.equal(mismatch.ledgerMinor, '20000');
+  assert.equal(mismatch.ledgerCount, 1);
 });

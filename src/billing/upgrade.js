@@ -10,6 +10,7 @@ import {
   insertCreditBatch,
   mapOrder,
   mapSubscription,
+  requirePurchasableApp,
   unitsForCredits,
 } from './orders.js';
 
@@ -161,6 +162,7 @@ export async function quotePersonalUpgrade(pool, {
     );
     if (!account || account.kind !== 'personal') throw new BillingError('personal_account_required', 400);
 
+    await requirePurchasableApp(connection, appId);
     const state = await readUpgradeState(connection, {
       accountId, appId, targetTierId, targetVersionId, region, currency,
     });
@@ -318,9 +320,8 @@ export async function executePersonalUpgrade(pool, {
         }
         return { order: mapOrder(prior), duplicate: true };
       }
-      const app = await connection.query('SELECT id FROM apps WHERE id = $1 AND enabled FOR SHARE', [appId]);
-      if (!app.rowCount) throw new BillingError('app_forbidden', 403);
     }
+    await requirePurchasableApp(connection, appId);
     const state = await readUpgradeState(connection, {
       accountId, appId, targetTierId, targetVersionId, region, currency,
     });

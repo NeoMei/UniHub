@@ -168,7 +168,7 @@
 | `GET` | `/api/billing/subscriptions` | `Session` | 查询当前付款账户全部应用订阅。站内提醒 `renewalNotice` 同步至设备商店的 `memberships`，`upcoming_auto_renew_3d` 表示 3 天内自动续费，`price_increased_reauth_required` 表示涨价停扣 |
 | `POST` | `/api/billing/upgrades/quote` / `/api/billing/upgrades` | `Session + CSRF` | 个人套餐升级折算报价与执行。补款后执行升级时同时传入 `resumePaymentOrderId` 锁定原付款单 |
 | `POST` | `/api/billing/subscriptions/:subscriptionId/seats/expand-quote` / `expand` | `Session + CSRF` | 企业订阅加席位按剩余周期折算报价与执行 |
-| `PUT` / `DELETE` | `/api/billing/subscriptions/:subscriptionId/scheduled-change` | `Session + CSRF` | 预约或取消次周期生效的降档/减席/换期变更 |
+| `PUT` / `DELETE` | `/api/billing/subscriptions/:subscriptionId/scheduled-change` | `Session + CSRF` | 预约或取消下周期变更。可传 expectedUnitPriceMinor 核对展示单价，报价变化返回 409。预约按目标单价封顶，涨价或计费周期变更停扣。未开自动续费时仅预约扣款一次，关闭已开启的自动续费会一并取消预约 |
 | `PUT` | `/api/billing/subscriptions/:subscriptionId/auto-renew` | `Session + CSRF` | 开关自动续费及更新授权价格上限 |
 | `GET` | `/api/billing/credits` / `/api/billing/credits/ledger` | `Session` | 查询应用积分余额与积分流水 |
 | `POST` | `/api/billing/credits/holds` / `/:holdId/settle` / `/:holdId/release` | `Session + CSRF` | 门户调试/测试用积分预扣、结算与释放 |
@@ -245,7 +245,7 @@
 | `POST` | `/api/admin/payment-channels/:provider` | `Platform Op` | 启停支付渠道（`wechat` / `alipay` / `stripe`） |
 | `POST` | `/api/admin/billing/payments/:paymentOrderId/refund` | `Platform Op` | 发起原路退款 |
 | `POST` | `/api/admin/billing/payments/:paymentOrderId/chargeback` | `Platform Op` | 记录拒付冲正与欠款冻结 |
-| `GET` | `/api/admin/billing/reconciliation` | `Platform Op` | 运行现金与积分批次全量守恒对账 |
+| `GET` | `/api/admin/billing/reconciliation` | `Platform Op` | 复核钱包、积分批次与分佣账本。orderMismatches 逐笔核对商品扣款、充值入账与原始订单，退款与补返另记流水。金额按现金流方向带符号，expectedMinor 为空代表流水缺少对应订单 |
 | `GET` | `/api/admin/reconciling-holds` / `/api/admin/holds/:holdId/evidence` | `Platform Op` | 查看待核查预扣与证据详情 |
 | `GET` / `POST` | `/api/admin/platform-differences` / `/:id/route-limit-review` | `Platform Op` | 审查平台成本差异并标记路由上限复核 |
 | `GET` / `POST` | `/api/admin/lago/queue` / `failed` / `retry/:orderId` | `Platform Op` | 管理 Lago 异步出账队列 |
