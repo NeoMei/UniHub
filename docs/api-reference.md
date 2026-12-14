@@ -245,7 +245,7 @@
 | `POST` | `/api/admin/payment-channels/:provider` | `Platform Op` | 启停支付渠道（`wechat` / `alipay` / `stripe`） |
 | `POST` | `/api/admin/billing/payments/:paymentOrderId/refund` | `Platform Op` | 发起原路退款 |
 | `POST` | `/api/admin/billing/payments/:paymentOrderId/chargeback` | `Platform Op` | 记录拒付冲正与欠款冻结 |
-| `GET` | `/api/admin/billing/reconciliation` | `Platform Op` | 运行现金与积分批次全量守恒对账 |
+| `GET` | `/api/admin/billing/reconciliation` | `Platform Op` | 复核钱包、积分批次与分佣账本。orderMismatches 逐笔核对商品扣款、充值入账与原始订单，退款与补返另记流水。金额按现金流方向带符号，expectedMinor 为空代表流水缺少对应订单 |
 | `GET` | `/api/admin/reconciling-holds` / `/api/admin/holds/:holdId/evidence` | `Platform Op` | 查看待核查预扣与证据详情 |
 | `GET` / `POST` | `/api/admin/platform-differences` / `/:id/route-limit-review` | `Platform Op` | 审查平台成本差异并标记路由上限复核 |
 | `GET` / `POST` | `/api/admin/lago/queue` / `failed` / `retry/:orderId` | `Platform Op` | 管理 Lago 异步出账队列 |
