@@ -235,7 +235,7 @@ export async function executeSeatExpansion(pool, {
 }
 
 export async function scheduleSubscriptionChange(pool, {
-  accountId, userId, subscriptionId, targetTierId, targetSeatCount = null, region,
+  accountId, userId, subscriptionId, targetTierId, targetSeatCount = null, expectedUnitPriceMinor, region,
 }) {
   if (!isUuid(accountId) || !isUuid(userId) || !isUuid(subscriptionId)) {
     throw new BillingError('invalid_scheduled_change', 400);
@@ -259,11 +259,16 @@ export async function scheduleSubscriptionChange(pool, {
     const nextSeatCount = account.kind === 'enterprise'
       ? Number(targetSeatCount ?? sub.seat_count)
       : 1;
-    if (!Number.isSafeInteger(nextSeatCount) || nextSeatCount < 1) {
+    if (!Number.isSafeInteger(nextSeatCount) || nextSeatCount < 1 || nextSeatCount > 2147483647) {
       throw new BillingError('invalid_seat_count', 400);
     }
 
+    const unitPrice = String(subscriptionPriceMinor(targetCard.rule, sub.auto_renew));
+    if (expectedUnitPriceMinor !== undefined && String(expectedUnitPriceMinor) !== unitPrice) {
+      throw new BillingError('quote_changed', 409);
+    }
     const change = {
+      authorizedUnitPriceMinor: unitPrice,
       targetTierId: targetCard.tierId,
       targetCycle: targetCard.rule.billingCycle,
       targetSeatCount: nextSeatCount,
@@ -317,7 +322,9 @@ export async function setAutoRenew(pool, {
       : sub.authorized_renew_price_minor;
     const { rows: [updated] } = await connection.query(`
       UPDATE app_subscriptions
-      SET auto_renew = $1, authorized_renew_price_minor = $2, updated_at = statement_timestamp()
+      SET auto_renew = $1, authorized_renew_price_minor = $2,
+          scheduled_change_json = CASE WHEN auto_renew AND NOT $1 THEN NULL ELSE scheduled_change_json END,
+          updated_at = statement_timestamp()
       WHERE id = $3 RETURNING *`, [autoRenew, nextAuthPrice, sub.id]);
     return { subscription: mapSubscription(updated) };
   });
@@ -420,10 +427,12 @@ export async function processRenewalCycle(pool, { now = new Date(), region, curr
 
       const unitPrice = BigInt(subscriptionPriceMinor(targetCard.rule, sub.auto_renew));
       const totalPrice = unitPrice * BigInt(targetQuantity);
-      const authCap = sub.authorized_renew_price_minor === null ? null : BigInt(sub.authorized_renew_price_minor);
-
-      // Price increase guard checks per-unit price against authorized unit price unless user scheduled the change
-      if (!scheduled && sub.auto_renew && authCap !== null && unitPrice > authCap) {
+      // A scheduled change approves its own offer, even for a single renewal.
+      // Legacy reservations without a quote require confirmation before debit.
+      const cap = scheduled ? scheduled.authorizedUnitPriceMinor : sub.authorized_renew_price_minor;
+      const authCap = cap == null ? null : BigInt(cap);
+      const termsChanged = scheduled && (authCap === null || scheduled.targetCycle !== targetCard.rule.billingCycle);
+      if (termsChanged || (authCap !== null && unitPrice > authCap)) {
         await connection.query(`
           UPDATE app_subscriptions
           SET auto_renew = false, status = 'expired', updated_at = statement_timestamp()
@@ -436,8 +445,9 @@ export async function processRenewalCycle(pool, { now = new Date(), region, curr
           `reauth:${sub.id}:${new Date(sub.period_end).toISOString()}`,
           JSON.stringify({
             subscriptionId: sub.id, accountId: sub.account_id, appId: sub.app_id,
-            reason: 'price_increased_reauth_required',
-            authorizedPriceMinor: authCap.toString(), currentPriceMinor: totalPrice.toString(),
+            reason: termsChanged ? 'terms_changed_reauth_required' : 'price_increased_reauth_required',
+            authorizedPriceMinor: authCap === null ? null : (authCap * BigInt(targetQuantity)).toString(),
+            currentPriceMinor: totalPrice.toString(),
           }),
         ]);
         haltedPriceIncrease.push({ subscriptionId: sub.id, currentPriceMinor: totalPrice.toString() });

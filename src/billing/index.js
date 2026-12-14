@@ -456,12 +456,13 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
   app.put('/api/billing/subscriptions/:subscriptionId/scheduled-change', write, async (request, reply) => {
     try {
       const account = await activeAccount(pool, request.auth);
-      return scheduleSubscriptionChange(pool, {
+      return await scheduleSubscriptionChange(pool, {
         accountId: account.id,
         userId: request.auth.userId,
         subscriptionId: request.params.subscriptionId,
         targetTierId: request.body?.targetTierId,
         targetSeatCount: request.body?.targetSeatCount ?? null,
+        expectedUnitPriceMinor: request.body?.expectedUnitPriceMinor,
         region,
       });
     } catch (error) {

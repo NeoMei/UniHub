@@ -1022,24 +1022,34 @@ export function OrdersPage({ session, publicApps = [] }) {
       const res = await apiRequest(`/api/storefront/products?appId=${encodeURIComponent(sub.appId)}`);
       const cards = res.data.storefronts?.[0]?.cards ?? res.data.cards ?? [];
       const memberships = cards.filter((c) => c.productType === 'membership');
+      if (!memberships.length) throw new Error('当前没有可预约的套餐。');
       setScheduleSub(sub);
       setScheduleCards(memberships);
-      setTargetTierId(memberships[0]?.tierId ?? sub.tierId);
+      setTargetTierId(memberships.find(c => c.tierId === sub.tierId)?.tierId ?? memberships[0].tierId);
       setTargetSeatCount(sub.seatCount ?? 1);
     } catch (err) {
       setStatusMsg({ tone: 'error', text: err.message });
     }
   }
 
+  const selectedRule = scheduleCards.find(c => c.tierId === targetTierId)?.rule;
+  const scheduledUnitPrice = scheduleSub?.autoRenew
+    ? selectedRule?.recurringPriceMinor ?? selectedRule?.priceMinor
+    : selectedRule?.priceMinor;
+  const validSeatCount = Number.isSafeInteger(targetSeatCount) && targetSeatCount > 0 && targetSeatCount <= 2147483647;
+  const scheduledTotal = validSeatCount && scheduledUnitPrice != null
+    ? BigInt(scheduledUnitPrice) * BigInt(targetSeatCount) : null;
+
   async function submitScheduledChange(e) {
     e.preventDefault();
-    if (!scheduleSub) return;
+    if (!scheduleSub || scheduledTotal === null) return;
     try {
       await apiRequest(`/api/billing/subscriptions/${scheduleSub.id}/scheduled-change`, {
         method: 'PUT',
         csrf: session.csrf,
         body: {
           targetTierId,
+          expectedUnitPriceMinor: String(scheduledUnitPrice),
           ...(session.activeAccount?.kind === 'enterprise' ? { targetSeatCount: Number(targetSeatCount) } : {}),
         },
       });
@@ -1047,7 +1057,8 @@ export function OrdersPage({ session, publicApps = [] }) {
       setScheduleSub(null);
       await refresh();
     } catch (err) {
-      setStatusMsg({ tone: 'error', text: err.message });
+      if (err.code === 'quote_changed') setScheduleSub(null);
+      setStatusMsg({ tone: 'error', text: err.code === 'quote_changed' ? '套餐价格已更新，请重新打开预约并确认金额。' : err.message });
     }
   }
 
@@ -1097,16 +1108,22 @@ export function OrdersPage({ session, publicApps = [] }) {
                   {sub.renewalNotice === 'price_increased_reauth_required' && (
                     <p className="text-sm font-medium text-amber-800">续费价格已超过授权金额，本期未扣款。如需继续使用，请到商店确认新价格并重新订阅。</p>
                   )}
-                  {sub.scheduledChange && (
+                  {sub.renewalNotice === 'terms_changed_reauth_required' && (
+                    <p className="text-sm font-medium text-amber-800">预约套餐的价格或周期需要重新确认，本期未扣款。请到商店重新订阅。</p>
+                  )}
+                  {sub.status === 'active' && sub.scheduledChange && (
                     <div className="text-xs font-medium text-[#087F8C]">
-                      已预约下周期变更为：{sub.scheduledChange.targetTierId}（{sub.scheduledChange.targetSeatCount} 席）
+                      已预约下周期变更为 {sub.scheduledChange.targetTierId}（{sub.scheduledChange.targetSeatCount} 席）
+                      {sub.scheduledChange.authorizedUnitPriceMinor != null && (
+                        <span>，到期扣款上限 {formatMoney(BigInt(sub.scheduledChange.authorizedUnitPriceMinor) * BigInt(sub.scheduledChange.targetSeatCount), session.currency)}</span>
+                      )}
                     </div>
                   )}
                 </div>
                 {sub.status === 'active' && (
                   <div className="flex flex-wrap gap-2">
                     <button type="button" onClick={() => toggleAutoRenew(sub)} className="rounded-lg border border-[#DEE8EC] px-3 py-1.5 text-xs font-medium hover:border-[#087F8C]">
-                      {sub.autoRenew ? '关闭自动续费' : '开启自动续费'}
+                      {sub.autoRenew ? (sub.scheduledChange ? '关闭自动续费并取消预约' : '关闭自动续费') : '开启自动续费'}
                     </button>
                     <button type="button" onClick={() => openScheduleForm(sub)} className="rounded-lg border border-[#087F8C] px-3 py-1.5 text-xs font-medium text-[#087F8C] hover:bg-[#087F8C]/10">
                       预约下周期变更
@@ -1138,7 +1155,13 @@ export function OrdersPage({ session, publicApps = [] }) {
                       )}
                     </div>
                   )}
-                  <button type="submit" className="rounded-lg bg-[#087F8C] px-3 py-1.5 text-xs font-semibold text-white">确认预约</button>
+                  <p className="w-full text-sm text-[#142B35]">
+                    {scheduledTotal === null ? '请检查套餐和席位数。' : (
+                      <>到期从钱包扣款 {formatMoney(scheduledTotal, session.currency)}，购买 {selectedRule.billingCycle === 'yearly' ? '一年' : '一个月'}。
+                        {sub.autoRenew ? '此后自动续费。' : '仅扣款一次。'}涨价将停止扣款，生效前可取消预约。</>
+                    )}
+                  </p>
+                  <button type="submit" disabled={scheduledTotal === null} className="rounded-lg bg-[#087F8C] px-3 py-1.5 text-xs font-semibold text-white">确认预约</button>
                   <button type="button" onClick={() => setScheduleSub(null)} className="rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs">取消</button>
                 </form>
               )}

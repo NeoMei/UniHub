@@ -440,6 +440,9 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   if (process.env.UNIHUB_BROWSER_TEST === '1') {
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
     const { withAdminPage } = await import('../web/e2e/admin-browser.mjs');
+    const { verifyScheduledChange } = await import('../web/e2e/scheduled-change.mjs');
+    await t.test('subscription scheduling shows and submits the recurring price limit', () =>
+      withAdminPage(member, page => verifyScheduledChange({ page, origin, appId })));
     const { verifyWalletRecovery } = await import('../web/e2e/wallet-recovery.mjs');
     await t.test('wallet QR settlement resumes only the paid item', () =>
       withAdminPage(member, page => verifyWalletRecovery({ page, origin, member, appId })));
