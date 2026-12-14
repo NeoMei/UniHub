@@ -148,8 +148,13 @@ export async function unusedLoopbackURL() {
   return await serve(reservation, () => {});
 }
 
+export function bridgeExecutable(env = process.env) {
+  const binary = env.WANLIU_BRIDGE_BIN || env.WANLIU_GATEWAY_BIN;
+  return binary ? resolve(binary) : 'new-api';
+}
+
 export async function startBridge(resources, { dir, internalURL, gatewayServiceToken, upstream, calendar, signal, environment = {},
-  bridgeURL, executable = process.env.WANLIU_GATEWAY_BIN ? resolve(process.env.WANLIU_GATEWAY_BIN) : 'new-api' }) {
+  bridgeURL, executable = bridgeExecutable() }) {
   const url = bridgeURL ?? await unusedLoopbackURL();
   const done = childProcess(resources, executable, ['--log-dir='], dir, {
     HOST: host, SERVER_BIND_ADDRESS: host, PORT: new URL(url).port, GIN_MODE: 'release', SQLITE_PATH: 'file:qa?mode=memory&cache=shared',
