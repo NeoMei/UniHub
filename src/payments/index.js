@@ -290,7 +290,8 @@ export function registerPaymentRoutes(app, pool, auth, write, { region, currency
     const account = await activeAccount(pool, request.auth);
     const { rowCount } = await pool.query(`
       UPDATE payment_orders SET pending_checkout_json = NULL
-      WHERE id = $1 AND account_id = $2`, [request.params.paymentOrderId, account.id]);
+      WHERE id = $1 AND account_id = $2 AND initiator_user_id = $3`,
+    [request.params.paymentOrderId, account.id, request.auth.userId]);
     if (rowCount === 0) return reply.code(404).send({ error: 'payment_order_not_found' });
     return reply.code(204).send();
   });

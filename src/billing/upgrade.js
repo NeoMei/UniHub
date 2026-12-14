@@ -5,7 +5,7 @@ import { isUuid, transaction } from '../database.js';
 import { registerBatchSettledHook } from './credits.js';
 import { BillingError } from './errors.js';
 import {
-  clearPendingCheckout,
+  consumePendingCheckout,
   enqueueLagoInvoiceSync,
   insertCreditBatch,
   mapOrder,
@@ -291,7 +291,7 @@ registerBatchSettledHook(finalizeUpgradeIfReady);
 
 export async function executePersonalUpgrade(pool, {
   accountId, userId, appId, targetTierId, targetVersionId = null, region, currency, autoRenew = false,
-  lagoEnabled = false, device = null,
+  lagoEnabled = false, device = null, resumePaymentOrderId,
 }) {
   if (!isUuid(accountId) || !isUuid(userId) || !isUuid(appId) || typeof targetTierId !== 'string') {
     throw new BillingError('invalid_upgrade_request', 400);
@@ -326,6 +326,12 @@ export async function executePersonalUpgrade(pool, {
     });
     if (device && (!state.activeSub.in_period || state.version.id !== device.versionId || state.activeSub.id !== device.oldSubscriptionId
         || state.returnMinor.toString() !== device.returnMinor)) throw new BillingError('quote_changed', 409);
+    if (!device && resumePaymentOrderId !== undefined) {
+      await consumePendingCheckout(connection, resumePaymentOrderId, userId, {
+        accountId, appId, versionId: state.version.id, tierId: targetTierId,
+        quantity: 1, orderType: 'upgrade', autoRenew: Boolean(autoRenew),
+      });
+    }
     const newPriceMinor = BigInt(subscriptionPriceMinor(state.targetCard.rule, autoRenew));
     const { rows: [wallet] } = await connection.query(
       'SELECT * FROM wallet_accounts WHERE account_id = $1 FOR UPDATE', [accountId],
@@ -392,7 +398,6 @@ export async function executePersonalUpgrade(pool, {
       state.targetCard.tierId, region, currency, newPriceMinor.toString(), jsonSafe(snapshot),
       lagoEnabled ? 'pending' : 'skipped', device?.key ?? null,
     ]);
-    if (!device) await clearPendingCheckout(connection, accountId);
     await enqueueLagoInvoiceSync(connection, newOrderId, lagoEnabled);
 
     const afterPurchase = available - newPriceMinor;

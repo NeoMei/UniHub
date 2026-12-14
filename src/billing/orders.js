@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { creditPackPriceMinor, normalizePackEligibility, subscriptionPriceMinor } from '../commerce/validation.js';
 import { resolveCommerceVersion } from '../commerce/versions.js';
-import { transaction } from '../database.js';
+import { isUuid, transaction } from '../database.js';
 import { BillingError } from './errors.js';
 import { BILLING_UNITS_PER_CREDIT, normalizeCheckoutInput } from './validation.js';
 
@@ -129,10 +129,16 @@ async function enqueueLagoInvoiceSync(connection, orderId, lagoEnabled) {
   ]);
 }
 
-async function clearPendingCheckout(connection, accountId) {
-  await connection.query(`
+// Claim the intent in the debit transaction. Concurrent retries cannot spend it twice,
+// and a failed checkout rolls the claim back along with the wallet and order.
+async function consumePendingCheckout(connection, paymentOrderId, userId, intent) {
+  if (!isUuid(paymentOrderId)) throw new BillingError('invalid_payment_order', 400);
+  const { rowCount } = await connection.query(`
     UPDATE payment_orders SET pending_checkout_json = NULL
-    WHERE account_id = $1 AND pending_checkout_json IS NOT NULL`, [accountId]);
+    WHERE id = $1 AND account_id = $2 AND initiator_user_id = $3
+      AND status = 'succeeded' AND pending_checkout_json = $4::jsonb`,
+  [paymentOrderId, intent.accountId, userId, JSON.stringify(intent)]);
+  if (!rowCount) throw new BillingError('pending_checkout_changed', 409);
 }
 
 async function insertCreditBatch(connection, {
@@ -304,6 +310,12 @@ export async function createCheckout(pool, {
           AND order_type = 'subscribe' AND status = 'confirmed' LIMIT 1`, [accountId, normalized.appId]);
       if (pending.rowCount) throw new BillingError('membership_pending', 409);
     }
+    if (!device && input.resumePaymentOrderId !== undefined) {
+      await consumePendingCheckout(connection, input.resumePaymentOrderId, userId, {
+        accountId, appId: normalized.appId, versionId: version.id, tierId: normalized.tierId,
+        quantity: normalized.quantity, orderType, autoRenew: normalized.autoRenew,
+      });
+    }
     const active = await connection.query(`
       SELECT *, period_start <= statement_timestamp() AND period_end > statement_timestamp() AS in_period
       FROM app_subscriptions WHERE account_id = $1 AND app_id = $2 AND status = 'active'
@@ -384,7 +396,6 @@ export async function createCheckout(pool, {
       randomUUID(), accountId, region, currency, (-total).toString(), nextAvailable.toString(),
       wallet.arrears_minor, id, `purchase:${id}`,
     ]);
-    if (!device) await clearPendingCheckout(connection, accountId);
     await connection.query(`
       INSERT INTO billing_outbox (id, dedupe_key, topic, payload_json)
       VALUES ($1, $2, 'grant_entitlement', $3::jsonb)`, [
@@ -474,4 +485,4 @@ export async function processPendingOutbox(pool, { limit = 20, lagoConfig = null
   return { processed, failed };
 }
 
-export { clearPendingCheckout, enqueueLagoInvoiceSync, insertCreditBatch, mapOrder, mapSubscription, unitsForCredits };
+export { consumePendingCheckout, enqueueLagoInvoiceSync, insertCreditBatch, mapOrder, mapSubscription, unitsForCredits };

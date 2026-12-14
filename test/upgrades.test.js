@@ -389,6 +389,46 @@ test('Stage 2c (2c-2 & 2c-3): 企业增席补差、预约降档/减席与取消�
   assert.equal((await ctx.req(operator, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
 });
 
+test('resumed purchases consume exactly the matching paid order once and preserve unrelated intents', async t => {
+  const ctx = await fixture(t);
+  const op = await ctx.signIn('operator');
+  const buyer = await ctx.signIn('payer');
+  const { app } = await seedSuperWagie(ctx.pool, { operatorUserId: op.user.id, region: 'cn', currency: 'CNY' });
+  const buy = input => ctx.req(buyer, 'POST', '/api/billing/checkout', input);
+  const prepare = async tierId => {
+    const response = await buy({ appId: app.id, tierId });
+    assert.equal(response.statusCode, 402, response.body);
+    const { pendingCheckout, paymentOrder } = response.json();
+    return { ...pendingCheckout, resumePaymentOrderId: paymentOrder.id };
+  };
+  const pack = await prepare('pack_200');
+  const plan = await prepare('pro_monthly');
+  const settle = async id => {
+    const res = await ctx.req(buyer, 'POST', '/api/wallet/payment-orders/' + id + '/sandbox-settle', { providerTradeNo: 'sb-' + id });
+    assert.equal(res.statusCode, 200, res.body);
+  };
+  const read = async id => (await ctx.req(buyer, 'GET', '/api/wallet/payment-orders/' + id)).json().paymentOrder;
+  await settle(plan.resumePaymentOrderId);
+  assert.equal((await buy(pack)).statusCode, 409);
+  await settle(pack.resumePaymentOrderId);
+  assert.equal((await buy({ ...pack, resumePaymentOrderId: plan.resumePaymentOrderId })).statusCode, 409);
+  const results = await Promise.all([buy(pack), buy(pack)]);
+  assert.deepEqual(results.map(r => r.statusCode).sort(), [201, 409]);
+  assert.equal((await read(pack.resumePaymentOrderId)).pendingCheckout, null);
+  assert.equal((await read(plan.resumePaymentOrderId)).pendingCheckout.tierId, 'pro_monthly');
+  assert.equal((await buy(plan)).statusCode, 201);
+  await ctx.req(op, 'POST', '/api/internal/billing/outbox/process', {});
+  const upgrade = body => ctx.req(buyer, 'POST', '/api/billing/upgrades', body);
+  const target = { appId: app.id, targetTierId: 'max_monthly' };
+  const intent = (await upgrade(target)).json();
+  assert.equal(intent.error, 'insufficient_funds');
+  await settle(intent.paymentOrder.id);
+  const input = { ...target, targetVersionId: intent.pendingCheckout.versionId };
+  assert.equal((await upgrade({ ...input, resumePaymentOrderId: plan.resumePaymentOrderId })).statusCode, 409);
+  assert.equal((await upgrade({ ...input, resumePaymentOrderId: intent.paymentOrder.id })).statusCode, 201);
+  assert.equal((await read(intent.paymentOrder.id)).pendingCheckout, null);
+});
+
 test('continuous subscription consent determines the amount charged at checkout, upgrade and renewal', async (t) => {
   const ctx = await fixture(t);
   const operator = await ctx.signIn('operator');

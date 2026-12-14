@@ -403,6 +403,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         accountId: account.id,
         userId: request.auth.userId,
         appId: body.appId,
+        resumePaymentOrderId: body.resumePaymentOrderId,
         targetTierId: body.targetTierId,
         targetVersionId: body.targetVersionId ?? null,
         region,
