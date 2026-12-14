@@ -112,6 +112,9 @@ export async function syncOrderToLago(pool, orderId, lagoConfig = {}) {
       'SELECT * FROM commerce_orders WHERE id = $1 FOR NO KEY UPDATE', [orderId],
     );
     if (!order) throw new BillingError('order_not_found', 404);
+    const cash = BigInt(order.paid_minor) - BigInt(order.promotional_minor ?? 0);
+    if (cash === 0n) return { status: 'skipped', orderId };
+    order.paid_minor = cash.toString();
     if (!await readLagoEnabled(connection, lagoConfig)) return { status: 'skipped', orderId };
     const { rows: [existing] } = await connection.query('SELECT * FROM lago_sync_records WHERE order_id = $1', [orderId]);
     if (existing?.status === 'synced') {

@@ -302,7 +302,7 @@ function Reconciliation({ session }) {
     </div>
     {balance.data?.ok === false && <Panel title="守恒异常明细">
       {balance.data.orderMismatches?.map((row, index) => <div key={`order-${row.orderId}-${index}`} className="ops-row">
-        <div><strong>{row.entryType === 'purchase' ? '商品订单' : '充值单'}</strong> <code>{row.orderId}</code>
+        <div><strong>{row.entryType === 'purchase' ? '商品订单' : row.entryType === 'recharge' ? '充值单' : '人工入账'}</strong> <code>{row.orderId}</code>
           <p>付款账户 <code>{row.accountId}</code></p></div>
         <span>{row.expectedMinor == null ? '未匹配到订单' : '应记 ' + formatMoney(row.expectedMinor, row.currency)}
           {' · '}实际 {formatMoney(row.ledgerMinor, row.currency)}（{row.ledgerCount} 笔流水）</span></div>)}

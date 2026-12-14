@@ -254,6 +254,22 @@
 | `GET` / `PUT` | `/api/admin/settings`、`/api/admin/integrations/health`、`status` | `Platform Op` | 平台集成设置与子系统健康探测 |
 | `POST` | `/api/internal/billing/outbox/process`、`renewals/process`、`holds/reconcile` | `Platform Op` | 手动触发 Outbox 发放、续费周期或过期预扣巡检 |
 
+#### 人工入账
+
+平台管理员从「账务与对账 → 人工入账」进入 `/admin/manual-entries`。仅允许本部署的个人和企业钱包，冻结或欠款时禁止写入。写请求沿用管理会话与 CSRF 校验。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/admin/billing/manual-entries/accounts?q=...&page=1` | 用名称、手机号、邮箱、账户或所有者完整 ID 搜索，核对类型、所有者及可用余额 |
+| GET | `/api/admin/billing/manual-entries?accountId=...&page=1` | 按账户查看记录及分类净入账，省略账户则汇总全部。净入账扣除冲正，不扣消费。每页 20 条，`hasNext` 标记下一页 |
+| POST | `/api/admin/billing/manual-entries` | 提交 `accountId`、`kind`、`amountMinor`、`expectedBalanceMinor`、`reason`、`reference` 和 `idempotencyKey` |
+| POST | `/api/admin/billing/manual-entries/:id/reverse` | 提交 `accountId`、`expectedBalanceMinor`、`reason` 和新的 `idempotencyKey`，由服务端按原记录全额反记，不发起外部退款 |
+
+- 金额以币种最小单位的十进制整数表示。入账金额必须为正，原因必填（最多 300 字），凭证号最多 100 字。`offline` 为线下实收，必须核实收款并提供唯一凭证号（去除首尾空格、不区分大小写，冲正后仍保留）。`gift` 为赠送，`compensation` 为补偿，均可选填关联单号。
+- 复核时传入所见可用余额和一次性 UUID。余额变动返回 `409 wallet_changed`。响应丢失时保持请求原样重试，已入账返回原记录和 `duplicate: true`。冲正仅限原笔余额完整且尚未冲正的入账，另记流水，不覆盖历史。
+- 入账不生成支付订单、分佣或渠道可退额度。`/api/wallet` 的 `availableMinor` 包含 `giftMinor`、`compensationMinor`、`offlineMinor` 三类剩余金额。用户流水只显示类型、金额、余额及时间，内部凭证和原因仅供管理员核查。
+- 消费先使用赠送和补偿（按入账顺序），再使用线下实收、其他余额。升级返还按原订单的资金来源恢复，赠送与补偿优先返还。商品订单 `paidMinor` 保留钱包扣款总额，`promotionalMinor` 是其中赠送和补偿抵扣额。Lago 只同步扣除抵扣额后的实付，金额为零时不创建发票。
+
 ### 9.3 分销与提现运营管理接口（`/api/admin/affiliates/*`）
 
 | 方法 | 路径 | 鉴权 | 说明 |

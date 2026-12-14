@@ -1,3 +1,4 @@
+import { applyManualFunds } from './manual-funds.js';
 import { randomUUID } from 'node:crypto';
 import { creditPackPriceMinor, normalizePackEligibility, subscriptionPriceMinor } from '../commerce/validation.js';
 import { resolveCommerceVersion } from '../commerce/versions.js';
@@ -51,6 +52,7 @@ function mapOrder(row) {
     region: row.region,
     currency: row.currency,
     paidMinor: BigInt(row.paid_minor).toString(),
+    promotionalMinor: String(row.promotional_minor ?? 0),
     refundedMinor: BigInt(row.refunded_minor).toString(),
     snapshot: row.snapshot_json,
     status: row.status,
@@ -121,8 +123,10 @@ function unitsForCredits(value, quantity) {
   return BigInt(value) * BILLING_UNITS_PER_CREDIT * BigInt(quantity);
 }
 
-async function enqueueLagoInvoiceSync(connection, orderId, lagoEnabled) {
-  if (!lagoEnabled) return;
+async function fundOrderAndEnqueueInvoice(connection, order, lagoEnabled) {
+  await applyManualFunds(connection, order);
+  const orderId = order.id;
+  if (!lagoEnabled || order.lago_sync_status === 'skipped') return;
   await connection.query(`
     INSERT INTO billing_outbox (id, dedupe_key, topic, payload_json)
     VALUES ($1, $2, 'lago_invoice_sync', $3::jsonb)`, [
@@ -406,7 +410,7 @@ export async function createCheckout(pool, {
       VALUES ($1, $2, 'grant_entitlement', $3::jsonb)`, [
       randomUUID(), `grant:${id}:cycle:0`, JSON.stringify({ orderId: id }),
     ]);
-    await enqueueLagoInvoiceSync(connection, id, lagoEnabled);
+    await fundOrderAndEnqueueInvoice(connection, created, lagoEnabled);
     return { order: mapOrder(created), wallet: { availableMinor: nextAvailable.toString(), arrearsMinor: wallet.arrears_minor } };
   });
 }
@@ -505,4 +509,4 @@ export async function processPendingOutbox(pool, { limit = 20, lagoConfig = null
   return { processed, failed };
 }
 
-export { consumePendingCheckout, enqueueLagoInvoiceSync, insertCreditBatch, mapOrder, mapSubscription, unitsForCredits };
+export { consumePendingCheckout, fundOrderAndEnqueueInvoice, insertCreditBatch, mapOrder, mapSubscription, unitsForCredits };

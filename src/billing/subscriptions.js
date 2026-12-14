@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveCommerceVersion } from '../commerce/versions.js';
 import { isUuid, transaction } from '../database.js';
 import { BillingError } from './errors.js';
-import { enqueueLagoInvoiceSync, insertCreditBatch, mapOrder, mapSubscription, requirePurchasableApp, unitsForCredits } from './orders.js';
+import { fundOrderAndEnqueueInvoice, insertCreditBatch, mapOrder, mapSubscription, requirePurchasableApp, unitsForCredits } from './orders.js';
 
 function jsonSafe(value) {
   return JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item);
@@ -195,7 +195,7 @@ export async function executeSeatExpansion(pool, {
       sub.tier_id, deltaSeats, region, currency, calc.deltaMinor.toString(), jsonSafe(snapshot),
       lagoEnabled ? 'pending' : 'skipped',
     ]);
-    await enqueueLagoInvoiceSync(connection, orderId, lagoEnabled);
+    await fundOrderAndEnqueueInvoice(connection, createdOrder, lagoEnabled);
 
     const nextAvailable = available - calc.deltaMinor;
     await connection.query(
@@ -484,16 +484,16 @@ export async function processRenewalCycle(pool, { now = new Date(), region, curr
         card: targetCard, quantity: targetQuantity, unitPriceMinor: unitPrice.toString(),
         autoRenew: Boolean(sub.auto_renew),
       };
-      await connection.query(`
+      const { rows: [renewalOrder] } = await connection.query(`
         INSERT INTO commerce_orders (
           id, order_no, account_id, buyer_user_id, app_id, order_type, commerce_version_id,
           card_tier_id, quantity, region, currency, paid_minor, snapshot_json, status, lago_sync_status
-        ) VALUES ($1, $2, $3, $4, $5, 'renew', $6, $7, $8, $9, $10, $11, $12::jsonb, 'fulfilled', $13)`, [
+        ) VALUES ($1, $2, $3, $4, $5, 'renew', $6, $7, $8, $9, $10, $11, $12::jsonb, 'fulfilled', $13) RETURNING *`, [
         newOrderId, orderNo, sub.account_id, sub.owner_id, sub.app_id, version.id,
         targetCard.tierId, targetQuantity, region, currency, totalPrice.toString(), jsonSafe(snapshot),
         lagoEnabled ? 'pending' : 'skipped',
       ]);
-      await enqueueLagoInvoiceSync(connection, newOrderId, lagoEnabled);
+      await fundOrderAndEnqueueInvoice(connection, renewalOrder, lagoEnabled);
 
       const nextAvailable = available - totalPrice;
       await connection.query(

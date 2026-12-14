@@ -127,8 +127,8 @@ async function checkLatestSample(db, region, currency) {
       (r.payload_json #>> '{invoice,currency}') = o.currency
         AND (r.response_json #>> '{invRes,invoice,currency}') = o.currency
         AND COALESCE((r.response_json #>> '{putRes,invoice,currency}') = o.currency, true) AS currency,
-      (r.response_json #>> '{invRes,invoice,total_amount_cents}') = o.paid_minor::text
-        AND COALESCE((r.response_json #>> '{putRes,invoice,total_amount_cents}') = o.paid_minor::text, true) AS amount,
+      (r.response_json #>> '{invRes,invoice,total_amount_cents}') = (o.paid_minor - o.promotional_minor)::text
+        AND COALESCE((r.response_json #>> '{putRes,invoice,total_amount_cents}') = (o.paid_minor - o.promotional_minor)::text, true) AS amount,
       (r.response_json #>> '{putRes,invoice,payment_status}') = 'succeeded' AS payment
     FROM lago_sync_records r JOIN commerce_orders o ON o.id = r.order_id
     WHERE r.status = 'synced' AND o.lago_sync_status = 'synced' AND o.region = $1 AND o.currency = $2

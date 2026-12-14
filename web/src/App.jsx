@@ -20,6 +20,7 @@ import { AdminApplicationsPage } from './pages/AdminApplications.jsx';
 import { AdminPricingPage } from './pages/AdminPricing.jsx';
 import { OperatorUsersPage, OperatorBillingPage } from './pages/OperatorDirectory.jsx';
 import { operatorLoginQuery } from '../../src/integrations/operator-paths.js';
+import { AdminManualEntries } from './pages/AdminManualEntries.jsx';
 import { AdminOverviewPage, AdminReconciliationPage, AdminSubsystemsPage, AdminPaymentsPage } from './pages/AdminOperations.jsx';
 import { AdminAffiliatesPage } from './pages/AdminAffiliates.jsx';
 import { AdminSuppliersPage } from './pages/AdminSuppliers.jsx';
@@ -204,7 +205,7 @@ export default function App({ initialPage, location = window.location }) {
       onKindChange: (value, id) => navigate(appAdminPath(page, id || appId, value)),
     };
     const pages = {
-      overview: AdminOverviewPage, enterprises: AdminEnterprisesPage, apps: AdminApplicationsPage, products: AdminProductsPage,
+      manualEntries: AdminManualEntries, overview: AdminOverviewPage, enterprises: AdminEnterprisesPage, apps: AdminApplicationsPage, products: AdminProductsPage,
       routes: AdminPricingPage, suppliers: AdminSuppliersPage, affiliates: AdminAffiliatesPage, reconciliation: AdminReconciliationPage,
       subsystems: AdminSubsystemsPage, users: OperatorUsersPage, billing: OperatorBillingPage, payments: AdminPaymentsPage,
     };

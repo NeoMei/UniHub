@@ -1,3 +1,4 @@
+import { channelBalance } from './manual-funds.js';
 import { randomUUID } from 'node:crypto';
 import { recordAffiliateCommissionOnPayment, reverseAffiliateCommissionOnRefund } from '../affiliates/ledger.js';
 import { isUuid, transaction } from '../database.js';
@@ -21,6 +22,9 @@ function mapWallet(row) {
     region: row.region,
     currency: row.currency,
     availableMinor: BigInt(row.available_minor),
+    ...(row.gift_minor == null ? {} : {
+      giftMinor: row.gift_minor, compensationMinor: row.compensation_minor, offlineMinor: row.offline_minor,
+    }),
     refundPendingMinor: BigInt(row.refund_pending_minor),
     arrearsMinor: BigInt(row.arrears_minor),
     frozenReason: row.frozen_reason,
@@ -55,7 +59,12 @@ function jsonSafe(value) {
 
 export async function readWallet(pool, accountId) {
   const { rows: [wallet] } = await pool.query(
-    'SELECT * FROM wallet_accounts WHERE account_id = $1', [accountId],
+    `SELECT w.*, m.* FROM wallet_accounts w CROSS JOIN LATERAL (
+        SELECT coalesce(sum(remaining_minor) FILTER (WHERE kind='gift'),0)::text AS gift_minor,
+               coalesce(sum(remaining_minor) FILTER (WHERE kind='compensation'),0)::text AS compensation_minor,
+               coalesce(sum(remaining_minor) FILTER (WHERE kind='offline'),0)::text AS offline_minor
+        FROM manual_wallet_balances WHERE account_id=w.account_id
+      ) m WHERE w.account_id=$1`, [accountId],
   );
   return mapWallet(wallet);
 }
@@ -281,7 +290,7 @@ export async function refundPaymentOrder(pool, {
     }
     if (payment.status !== 'succeeded') throw new BillingError('payment_not_refundable', 409);
     const refundable = BigInt(payment.refundable_minor);
-    const available = BigInt(wallet.available_minor);
+    const available = await channelBalance(connection, wallet);
     if (refundable < amount) throw new BillingError('refund_exceeds_refundable', 409);
     if (available < amount) throw new BillingError('insufficient_available_for_refund', 409);
     const refundedBeforeMinor = BigInt(payment.amount_minor) - refundable;
@@ -351,7 +360,8 @@ export async function recordChargeback(pool, {
 
     const available = BigInt(wallet.available_minor);
     const arrears = BigInt(wallet.arrears_minor);
-    const deducted = available < amount ? available : amount;
+    const online = await channelBalance(connection, wallet);
+    const deducted = online < amount ? online : amount;
     const shortfall = amount - deducted;
     const nextAvailable = available - deducted;
     const nextArrears = arrears + shortfall;

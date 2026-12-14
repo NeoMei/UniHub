@@ -224,7 +224,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     return res.body.split('<template id="portal-data">')[0];
   }
   const detailPath = '/admin/enterprises/' + member.activeAccountId;
-  for (const url of ['/admin/enterprises', detailPath]) {
+  for (const url of ['/admin/enterprises', detailPath, '/admin/manual-entries']) {
     const anonymous = await markup(url, {});
     const portal = '?portal=' + encodeURIComponent(url.slice(1));
     assert.ok(anonymous.includes('href="/login' + portal + '"'));
@@ -236,7 +236,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   const operatorPages = new Map([
     ['/admin', '运营总览'], ['/admin/apps', '接入应用管理'],
     [`/admin/apps/${appId}/products`, '商品卡配置'], [`/admin/apps/${appId}/routes`, '模型路由与售价'],
-    ['/admin/reconciliation', '账务核对与巡检'], ['/admin/integrations/subsystems', '子系统对接'],
+    ['/admin/manual-entries', '人工入账'], ['/admin/reconciliation', '账务核对与巡检'], ['/admin/integrations/subsystems', '子系统对接'],
     [billPath, 'Lago 组织账单'], ['/admin/users', '用户管理'], ['/admin/integrations/subsystems/users', '用户管理'],
     ['/admin/integrations/payments', '支付渠道配置'], ['/admin/enterprises', '企业管理'],
     ['/admin/affiliates', '分销与提现管理'], ['/admin/suppliers', '供货商额度与充值'],
@@ -244,7 +244,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   for (const [url, title] of operatorPages) {
     const page = await markup(url, op.cookies);
     assert.match(page, new RegExp('<h1[^>]*>' + title + '</h1>'), url);
-    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 11);
+    assert.equal((page.match(/class="operator-nav-item"/g) ?? []).length, 12);
     if (title === '用户管理') {
       assert.match(page, /<h2>组织与账号<\/h2><a href="\/admin\/users"[^>]*aria-current="page"/);
     }
@@ -345,7 +345,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.match(scopedPage, /<h1[^>]*>商品卡配置<\/h1>/);
   assert.equal((scopedPage.match(/class="operator-nav-item"/g) ?? []).length, 2);
   assert.doesNotMatch(scopedPage, /接入应用管理|切换付款账户|运营总览|组织与账号|企业管理|用户管理/);
-  for (const url of ['/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', billPath, '/admin/enterprises', detailPath, '/admin/users', '/admin/integrations/subsystems/users', '/admin/affiliates', '/admin/suppliers']) {
+  for (const url of ['/admin/manual-entries', '/admin/apps', '/admin/integrations/payments', '/admin/apps/other/products', billPath, '/admin/enterprises', detailPath, '/admin/users', '/admin/integrations/subsystems/users', '/admin/affiliates', '/admin/suppliers']) {
     assert.match(await markup(url, member.cookies), /无运营管理权限/);
   }
   assert.match(await markup('/admin/not-a-page', op.cookies), /未找到后台页面/);
@@ -440,6 +440,9 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   if (process.env.UNIHUB_BROWSER_TEST === '1') {
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
     const { withAdminPage } = await import('../web/e2e/admin-browser.mjs');
+    const { verifyManualEntries } = await import('../web/e2e/manual-entries.mjs');
+    await t.test('人工入账复核、钱包明细和整笔冲正', () =>
+      withAdminPage(op, page => verifyManualEntries({ page, origin, operator: op })));
     const { verifyScheduledChange } = await import('../web/e2e/scheduled-change.mjs');
     await t.test('subscription scheduling shows and submits the recurring price limit', () =>
       withAdminPage(member, page => verifyScheduledChange({ page, origin, appId })));

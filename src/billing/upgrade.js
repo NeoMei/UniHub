@@ -1,3 +1,4 @@
+import { restoreManualFunds } from './manual-funds.js';
 import { subscriptionPriceMinor } from '../commerce/validation.js';
 import { randomUUID } from 'node:crypto';
 import { resolveCommerceVersion } from '../commerce/versions.js';
@@ -6,7 +7,7 @@ import { registerBatchSettledHook } from './credits.js';
 import { BillingError } from './errors.js';
 import {
   consumePendingCheckout,
-  enqueueLagoInvoiceSync,
+  fundOrderAndEnqueueInvoice,
   insertCreditBatch,
   mapOrder,
   mapSubscription,
@@ -260,6 +261,7 @@ export async function finalizeUpgradeIfReady(connection, batchId) {
   if (deltaMinor > orderRemainingCap) deltaMinor = orderRemainingCap;
 
   if (deltaMinor > 0n) {
+    await restoreManualFunds(connection, oldOrder, 'upgrade_return_adjust', deltaMinor);
     const nextAvailable = BigInt(wallet.available_minor) + deltaMinor;
     await connection.query(`
       UPDATE wallet_accounts SET available_minor = $1, updated_at = statement_timestamp()
@@ -400,7 +402,7 @@ export async function executePersonalUpgrade(pool, {
       state.targetCard.tierId, region, currency, newPriceMinor.toString(), jsonSafe(snapshot),
       lagoEnabled ? 'pending' : 'skipped', device?.key ?? null,
     ]);
-    await enqueueLagoInvoiceSync(connection, newOrderId, lagoEnabled);
+    await fundOrderAndEnqueueInvoice(connection, newOrder, lagoEnabled);
 
     const afterPurchase = available - newPriceMinor;
     await connection.query(`
@@ -415,6 +417,7 @@ export async function executePersonalUpgrade(pool, {
     // 3. Return immediate proration R_now to wallet & record on old order
     let finalAvailable = afterPurchase;
     if (state.returnMinor > 0n) {
+      await restoreManualFunds(connection, state.oldOrder, 'upgrade_return', state.returnMinor);
       finalAvailable = afterPurchase + state.returnMinor;
       await connection.query(`
         INSERT INTO cash_ledger_entries (

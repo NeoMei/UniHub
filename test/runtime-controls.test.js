@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import Fastify from 'fastify';
 import pg from 'pg';
 import { migrateDatabase } from '../src/database.js';
+import { readWallet } from '../src/billing/wallet.js';
 import { registerBillingRoutes } from '../src/billing/index.js';
 import { readLagoEnabled, registerRuntimeControlRoutes } from '../src/integrations/runtime-controls.js';
 import { registerAdminIntegrationRoutes } from '../src/integrations/admin.js';
@@ -266,3 +267,36 @@ test('Lago retry recovers a lost invoice response by purchase order before sendi
   assert.equal(controlProbe.previous.purchase_order_number, order.orderNo);
   assert.equal(calls.filter(call => call === 'POST /api/v1/invoices').length, 1);
 });
+
+for (const promo of [9900, 4101]) {
+  test('Lago excludes promotional funds, including a fully gifted order (' + promo + ')', async t => {
+    const { pool, request, config, calls, userId, activeAccountId, controlProbe } = await fixture(t);
+    const { app } = await seedSuperWagie(pool, { operatorUserId: userId, region: 'cn', currency: 'CNY' });
+    await request(adminPath + '/lago', 'PUT', { enabled: true });
+    for (const [kind, amountMinor, expectedBalanceMinor] of [['offline', 9900, 0], ['gift', promo, 9900]]) {
+      const credit = await request('/api/admin/billing/manual-entries', 'POST', {
+        accountId: activeAccountId, kind, amountMinor, expectedBalanceMinor, idempotencyKey: randomUUID(),
+        reason: 'invoice fixture', reference: 'receipt-101',
+      });
+      assert.equal(credit.statusCode, 201, credit.body);
+    }
+    const checkout = await request('/api/billing/checkout', 'POST', { appId: app.id, tierId: 'pro_monthly' });
+    assert.equal(checkout.statusCode, 201, checkout.body);
+    const { order } = checkout.json();
+    assert.equal(order.paidMinor, '9900');
+    assert.equal(order.promotionalMinor, String(promo));
+    const result = await syncOrderToLago(pool, order.id, config.lagoConfig);
+    if (promo === 9900) {
+      assert.equal(result.status, 'skipped');
+      assert.equal(calls.includes('POST /api/v1/invoices'), false);
+      assert.equal((await pool.query("SELECT * FROM billing_outbox WHERE topic='lago_invoice_sync'")).rowCount, 0);
+    } else {
+      assert.equal(result.status, 'synced');
+      assert.equal(controlProbe.fees.reduce((sum, f) => sum + f.units * f.unit_amount_cents, 0), 9900 - promo);
+      assert.equal((await request(adminPath + '/lago/sample')).json().status, 'verified');
+    }
+    const wallet = await readWallet(pool, activeAccountId);
+    assert.equal(wallet.offlineMinor, String(promo));
+    assert.equal(wallet.giftMinor, '0');
+  });
+}

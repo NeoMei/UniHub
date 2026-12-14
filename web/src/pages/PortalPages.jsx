@@ -326,6 +326,12 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
           <div className="text-3xl font-bold tabular-nums text-[#142B35]">
             {wallet ? formatMoney(wallet.availableMinor, session.currency) : '--'}
           </div>
+          {wallet && ['offlineMinor', 'giftMinor', 'compensationMinor'].some(key => BigInt(wallet[key] ?? 0) > 0n) && (
+            <div className="space-y-1 text-xs text-[#4d646e]">
+              <p>其中含线下实收 {formatMoney(wallet.offlineMinor, session.currency)} · 赠送 {formatMoney(wallet.giftMinor, session.currency)} · 补偿 {formatMoney(wallet.compensationMinor, session.currency)}</p>
+              <p>消费时优先抵扣赠送和补偿，再使用线下实收。赠送和补偿不可提现或退款。</p>
+            </div>
+          )}
           {wallet?.frozenReason && (
             <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
               账户受限（{wallet.frozenReason}），需补齐欠款 {formatMoney(wallet.arrearsMinor, session.currency)} 后自动解冻。
@@ -427,7 +433,7 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
       </div>
 
       <div className="rounded-2xl border border-[#DEE8EC] bg-white p-6 space-y-3">
-        <h2 className="text-sm font-bold text-[#142B35]">不可变现金总账流水</h2>
+        <h2 className="text-sm font-bold text-[#142B35]">钱包流水</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -441,7 +447,11 @@ export function WalletPage({ session, onNavigate, handoff, locationSearch }) {
             <tbody className="divide-y divide-[#DEE8EC]">
               {ledger.map((e) => (
                 <tr key={e.id}>
-                  <td className="py-2 pr-3 font-mono text-xs">{e.entryType}</td>
+                  <td className="py-2 pr-3 font-mono text-xs">{({
+                    manual_offline: '线下实收', manual_gift: '赠送', manual_compensation: '补偿', manual_reversal: '人工冲正',
+                    recharge: '在线充值', purchase: '商品购买', upgrade_return: '升级返还', upgrade_return_adjust: '升级补退',
+                    original_refund: '原路退款', chargeback_debit: '支付拒付', arrears_repay: '偿还欠款',
+                  })[e.entryType] ?? e.entryType}</td>
                   <td className="py-2 pr-3 tabular-nums font-medium">{formatMoney(e.deltaMinor, e.currency)}</td>
                   <td className="py-2 pr-3 tabular-nums">{formatMoney(e.balanceAfterMinor, e.currency)}</td>
                   <td className="py-2 text-xs text-[#142B35]/65">{formatDateTime(e.createdAt)}</td>
@@ -1202,7 +1212,8 @@ export function OrdersPage({ session, publicApps = [] }) {
               <tr key={o.id}>
                 <td className="py-2 pr-3 font-mono text-xs">{o.orderNo}</td>
                 <td className="py-2 pr-3 text-xs">{o.orderType}</td>
-                <td className="py-2 pr-3 tabular-nums">{formatMoney(o.paidMinor, o.currency)}</td>
+                <td className="py-2 pr-3 tabular-nums">{formatMoney(o.paidMinor, o.currency)}
+                  {BigInt(o.promotionalMinor ?? 0) > 0n && <div className="text-xs text-[#4d646e]">含赠送及补偿抵扣 {formatMoney(o.promotionalMinor, o.currency)}</div>}</td>
                 <td className="py-2 pr-3 tabular-nums">{formatMoney(o.refundedMinor, o.currency)}</td>
                 <td className="py-2 pr-3 text-xs">{o.status}</td>
                 <td className="py-2 pr-3 text-xs">{o.lagoSyncStatus}</td>
