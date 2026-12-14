@@ -523,7 +523,13 @@ test('disabling an app stops new portal charges and due renewals without removin
   const sub = (await ctx.req(buyer, 'GET', '/api/billing/subscriptions')).json().subscriptions[0];
   const balance = async () => (await ctx.req(buyer, 'GET', '/api/wallet')).json().wallet.availableMinor;
   const before = await balance();
+  const upcoming = new Date(Date.parse(sub.periodEnd) - 2 * 86400000);
+  await ctx.req(op, 'POST', '/api/internal/billing/renewals/process', { now: upcoming });
+  await ctx.req(op, 'POST', '/api/internal/billing/outbox/process', {});
+  const notice = async () => (await ctx.req(buyer, 'GET', '/api/billing/subscriptions')).json().subscriptions[0].renewalNotice;
+  assert.equal(await notice(), 'upcoming_auto_renew_3d');
   await ctx.pool.query('UPDATE apps SET enabled = false WHERE id = $1', [app.id]);
+  assert.equal(await notice(), undefined);
   for (const [url, body] of [
     ['checkout', { tierId: 'pack_200', versionId: sub.commerceVersionId }],
     ['upgrades/quote', { targetTierId: 'max_monthly' }],
