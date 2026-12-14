@@ -239,7 +239,7 @@ async function run(signal) {
       rule: { billingCycle: 'monthly', priceMinor: 100, baseCredits: grant },
       display: { name: 'QA seat', description: 'Disposable enterprise seat', benefits: [] } }],
     routeCatalogUrl: bridgeURL + '/api/internal/unihub/route-catalog' });
-  await startBridge(resources, { dir, internalURL: qa.internalURL, bridgeURL, executable: resolve(process.env.WANLIU_BRIDGE_BIN),
+  await startBridge(resources, { dir, internalURL: qa.internalURL, bridgeURL,
     gatewayServiceToken, upstream: native, calendar: '', signal, environment: { UNIHUB_NATIVE_USAGE_TOKEN: native.usageToken } });
   const { route, version, ...visibility } = await exerciseCatalog({ bridgeURL, qa, pool, provider });
   const before = await creditBalance(pool, qa);

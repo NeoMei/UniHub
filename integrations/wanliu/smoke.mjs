@@ -6,7 +6,7 @@ import { grantCredits, meterVersion, mockNative, model, observeNative, routeId, 
 
 const usage = `node integrations/wanliu/smoke.mjs --mock | --real
 Requires Node 24.2+, installed UniHub dependencies, initdb/postgres on PATH or PG_BINDIR,
-and a patched new-api on PATH or WANLIU_GATEWAY_BIN pointing to the executable.
+and WANLIU_BRIDGE_BIN pointing to the billing bridge (fallback: WANLIU_GATEWAY_BIN or new-api on PATH).
 --mock runs the actual bridge and UniHub against a loopback native fixture.
 --real requires UNIHUB_UPSTREAM_BASE_URL (origin, no /v1), UNIHUB_UPSTREAM_API_KEY (QA bearer).
 For a real run during a weekday peak window, set UNIHUB_DEEPSEEK_CN_CALENDAR_JSON to a versioned day map,

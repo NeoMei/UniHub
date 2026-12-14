@@ -32,3 +32,11 @@ test('Beijing tariffs respect window boundaries, weekends and the supplied holid
   assert.equal(at('2026-10-01T10:00:00', 'holiday'), 'offpeak');
   assert.throws(() => at('2026-11-30T10:00:00'), /CALENDAR/);
 });
+
+test('a standalone bridge takes priority without changing the legacy gateway fallback', async () => {
+  const { bridgeExecutable } = await import('./smoke-fixture.mjs');
+  const { resolve } = await import('node:path');
+  assert.equal(bridgeExecutable({ WANLIU_GATEWAY_BIN: 'native', WANLIU_BRIDGE_BIN: 'bridge' }), resolve('bridge'));
+  assert.equal(bridgeExecutable({ WANLIU_GATEWAY_BIN: 'gateway' }), resolve('gateway'));
+  assert.equal(bridgeExecutable({}), 'new-api');
+});

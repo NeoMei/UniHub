@@ -80,9 +80,11 @@ UniHub 账本须先支持视频预扣的 `nativeReceiptRecovery` 标记。账本
 
 ## 验收
 
-安装 UniHub npm 依赖，准备 PostgreSQL 的 `initdb`、`postgres` 和本机可执行的候选网关。设置 `PG_BINDIR` 和 `WANLIU_GATEWAY_BIN` 后执行 `node integrations/wanliu/smoke.mjs --mock`。使用 `--real` 时设置原生入口和 QA 中继 Key。详见 `--help`。两种模式均创建一次性数据库和付款账户。真实模式发起一笔最多 8 个输出 tokens 的请求，报告返回的原生请求号、hold、预扣、结算、释放与前后余额。
+安装 UniHub npm 依赖，准备 PostgreSQL 的 `initdb`、`postgres` 和本机可执行的候选网关。设置 `PG_BINDIR`，将 `WANLIU_GATEWAY_BIN` 指向原生网关，`WANLIU_BRIDGE_BIN` 指向独立计费桥。旧版一体化网关可省略后者。执行 `node integrations/wanliu/smoke.mjs --mock`。使用 `--real` 时设置原生入口和 QA 中继 Key。详见 `--help`。两种模式均创建一次性数据库和付款账户。真实模式发起一笔最多 8 个输出 tokens 的请求，报告返回的原生请求号、hold、预扣、结算、释放与前后余额。
 
-`node integrations/wanliu/smoke-routes.mjs` 使用相同环境变量启动真实 rc.52 原生 relay 与桥接进程，通过 setup/login API 创建一次性原生 token 和 Ali/Volc 渠道，验证五类外部路由、实际结算数量以及五类无上界请求的调度前拒绝。供应商与 OCR provider 均为本地一次性 HTTP 夹具，不发起付费调用。
+`node integrations/wanliu/smoke-native-quota.mjs` 需要同时设置两个二进制路径，验证原生网关与独立计费桥的模型可见性、用量回执和预扣结算。供应商在本地模拟。
+
+`node integrations/wanliu/smoke-routes.mjs` 使用相同环境变量启动真实原生 relay 与桥接进程，通过 setup/login API 创建一次性原生 token 和 Ali/Volc 渠道，验证五类外部路由、实际结算数量以及五类无上界请求的调度前拒绝。供应商与 OCR provider 均为本地一次性 HTTP 夹具，不发起付费调用。
 
 
 ## 模型版本
