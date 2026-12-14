@@ -40,9 +40,13 @@ export async function runReconciliation(pool, { region, currency }) {
         SELECT account_id, id, 'payment_order', 'recharge', amount_minor
         FROM payment_orders WHERE region = $1 AND currency = $2
           AND status IN ('succeeded', 'refunded', 'chargeback')
+        UNION ALL
+        SELECT account_id, id, 'manual_wallet_entry',
+          CASE WHEN reversal_of IS NULL THEN 'manual_' || kind ELSE 'manual_reversal' END, delta_minor
+        FROM manual_wallet_entries WHERE region=$1 AND currency=$2
       ), posted AS (
         SELECT account_id, ref_id, ref_type, entry_type, sum(delta_minor) AS amount, count(*)::int AS entries
-        FROM cash_ledger_entries WHERE region = $1 AND currency = $2 AND entry_type IN ('purchase', 'recharge')
+        FROM cash_ledger_entries WHERE region = $1 AND currency = $2 AND entry_type IN ('purchase', 'recharge', 'manual_offline', 'manual_gift', 'manual_compensation', 'manual_reversal')
         GROUP BY account_id, ref_id, ref_type, entry_type
       )
       SELECT account_id AS "accountId", ref_id AS "orderId", entry_type AS "entryType",

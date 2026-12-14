@@ -7,6 +7,7 @@ const platformPages = {
   '/admin/enterprises': 'enterprises',
   '/admin/affiliates': 'affiliates',
   '/admin/suppliers': 'suppliers',
+  '/admin/manual-entries': 'manualEntries',
   '/admin/reconciliation': 'reconciliation',
   '/admin/operations': 'reconciliation',
   '/admin/integrations/subsystems': 'subsystems',
@@ -52,6 +53,7 @@ export function adminGroups(session, appId, kind) {
     ] },
     { label: '应用与商品', items: [{ page: 'apps', label: '接入应用管理', href: '/admin/apps' }, products, routes] },
     { label: '账务与对账', items: [
+      { page: 'manualEntries', label: '人工入账', href: '/admin/manual-entries' },
       { page: 'suppliers', label: '供货商额度与充值', href: '/admin/suppliers' },
       { page: 'affiliates', label: '分销与提现', href: '/admin/affiliates' },
       { page: 'reconciliation', label: '账务核对与巡检', href: '/admin/reconciliation' },

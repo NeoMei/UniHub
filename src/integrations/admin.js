@@ -201,7 +201,7 @@ export function registerAdminIntegrationRoutes(app, pool, auth, write, isPlatfor
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     const { rows } = await pool.query(`
       SELECT o.id, o.order_no AS "orderNo", a.name AS "appName", o.quantity, o.card_tier_id AS "tierId",
-        o.snapshot_json #>> '{card,display,name}' AS "cardName", o.paid_minor::text AS "paidMinor",
+        o.snapshot_json #>> '{card,display,name}' AS "cardName", (o.paid_minor - o.promotional_minor)::text AS "paidMinor",
         o.currency, o.lago_sync_status AS status, o.lago_invoice_id AS "invoiceId",
         r.updated_at AS "lastAttemptAt", r.response_json #>> '{invRes,invoice,total_amount_cents}' AS "invoiceMinor",
         r.response_json #>> '{invRes,invoice,currency}' AS "invoiceCurrency"
@@ -216,7 +216,7 @@ export function registerAdminIntegrationRoutes(app, pool, auth, write, isPlatfor
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     const { rows } = await pool.query(`
       SELECT o.id, o.order_no AS "orderNo", o.account_id AS "accountId", o.card_tier_id AS "cardTierId",
-        o.paid_minor::text AS "paidMinor", o.currency, o.created_at AS "createdAt",
+        (o.paid_minor - o.promotional_minor)::text AS "paidMinor", o.currency, o.created_at AS "createdAt",
         r.last_error AS "lastError", r.updated_at AS "lastAttemptAt"
       FROM commerce_orders o
       LEFT JOIN lago_sync_records r ON r.order_id = o.id

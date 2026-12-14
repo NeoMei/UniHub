@@ -18,6 +18,7 @@ import {
   processPendingOutbox,
   readOrder,
 } from './orders.js';
+import { registerManualEntries } from './manual-entries.js';
 import { runReconciliation } from './reconciliation.js';
 import {
   assignEnterpriseSeat,
@@ -63,6 +64,8 @@ function writeResult(reply, result, success = 200) {
 }
 
 export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig = {}, paymentConfig = {} }) {
+
+  registerManualEntries(app, pool, auth, write, isPlatformOperator, { region, currency });
 
   async function sendInsufficientFundsRecovery(reply, request, error) {
     const account = await activeAccount(pool, request.auth);

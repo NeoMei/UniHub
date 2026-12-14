@@ -255,7 +255,9 @@ test('Stage 2c (2c-1): 升级折算 3 组精算用例 (¥0 / ¥588 / 连续 A→
 
   // --- Scenario D: Upgrade while hold in-flight -> conservative return first -> automatic post-settle adjustment ---
   const buyerD = await ctx.signIn('buyer-case-d');
-  await ctx.topUp(buyerD, 9900 + 19900, 'topup-d');
+  const initial = await ctx.req(operator, 'POST', manual, posting(buyerD.activeAccountId, 'compensation', '9900'));
+  assert.equal(initial.statusCode, 201, initial.body);
+  await ctx.topUp(buyerD, 19900, 'topup-d');
   await ctx.req(buyerD, 'POST', '/api/billing/checkout', { appId: swApp.id, tierId: 'pro_monthly', quantity: 1 });
   await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
 
@@ -275,7 +277,9 @@ test('Stage 2c (2c-1): 升级折算 3 组精算用例 (¥0 / ¥588 / 连续 A→
     settledUnits: '500000000',
   });
   assert.equal(settleD.statusCode, 200);
-  assert.equal((await ctx.req(buyerD, 'GET', '/api/wallet')).json().wallet.availableMinor, '7425');
+  const restored = (await ctx.req(buyerD, 'GET', '/api/wallet')).json().wallet;
+  assert.equal(restored.availableMinor, '7425');
+  assert.equal(restored.compensationMinor, '7425');
 
   const { rows: [upgRowD] } = await ctx.pool.query(
     'SELECT returned_so_far_minor, finalized_at FROM subscription_upgrades WHERE id = $1', [upgD.json().upgradeId],
@@ -741,4 +745,130 @@ test('reconciliation detects unmatched orders even when wallet and credit ledger
   assert.equal(mismatch.expectedMinor, '20001');
   assert.equal(mismatch.ledgerMinor, '20000');
   assert.equal(mismatch.ledgerCount, 1);
+});
+
+const manual = '/api/admin/billing/manual-entries';
+const posting = (accountId, kind, amountMinor, before = '0', reference = '') => ({
+  accountId, kind, amountMinor, expectedBalanceMinor: before, reference,
+  reason: '对账测试', idempotencyKey: crypto.randomUUID(),
+});
+
+test('manual entries require an operator, a confirmed wallet and a unique offline receipt, and reverse only once', async t => {
+  const ctx = await fixture(t);
+  const operator = await ctx.signIn('operator');
+  const customer = await ctx.signIn('test-manual');
+  const account = customer.activeAccountId;
+  const send = body => ctx.req(operator, 'POST', manual, body);
+  const original = posting(account, 'offline', '1050', '0', 'BANK-123');
+  assert.equal((await ctx.req(customer, 'GET', manual)).statusCode, 403);
+  assert.equal((await ctx.req(customer, 'POST', manual, original)).statusCode, 403);
+  assert.equal((await ctx.app.inject({ method: 'POST', url: manual, cookies: operator.cookies, payload: original })).statusCode, 403);
+  const search = await ctx.req(operator, 'GET', manual + '/accounts?q=test-manual');
+  assert.equal(search.statusCode, 200, search.body);
+  assert.equal(search.json().accounts[0].id, account);
+  for (const patch of [{ amountMinor: '0' }, { amountMinor: '-1' }, { amountMinor: '12.5' },
+    { kind: 'recharge' }, { reason: '  ' }, { reference: '' }, { expectedBalanceMinor: null }]) {
+    assert.equal((await send({ ...original, ...patch })).statusCode, 400);
+  }
+  const pair = await Promise.all([send(original), send(original)]);
+  assert.deepEqual(pair.map(r => r.statusCode).sort(), [200, 201]);
+  const entry = pair[0].json().entry;
+  assert.equal(entry.id, pair[1].json().entry.id);
+  assert.equal(entry.operatorId, operator.user.id);
+  assert.equal(entry.afterMinor, '1050');
+  assert.equal((await send({ ...original, amountMinor: '1100' })).statusCode, 409);
+  assert.equal((await send(posting(account, 'gift', '100'))).json().error, 'wallet_changed');
+  assert.equal((await send(posting(operator.activeAccountId, 'offline', '50', '0', 'bank-123'))).json().error, 'duplicate_reference');
+  const inspect = async () => (await ctx.req(operator, 'GET', manual + '?accountId=' + account)).json();
+  assert.equal((await inspect()).summary.offlineMinor, '1050');
+  const reverse = { accountId: account, expectedBalanceMinor: '1050', reason: '凭证填错', idempotencyKey: crypto.randomUUID() };
+  const undo = body => ctx.req(operator, 'POST', manual + '/' + entry.id + '/reverse', body);
+  assert.equal((await undo({ ...reverse, accountId: operator.activeAccountId })).statusCode, 404);
+  assert.equal((await undo(reverse)).statusCode, 201);
+  assert.equal((await undo(reverse)).statusCode, 200);
+  assert.equal((await undo({ ...reverse, expectedBalanceMinor: '0', idempotencyKey: crypto.randomUUID() })).statusCode, 409);
+  const log = await inspect();
+  assert.equal(log.entries.length, 2);
+  assert.equal(log.entries[0].reversalOf, entry.id);
+  assert.equal(log.summary.offlineMinor, '0');
+  assert.equal((await send({ ...original, idempotencyKey: crypto.randomUUID() })).json().error, 'duplicate_reference');
+  const ledger = (await ctx.req(customer, 'GET', '/api/wallet/ledger')).body;
+  assert.match(ledger, /manual_reversal/);
+  assert.doesNotMatch(ledger, /BANK-123|凭证填错|对账测试/);
+  assert.equal((await ctx.pool.query('SELECT * FROM payment_orders')).rowCount, 0);
+  assert.equal((await ctx.pool.query('SELECT * FROM affiliate_commissions')).rowCount, 0);
+  assert.equal((await ctx.req(operator, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
+  await assert.rejects(ctx.pool.query('DELETE FROM manual_wallet_entries'), /immutable/);
+});
+
+test('manual funding survives upgrades and cannot fund a provider refund or be reversed from a different deposit', async t => {
+  const ctx = await fixture(t);
+  const op = await ctx.signIn('operator');
+  const user = await ctx.signIn('mixed');
+  const id = user.activeAccountId;
+  const { app } = await seedSuperWagie(ctx.pool, { operatorUserId: op.user.id, region: 'cn', currency: 'CNY' });
+  const read = async () => (await ctx.req(user, 'GET', '/api/wallet')).json().wallet;
+  const gift = await ctx.req(op, 'POST', manual, posting(id, 'gift', '4100'));
+  assert.equal(gift.statusCode, 201, gift.body);
+  await ctx.topUp(user, 5800, 'mixed-recharge');
+  const sale = await ctx.req(user, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'pro_monthly' });
+  assert.equal(sale.statusCode, 201, sale.body);
+  assert.equal(sale.json().order.promotionalMinor, '4100');
+  await ctx.req(op, 'POST', '/api/internal/billing/outbox/process', {});
+  const compensation = await ctx.req(op, 'POST', manual, posting(id, 'compensation', '19900'));
+  assert.equal(compensation.statusCode, 201, compensation.body);
+  const reversal = await ctx.req(op, 'POST', manual + '/' + gift.json().entry.id + '/reverse',
+    { accountId: id, expectedBalanceMinor: '19900', reason: '已用', idempotencyKey: crypto.randomUUID() });
+  assert.equal(reversal.statusCode, 409);
+  const { refundPaymentOrder } = await import('../src/billing/wallet.js');
+  const { rows: [payment] } = await ctx.pool.query('SELECT * FROM payment_orders WHERE account_id=$1', [id]);
+  await assert.rejects(refundPaymentOrder(ctx.pool, {
+    paymentOrderId: payment.id, amountMinor: '1', operatorUserId: op.user.id, idempotencyKey: 'blocked-refund',
+    paymentConfig: { [payment.provider]: { merchantId: 'test', certificateSerial: 'no', privateKey: 'invalid', platformPublicKeys: {}, appId: 'test', alipayPublicKey: 'invalid' } },
+  }), { code: 'insufficient_available_for_refund' });
+  assert.equal((await ctx.pool.query('SELECT * FROM refund_requests')).rowCount, 0);
+  const upgrade = await ctx.req(user, 'POST', '/api/billing/upgrades', { appId: app.id, targetTierId: 'max_monthly' });
+  assert.equal(upgrade.statusCode, 201, upgrade.body);
+  assert.equal(upgrade.json().order.promotionalMinor, '19900');
+  const wallet = await read();
+  assert.equal(wallet.availableMinor, '9900');
+  assert.equal(wallet.giftMinor, '4100');
+  assert.equal(wallet.compensationMinor, '0');
+  const { recordChargeback } = await import('../src/billing/wallet.js');
+  await recordChargeback(ctx.pool, { paymentOrderId: payment.id, amountMinor: '5800', disputeId: 'mixed-chargeback' });
+  const remaining = await read();
+  assert.equal(remaining.availableMinor, '4100');
+  assert.equal(remaining.giftMinor, '4100');
+  assert.equal(remaining.arrearsMinor, '0');
+  await ctx.pool.query("UPDATE wallet_accounts SET frozen_reason='review' WHERE account_id=$1", [id]);
+  const blocked = await ctx.req(op, 'POST', manual, posting(id, 'gift', '50', '4100'));
+  assert.equal(blocked.json().error, 'manual_wallet_blocked');
+  assert.equal((await ctx.req(op, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
+});
+
+test('manual enterprise funding is isolated, available for expansion and renewal, and never invoiced as promotional cash', async t => {
+  const ctx = await fixture(t);
+  const op = await ctx.signIn('operator');
+  const user = await ctx.signIn('enterprise-funds');
+  const { app } = await seedDocFlow(ctx.pool, { operatorUserId: op.user.id, region: 'cn', currency: 'CNY' });
+  const accountId = (await ctx.req(user, 'POST', '/api/accounts/enterprises', { name: '入账验收企业' })).json().accountId;
+  const gift = await ctx.req(op, 'POST', manual, posting(accountId, 'gift', '100000'));
+  assert.equal(gift.statusCode, 201, gift.body);
+  assert.equal((await ctx.req(user, 'GET', '/api/wallet')).json().wallet.availableMinor, '0');
+  await ctx.req(user, 'POST', '/api/session/account', { accountId });
+  const sale = await ctx.req(user, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'ent_seat_monthly', quantity: 1, autoRenew: true });
+  assert.equal(sale.statusCode, 201, sale.body);
+  await ctx.req(op, 'POST', '/api/internal/billing/outbox/process', {});
+  const sub = (await ctx.req(user, 'GET', '/api/billing/subscriptions')).json().subscriptions[0];
+  const expand = await ctx.req(user, 'POST', '/api/billing/subscriptions/' + sub.id + '/seats/expand', { deltaSeats: 1 });
+  assert.equal(expand.statusCode, 201, expand.body);
+  const run = await ctx.req(op, 'POST', '/api/internal/billing/renewals/process', { now: new Date(Date.parse(sub.periodEnd) + 1000) });
+  assert.equal(run.statusCode, 200, run.body);
+  assert.equal(run.json().renewed.length, 1, run.body);
+  const orders = (await ctx.pool.query('SELECT * FROM commerce_orders WHERE account_id=$1', [accountId])).rows;
+  assert.equal(orders.length, 3);
+  for (const order of orders) assert.equal(order.promotional_minor, order.paid_minor);
+  const wallet = (await ctx.req(user, 'GET', '/api/wallet')).json().wallet;
+  assert.equal(wallet.availableMinor, wallet.giftMinor);
+  assert.equal((await ctx.req(op, 'GET', '/api/admin/billing/reconciliation')).json().ok, true);
 });

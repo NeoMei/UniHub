@@ -44,7 +44,7 @@ async function readStore(pool, { accountId, userId, appId, appName, provider }, 
       WHERE s.account_id = $1 AND s.app_id = $2 ORDER BY s.period_end DESC LIMIT 100`, [accountId, appId])).rows,
     orders: async () => (await pool.query(`
       SELECT o.id, o.order_no AS "orderNo", COALESCE(o.snapshot_json #>> '{card,display,name}', o.card_tier_id) AS name,
-             o.order_type AS "orderType", o.quantity, o.paid_minor AS "paidMinor", o.refunded_minor AS "refundedMinor", o.status,
+             o.order_type AS "orderType", o.quantity, o.paid_minor AS "paidMinor", o.promotional_minor AS "promotionalMinor", o.refunded_minor AS "refundedMinor", o.status,
              CASE WHEN o.status = 'fulfilled' THEN 'fulfilled' WHEN b.status = 'dead' THEN 'review' ELSE 'pending' END AS "grantStatus",
              o.created_at AS "createdAt"
       FROM commerce_orders o LEFT JOIN billing_outbox b ON b.dedupe_key = 'grant:' || o.id || ':cycle:0'
