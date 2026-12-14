@@ -9,6 +9,7 @@ import { seedKnowisp } from '../src/seed/knowisp.js';
 import { seedLLMRouter } from '../src/seed/llmrouter.js';
 import { seedSuperWagie } from '../src/seed/superwagie.js';
 import { seedTenderApps } from '../src/seed/tender.js';
+import { seedXuanGene } from '../src/seed/xuangene.js';
 
 function createCapturingSeedPool() {
   const apps = new Map();
@@ -143,6 +144,16 @@ function resolveInfraMinor(appName, tierId, productType, isUs, months, credits) 
     }
     return table[tierId];
   }
+  if (appName === 'XuanGene') {
+    const table = isUs
+      ? { plus: 60, pro: 130, ent: 220, pack_1000: 3, pack_5000: 12, pack_20000: 45, ent_pack_30000: 65 }
+      : { plus: 400, pro: 900, ent: 1500, pack_1000: 20, pack_5000: 80, pack_20000: 300, ent_pack_30000: 450 };
+    if (productType === 'membership') {
+      const key = tierId.startsWith('plus') ? 'plus' : tierId.startsWith('pro') ? 'pro' : 'ent';
+      return table[key] * months;
+    }
+    return table[tierId];
+  }
   if (appName === 'LLMRouter' || appName === 'APIRouter') {
     const table = isUs
       ? { plus: 25, pro: 50, max: 120, ent: 60, pack_2000: 5, pack_3000: 8, pack_10000: 25, pack_50000: 80, pack_200000: 220, ent_pack_50000: 80, ent_pack_200000: 220 }
@@ -164,7 +175,7 @@ function resolveInfraMinor(appName, tierId, productType, isUs, months, credits) 
   return tenderTable[tierId];
 }
 
-test('all 9 UniHub-integrated products enforce >= 200% full-cost net profit margin across CN and US', async () => {
+test('all 10 UniHub-integrated products enforce >= 200% full-cost net profit margin across CN and US', async () => {
   const operatorUserId = randomUUID();
 
   for (const [region, currency, isUs] of [['cn', 'CNY', false], ['us', 'USD', true]]) {
@@ -176,9 +187,10 @@ test('all 9 UniHub-integrated products enforce >= 200% full-cost net profit marg
     await seedLLMRouter(cap.pool, { operatorUserId, region, currency, discoverLiveRoutes: false });
     await seedAPIRouter(cap.pool, { operatorUserId, region, currency, discoverLiveRoutes: false });
     await seedKnowisp(cap.pool, { operatorUserId, region, currency, discoverLiveRoutes: false });
+    await seedXuanGene(cap.pool, { operatorUserId, region, currency, discoverLiveRoutes: false });
     await seedTenderApps(cap.pool, { operatorUserId, region, currency });
 
-    assert.equal(cap.apps.size, 9, `expected all 9 seeded apps in region=${region}`);
+    assert.equal(cap.apps.size, 10, `expected all 10 seeded apps in region=${region}`);
 
     for (const app of cap.apps.values()) {
       const isCommercialDataApp = app.name === 'APIRouter'
