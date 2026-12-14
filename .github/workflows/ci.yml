@@ -1,0 +1,46 @@
+name: UniHub CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm ci --prefix web
+      - name: Install Chromium and its system dependencies
+        working-directory: web
+        run: ./node_modules/.bin/playwright install --with-deps chromium
+      - run: npm run build:web
+      - name: Run database, AgentWiki and browser tests
+        env:
+          UNIHUB_BROWSER_TEST: '1'
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          db="$(mktemp -d)"
+          # The AgentWiki test creates a temporary login role on a private Unix socket.
+          export AGENTWIKI_TEST_PG_SOCKET="$db"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          printf '%s\n' "$password" > "$db/password"
+          initdb -D "$db/data" -U unihub --auth-local=trust --auth-host=scram-sha-256 --pwfile="$db/password" --encoding=UTF8 --locale=C
+          pg_ctl -D "$db/data" -l "$db/server.log" -o "-k $db -h 127.0.0.1 -p 56241" -w start
+          trap 'pg_ctl -D "$db/data" -m fast -w stop' EXIT
+          createdb -h "$db" -p 56241 -U unihub unihub_test
+          export UNIHUB_TEST_DATABASE_URL="postgresql://unihub:$password@127.0.0.1:56241/unihub_test"
+          node --test --test-concurrency=5
