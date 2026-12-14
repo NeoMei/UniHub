@@ -114,6 +114,32 @@ async function fixture(t, { region = 'cn', currency = 'CNY' } = {}) {
   return { app, pool, signIn, req, topUp };
 }
 
+test('month-end billing clamps to February and retains the original yearly grant day', async t => {
+  const ctx = await fixture(t);
+  const operator = await ctx.signIn('operator');
+  const { app } = await seedSuperWagie(ctx.pool, { operatorUserId: operator.user.id, region: 'cn', currency: 'CNY' });
+  const customer = await ctx.signIn('month-end');
+  await ctx.topUp(customer, 200000, 'month-end-funds');
+  const buy = await ctx.req(customer, 'POST', '/api/billing/checkout', { appId: app.id, tierId: 'pro_yearly', autoRenew: true });
+  assert.equal(buy.statusCode, 201, buy.body);
+  await ctx.req(operator, 'POST', '/api/internal/billing/outbox/process', {});
+  const { rows: [sub] } = await ctx.pool.query(`UPDATE app_subscriptions
+    SET period_start = '2032-01-31 12:30:00+00', period_end = '2033-01-31 12:30:00+00'
+    WHERE account_id = $1 RETURNING id`, [customer.activeAccountId]);
+  const run = async now => (await ctx.req(operator, 'POST', '/api/internal/billing/renewals/process', { now })).json();
+  assert.deepEqual((await run('2032-02-29T12:29:59Z')).monthlyGrants, []);
+  assert.deepEqual((await run('2032-02-29T12:30:00Z')).monthlyGrants, [{ subscriptionId: sub.id, cycleIndex: 1 }]);
+  assert.deepEqual((await run('2032-03-30T12:30:00Z')).monthlyGrants, []);
+  assert.deepEqual((await run('2032-03-31T12:30:00Z')).monthlyGrants, [{ subscriptionId: sub.id, cycleIndex: 2 }]);
+  const grants = await ctx.pool.query(`SELECT DISTINCT expires_at FROM credit_batches
+    WHERE subscription_id = $1 AND grant_cycle_index IN (1,2) ORDER BY expires_at`, [sub.id]);
+  assert.deepEqual(grants.rows.map(r => r.expires_at.toISOString()), ['2032-03-31T12:30:00.000Z', '2032-04-30T12:30:00.000Z']);
+  await ctx.pool.query('UPDATE app_subscriptions SET current_grant_cycle_index=11 WHERE id=$1', [sub.id]);
+  const { renewed: [next] } = await run('2033-01-31T12:30:00Z');
+  const nextGrant = await ctx.pool.query('SELECT expires_at FROM credit_batches WHERE subscription_id=$1', [next.newSubscriptionId]);
+  assert.equal(nextGrant.rows[0].expires_at.toISOString(), '2033-02-28T12:30:00.000Z');
+});
+
 test('Stage 2c (2c-1): 升级折算 3 组精算用例 (¥0 / ¥588 / 连续 A→B→C ¥99 & ¥149.25) 与在途预扣自动补返', async (t) => {
   // 1. Exact pure integer proration checks matching docs/architecture.md
   assert.equal(computeUpgradeProration({
