@@ -1754,8 +1754,12 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   };
 
   let originUrl = new URL('http://127.0.0.1:0');
-  const app = Fastify({ logger: false, bodyLimit: 4096 });
-  t.after(() => app.close());
+  const app = Fastify({ logger: false, bodyLimit: 4096, forceCloseConnections: true });
+  let browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { await app.close(); }
+  });
 
   app.addHook('onRequest', async (_request, reply) => {
     reply.headers({
@@ -1846,9 +1850,9 @@ test('真实 Chromium + 严格 CSP 端到端回归：五级功能子页、列表
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   originUrl = new URL(address);
 
-  const browser = await chromium.launch({ executablePath: execPath });
-  t.after(() => browser.close());
+  browser = await chromium.launch({ executablePath: execPath });
   const context = await browser.newContext({ viewport: { width: 1440, height: 920 } });
+  context.setDefaultTimeout(30_000);
   const page = await context.newPage();
   const pageErrors = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
