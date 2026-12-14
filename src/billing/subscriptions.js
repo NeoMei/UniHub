@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveCommerceVersion } from '../commerce/versions.js';
 import { isUuid, transaction } from '../database.js';
 import { BillingError } from './errors.js';
-import { enqueueLagoInvoiceSync, insertCreditBatch, mapOrder, mapSubscription, unitsForCredits } from './orders.js';
+import { enqueueLagoInvoiceSync, insertCreditBatch, mapOrder, mapSubscription, requirePurchasableApp, unitsForCredits } from './orders.js';
 
 function jsonSafe(value) {
   return JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item);
@@ -82,6 +82,7 @@ export async function quoteSeatExpansion(pool, {
     [subscriptionId, accountId, now],
   );
   if (!sub) throw new BillingError('subscription_not_found', 404);
+  await requirePurchasableApp(pool, sub.app_id);
   const { rows: [order] } = await pool.query('SELECT * FROM commerce_orders WHERE id = $1', [sub.source_order_id]);
   const rule = order?.snapshot_json?.card?.rule;
   if (!rule) throw new BillingError('subscription_snapshot_missing', 409);
@@ -127,6 +128,7 @@ export async function executeSeatExpansion(pool, {
     if (!sub) throw new BillingError('subscription_not_found', 404);
     await lockEnterpriseManagerOrPurchaser(connection, accountId, userId, sub.app_id);
 
+    await requirePurchasableApp(connection, sub.app_id);
     const { rows: [sourceOrder] } = await connection.query(
       'SELECT * FROM commerce_orders WHERE id = $1', [sub.source_order_id],
     );
@@ -249,6 +251,7 @@ export async function scheduleSubscriptionChange(pool, {
     const { rows: [account] } = await connection.query('SELECT kind FROM accounts WHERE id = $1', [accountId]);
     if (account.kind === 'enterprise') await lockEnterpriseManagerOrPurchaser(connection, accountId, userId, sub.app_id);
 
+    await requirePurchasableApp(connection, sub.app_id);
     const version = await resolveCommerceVersion(connection, {
       appId: sub.app_id, accountKind: account.kind, region, at: new Date(),
     });
@@ -312,6 +315,7 @@ export async function setAutoRenew(pool, {
     const { rows: [account] } = await connection.query('SELECT kind FROM accounts WHERE id = $1', [accountId]);
     if (account.kind === 'enterprise') await lockEnterpriseManagerOrPurchaser(connection, accountId, userId, sub.app_id);
 
+    if (autoRenew) await requirePurchasableApp(connection, sub.app_id);
     const nextAuthPrice = authorizedPriceMinor !== null
       ? String(authorizedPriceMinor)
       : sub.authorized_renew_price_minor;
@@ -337,6 +341,7 @@ export async function processRenewalCycle(pool, { now = new Date(), region, curr
       SELECT id, account_id, app_id, period_end
       FROM app_subscriptions
       WHERE status = 'active' AND auto_renew = true AND period_end <= $1 AND period_end > $2
+        AND EXISTS (SELECT 1 FROM apps WHERE id = app_subscriptions.app_id AND enabled)
       FOR UPDATE`, [noticeHorizon, now]);
     for (const sub of upcoming) {
       const dedupeKey = `renewal_notice:${sub.id}:${new Date(sub.period_end).toISOString()}`;
@@ -386,19 +391,20 @@ export async function processRenewalCycle(pool, { now = new Date(), region, curr
 
     // 3. Process due subscriptions at period_end <= now
     const { rows: dueSubs } = await connection.query(`
-      SELECT s.*, a.kind AS account_kind, a.owner_id
+      SELECT s.*, a.kind AS account_kind, a.owner_id, app.enabled AS app_enabled
       FROM app_subscriptions s
       JOIN accounts a ON a.id = s.account_id
+      JOIN apps app ON app.id = s.app_id
       WHERE s.status = 'active' AND s.period_end <= $1
-      FOR UPDATE`, [now]);
+      FOR UPDATE OF s, a FOR SHARE OF app`, [now]);
 
     for (const sub of dueSubs) {
-      if (!sub.auto_renew && !sub.scheduled_change_json) {
+      if (!sub.app_enabled || (!sub.auto_renew && !sub.scheduled_change_json)) {
         await connection.query(
-          "UPDATE app_subscriptions SET status = 'expired', updated_at = statement_timestamp() WHERE id = $1",
+          "UPDATE app_subscriptions SET status = 'expired', auto_renew = false, updated_at = statement_timestamp() WHERE id = $1",
           [sub.id],
         );
-        expiredGracefully.push({ subscriptionId: sub.id, reason: 'auto_renew_off' });
+        expiredGracefully.push({ subscriptionId: sub.id, reason: sub.app_enabled ? 'auto_renew_off' : 'app_disabled' });
         continue;
       }
 

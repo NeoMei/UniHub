@@ -511,6 +511,43 @@ test('continuous subscription consent determines the amount charged at checkout,
   assert.ok(Number(expiry.rows[0].drift) < 2);
 });
 
+test('disabling an app stops new portal charges and due renewals without removing purchase history', async t => {
+  const ctx = await fixture(t);
+  const op = await ctx.signIn('operator');
+  const buyer = await ctx.signIn('subscriber');
+  const { app } = await seedSuperWagie(ctx.pool, { operatorUserId: op.user.id, region: 'cn', currency: 'CNY' });
+  await ctx.topUp(buyer, 100000, 'disabled-charge-test');
+  const post = (url, body) => ctx.req(buyer, 'POST', '/api/billing/' + url, { appId: app.id, ...body });
+  assert.equal((await post('checkout', { tierId: 'pro_monthly', autoRenew: true })).statusCode, 201);
+  await ctx.req(op, 'POST', '/api/internal/billing/outbox/process', {});
+  const sub = (await ctx.req(buyer, 'GET', '/api/billing/subscriptions')).json().subscriptions[0];
+  const balance = async () => (await ctx.req(buyer, 'GET', '/api/wallet')).json().wallet.availableMinor;
+  const before = await balance();
+  await ctx.pool.query('UPDATE apps SET enabled = false WHERE id = $1', [app.id]);
+  for (const [url, body] of [
+    ['checkout', { tierId: 'pack_200', versionId: sub.commerceVersionId }],
+    ['upgrades/quote', { targetTierId: 'max_monthly' }],
+    ['upgrades', { targetTierId: 'max_monthly' }],
+  ]) {
+    const denied = await post(url, body);
+    assert.equal(denied.statusCode, 403, denied.body);
+    assert.equal(denied.json().error, 'app_forbidden');
+  }
+  const change = await ctx.req(buyer, 'PUT', '/api/billing/subscriptions/' + sub.id + '/scheduled-change', {
+    targetTierId: 'max_monthly',
+  });
+  assert.equal(change.statusCode, 403);
+  const auto = '/api/billing/subscriptions/' + sub.id + '/auto-renew';
+  assert.equal((await ctx.req(buyer, 'PUT', auto, { autoRenew: true })).statusCode, 403);
+  const soon = new Date(new Date(sub.periodEnd) - 86400000);
+  const reminder = await ctx.req(op, 'POST', '/api/internal/billing/renewals/process', { now: soon });
+  assert.deepEqual(reminder.json().noticesSent, []);
+  const run = await ctx.req(op, 'POST', '/api/internal/billing/renewals/process', { now: new Date(Date.parse(sub.periodEnd) + 1000) });
+  assert.deepEqual(run.json().expiredGracefully, [{ subscriptionId: sub.id, reason: 'app_disabled' }]);
+  assert.equal(await balance(), before);
+  assert.equal((await ctx.req(buyer, 'GET', '/api/billing/orders')).json().orders.length, 1);
+});
+
 test('enterprise renewals carry assigned seats and existing keys across periods within purchased capacity', async t => {
   const { resolveModelKey } = await import('../src/gateway/keys.js');
   const ctx = await fixture(t);
@@ -566,8 +603,15 @@ test('enterprise renewals carry assigned seats and existing keys across periods 
   assert.equal(schedule.statusCode, 200, schedule.body);
   const second = (await renew()).renewed[0];
   assert.deepEqual((await seats()).map(s => [s.subscriptionId, s.userId]), [[second.newSubscriptionId, owner.user.id]]);
+  await ctx.pool.query('UPDATE apps SET enabled = false WHERE id = $1', [app.id]);
+  for (const action of ['expand-quote', 'expand']) {
+    const res = await ctx.req(owner, 'POST', `/api/billing/subscriptions/${second.newSubscriptionId}/seats/${action}`, { deltaSeats: 1 });
+    assert.equal(res.statusCode, 403, res.body);
+    assert.equal(res.json().error, 'app_forbidden');
+  }
   const off = await ctx.req(owner, 'PUT', `/api/billing/subscriptions/${second.newSubscriptionId}/auto-renew`, { autoRenew: false });
   assert.equal(off.statusCode, 200);
+  await ctx.pool.query('UPDATE apps SET enabled = true WHERE id = $1', [app.id]);
   assert.equal((await renew()).expiredGracefully[0].reason, 'auto_renew_off');
   assert.deepEqual(await seats(), []);
   await assert.rejects(resolveModelKey(ctx.pool, key, region), { message: 'app_seat_required' });
