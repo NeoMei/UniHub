@@ -7,8 +7,7 @@ BEGIN
   FOR con IN
     SELECT c.conname
     FROM pg_constraint c
-    JOIN pg_class t ON c.conrelid = t.oid
-    WHERE t.relname = 'supplier_accounts'
+    WHERE c.conrelid = 'supplier_accounts'::regclass
       AND c.contype = 'c'
       AND pg_get_constraintdef(c.oid) LIKE '%collector_type%'
   LOOP
