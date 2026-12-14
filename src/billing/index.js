@@ -472,7 +472,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
   app.delete('/api/billing/subscriptions/:subscriptionId/scheduled-change', write, async (request, reply) => {
     try {
       const account = await activeAccount(pool, request.auth);
-      return cancelScheduledChange(pool, {
+      return await cancelScheduledChange(pool, {
         accountId: account.id,
         userId: request.auth.userId,
         subscriptionId: request.params.subscriptionId,
@@ -501,7 +501,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
     if (!isPlatformOperator(request.auth)) return reply.code(403).send({ error: 'operator_required' });
     try {
       const now = request.body?.now ? new Date(request.body.now) : new Date();
-      return processRenewalCycle(pool, { now, region, currency, lagoEnabled: await readLagoEnabled(pool, lagoConfig) });
+      return await processRenewalCycle(pool, { now, region, currency, lagoEnabled: await readLagoEnabled(pool, lagoConfig) });
     } catch (error) {
       return sendBillingError(reply, error);
     }

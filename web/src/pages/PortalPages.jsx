@@ -39,6 +39,7 @@ function walletRecoveryPath(paymentOrderId, handoff) {
 
 function checkoutError(error) {
   const messages = {
+    app_forbidden: '该应用当前不可购买，钱包余额未扣除。',
     pending_checkout_changed: '这笔待购订单已处理或已变更，请刷新钱包查看最新状态。',
     membership_required: '该积分包仅供本应用的有效会员购买。',
     membership_tier_too_low: '当前会员档位未达到该积分包的购买门槛。',
@@ -1060,7 +1061,7 @@ export function OrdersPage({ session, publicApps = [] }) {
       });
       await refresh();
     } catch (err) {
-      setStatusMsg({ tone: 'error', text: err.message });
+      setStatusMsg({ tone: 'error', text: checkoutError(err) });
     }
   }
 

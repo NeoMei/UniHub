@@ -247,6 +247,12 @@ async function fulfillOrder(connection, orderId) {
   return mapOrder(fulfilled);
 }
 
+export async function requirePurchasableApp(connection, appId) {
+  // Serialize charges with app deactivation and shelf publication.
+  const app = await connection.query('SELECT id FROM apps WHERE id = $1 AND enabled FOR SHARE', [appId]);
+  if (!app.rowCount) throw new BillingError('app_forbidden', 403);
+}
+
 export async function createCheckout(pool, {
   accountId, userId, region, currency, input, lagoEnabled = false, device = null,
 }) {
@@ -272,10 +278,8 @@ export async function createCheckout(pool, {
         }
         return { order: mapOrder(original), duplicate: true };
       }
-      // Publishers take FOR NO KEY UPDATE before replacing the live shelf.
-      const app = await connection.query('SELECT id FROM apps WHERE id = $1 AND enabled FOR SHARE', [normalized.appId]);
-      if (!app.rowCount) throw new BillingError('app_forbidden', 403);
     }
+    await requirePurchasableApp(connection, normalized.appId);
     const version = normalized.versionId && !device
       ? await (async () => {
         const { rows: [selected] } = await connection.query(`
@@ -426,7 +430,8 @@ export const renewalNoticeSql = `(
   SELECT b.payload_json->>'reason' FROM billing_outbox b
   WHERE b.topic = 'renewal_notice' AND b.status = 'done'
     AND b.dedupe_key = (CASE
-      WHEN s.status = 'active' AND s.auto_renew AND s.period_end > statement_timestamp() THEN 'renewal_notice:'
+      WHEN s.status = 'active' AND s.auto_renew AND s.period_end > statement_timestamp()
+        AND EXISTS (SELECT 1 FROM apps WHERE id = s.app_id AND enabled) THEN 'renewal_notice:'
       WHEN s.status = 'expired' THEN 'reauth:'
     END) || s.id::text || ':' || to_char(s.period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
     AND b.payload_json->>'accountId' = s.account_id::text
