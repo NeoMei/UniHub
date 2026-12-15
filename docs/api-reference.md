@@ -43,7 +43,8 @@
 | `GET` | `/forgot-password` | 同域找回密码入口（动态感知 Logto 邮箱/短信配置） |
 | `POST` | `/auth/code/send` | 门户表单发送邮箱/短信验证码 |
 | `POST` | `/auth/code/resend` | 门户表单重发验证码（60 秒冷却） |
-| `POST` | `/auth/code/verify` | 门户表单校验验证码（登录/注册/重置密码） |
+| `POST` | `/auth/code/verify` | 门户表单校验验证码（登录/注册/重置密码；若同时启用邮箱与手机注册，主方式校验后进入第 3 步可选绑定） |
+| `POST` | `/auth/register/bind/send`、`/resend`、`/change`、`/confirm`、`/skip` | 注册第 3 步可选互绑（手机注册可绑邮箱、邮箱注册可绑手机；发送/重发/更换/验证绑定或跳过后原子建号，冲突拦截不建重复账号） |
 | `POST` | `/login/mfa` | 门户表单提交两步验证（`Totp` / `BackupCode`） |
 | `GET` | `/auth/callback` | UniHub 自身 Logto OIDC 回调地址 |
 | `POST` | `/logout` | 退出门户会话（同时失效关联设备授权） |
@@ -67,11 +68,15 @@
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| `GET` | `/api/device/native/methods` | `Public`（校验 pinned `appId`） | 探测当前启用的登录/注册标识、验证码、找回密码 URL 与密码策略 |
+| `GET` | `/api/device/native/methods` | `Public`（校验 pinned `appId`） | 探测当前启用的登录/注册标识、验证码、找回密码 URL、密码策略与 `secondaryContactBinding`（注册时可选互绑能力） |
 | `POST` | `/api/device/native/login` | `Public`（限流 30/分） | 邮箱/手机/用户名密码登录，返回 `issued`、`account_required` 或 `mfa_required` |
-| `POST` | `/api/device/native/code/send` | `Public`（限流 30/分） | 发送邮箱或短信验证码（`intent`: `login` \| `register`；`register` 时支持可选 `referralCode`，无效返回 `422 invalid_referral_code`），返回 `verificationId` |
+| `POST` | `/api/device/native/code/send` | `Public`（限流 30/分） | 发送邮箱或短信验证码（`intent`: `login` \| `register` \| `forgot_password`；`register` 时支持可选 `referralCode` 与 `allowSecondaryBinding: true`，返回 `verificationId` 及 `secondaryBindingType`） |
 | `POST` | `/api/device/native/code/resend` | `Public`（限流 30/分 + 60s 冷却） | 重发验证码 |
-| `POST` | `/api/device/native/code/verify` | `Public` | 核验验证码（注册需密码时一并提交 `password`，支持可选 `referralCode`），返回 `issued` / `account_required` / `mfa_required` |
+| `POST` | `/api/device/native/code/verify` | `Public` | 核验验证码（注册需密码时一并提交 `password`，支持可选 `referralCode` 与 `allowSecondaryBinding: true`）；未启用可选互绑时直接返回 `issued` / `account_required` / `mfa_required`，启用且有另一渠道时返回 `secondary_binding_optional` 与 `bindingId`（尚未建号） |
+| `POST` | `/api/device/native/register/bind/send` | `Public`（限流 30/分） | 注册可选互绑：向待绑定的另一联系方式（手机注册绑邮箱、邮箱注册绑手机）发送验证码；已占用直接返回 `409 identifier_already_in_use` |
+| `POST` | `/api/device/native/register/bind/resend` | `Public`（限流 30/分 + 60s 冷却） | 注册可选互绑：重发补充联系方式验证码 |
+| `POST` | `/api/device/native/register/bind/confirm` | `Public` | 注册可选互绑：校验验证码并将邮箱与手机号原子写入同一新账号，返回 `issued` 或 `account_required`（若另一联系方式已占用返回 `409 identifier_already_in_use` 且不产生空壳重复账号） |
+| `POST` | `/api/device/native/register/bind/skip` | `Public` | 注册可选互绑：跳过补充绑定，按主联系方式完成注册并返回 `issued` 或 `account_required` |
 | `POST` | `/api/device/native/mfa` | `Public` | 提交 `Totp` 或 `BackupCode`，成功后返回 `issued` 或 `account_required` |
 | `POST` | `/api/device/native/authorize` | `Public` | 多账户场景确认付款 `accountId` 与 `shareProfile`，原子签发 `accessToken` |
 | `POST` | `/api/device/native/register` | `Public`（限流 30/分） | 用户名+密码幂等注册（`idempotencyKey`，支持可选 `referralCode`），返回 `201 CREATED` 或 `202 UNKNOWN` |

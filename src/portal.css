@@ -165,6 +165,8 @@ h1 { margin: 0 0 24px; font-size: clamp(32px, 7vw, 44px); letter-spacing: -0.04e
 .register-step.is-active .register-step-dot { background: #087f8c; color: #fff; }
 .register-step.is-done .register-step-dot { background: #0e6f5c; color: #fff; }
 .register-step-line { width: 28px; height: 1px; background: #d2e0e5; }
+.register-steps-three { flex-wrap: wrap; gap: 6px; font-size: 11px; }
+.register-steps-three .register-step-line { width: 14px; }
 .field-label-row {
   display: flex;
   align-items: baseline;

@@ -8,13 +8,16 @@ import { BillingError } from './billing/errors.js';
 import { isUuid, transaction } from './database.js';
 import { maskPhoneDisplay, readSession, revokeSession, sealSessionOidcTokens } from './identity.js';
 import {
-  authenticateWithLogto, completeVerificationCodeFlow, ExperienceError, fetchSignInExperience,
-  normalizeIdentifier, resendVerificationCode, startVerificationCodeFlow, verifyMfaWithLogto,
+  authenticateWithLogto, bindSecondaryRegistrationContact, companionSignUpIdentifier,
+  completeVerificationCodeFlow, ExperienceError, fetchSignInExperience, finalizeRegistrationFlow,
+  normalizeIdentifier, resendVerificationCode, secondaryContactBindingCapabilities,
+  sendSecondaryRegistrationCode, stageRegistrationVerificationFlow, startVerificationCodeFlow,
+  verifyMfaWithLogto,
 } from './logto-experience.js';
 
 const sessionLifetime = 8 * 60 * 60;
 const supportedFactors = ['Totp', 'BackupCode'];
-const codeResendCooldownMs = 60_000;
+const defaultCodeResendCooldownMs = 60_000;
 const hash = value => createHash('sha256').update(value).digest();
 const secret = () => randomBytes(32).toString('base64url');
 const validSecret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
@@ -251,12 +254,24 @@ async function admitNativeRequest(pool, { appId, sourceHash }) {
   });
 }
 
+async function isIdentifierTakenInUsers(pool, identifierType, normalizedValue) {
+  const { rows } = identifierType === 'email'
+    ? await pool.query("SELECT 1 FROM users WHERE email <> '' AND lower(email) = lower($1) LIMIT 1", [normalizedValue])
+    : await pool.query("SELECT 1 FROM users WHERE phone <> '' AND phone = $1 LIMIT 1", [normalizedValue]);
+  return rows.length > 0;
+}
+
 export function registerNativeDeviceAuth(app, pool, {
   deviceAppId, nativeAppIds, origin, issuer, callback, sessionKey, region, readCapabilities = () => fetchSignInExperience(issuer),
   createAttempt, exchangeAuthorization, createPortalSession,
+  codeResendCooldownMs = defaultCodeResendCooldownMs,
   startCodeFlow = startVerificationCodeFlow,
   resendCodeFlow = resendVerificationCode,
   completeCodeFlow = completeVerificationCodeFlow,
+  stageRegistrationFlow = stageRegistrationVerificationFlow,
+  sendSecondaryCodeFlow = sendSecondaryRegistrationCode,
+  bindSecondaryFlow = bindSecondaryRegistrationContact,
+  finalizeRegistration = finalizeRegistrationFlow,
 }) {
   const normalizedDefaultAppId = deviceAppId.toLowerCase();
   const allowedAppIds = new Set([
@@ -291,6 +306,7 @@ export function registerNativeDeviceAuth(app, pool, {
         password: Boolean(capabilities.signUp.password),
         verify: Boolean(capabilities.signUp.verify),
       },
+      secondaryContactBinding: secondaryContactBindingCapabilities(capabilities),
       forgotPassword: {
         email: Boolean(capabilities.forgotPassword?.email),
         phone: Boolean(capabilities.forgotPassword?.phone),
@@ -361,10 +377,11 @@ export function registerNativeDeviceAuth(app, pool, {
   app.post('/api/device/native/code/send', async (request, reply) => {
     const body = request.body;
     const appId = resolveAllowedApp(body?.appId, allowedAppIds);
-    if (!onlyFields(body, ['appId', 'intent', 'identifierType', 'identifier', 'referralCode']) || !appId
+    if (!onlyFields(body, ['appId', 'intent', 'identifierType', 'identifier', 'referralCode', 'allowSecondaryBinding']) || !appId
       || !['register', 'login', 'forgot_password'].includes(body.intent) || !['email', 'phone'].includes(body.identifierType)
       || typeof body.identifier !== 'string'
-      || (body.referralCode !== undefined && typeof body.referralCode !== 'string')) return sendError(reply, invalid());
+      || (body.referralCode !== undefined && typeof body.referralCode !== 'string')
+      || (body.allowSecondaryBinding !== undefined && typeof body.allowSecondaryBinding !== 'boolean')) return sendError(reply, invalid());
     if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     const normalized = normalizeIdentifier(body.identifierType, body.identifier, region);
     if (!normalized.ok) return sendError(reply, invalid());
@@ -389,18 +406,24 @@ export function registerNativeDeviceAuth(app, pool, {
       });
       const requirePassword = body.intent === 'forgot_password'
         || (body.intent === 'register' && Boolean(attempt.capabilities.signUp.password));
+      const secondaryIdentifierType = body.intent === 'register'
+        ? companionSignUpIdentifier(body.identifierType, attempt.capabilities)
+        : null;
+      const allowSecondaryBinding = Boolean(body.allowSecondaryBinding && secondaryIdentifierType);
       const sealed = seal(sessionKey, {
         kind: 'verification_code',
         authorization: attempt.authorization.href, verifier: attempt.verifier, state: attempt.state, nonce: attempt.nonce,
         jar: await flow.jar.serialize(), logtoVerificationId: flow.verificationId,
         intent: body.intent, identifierType: body.identifierType, identifierValue: normalized.value,
-        requirePassword, referralCode, progress: {}, sentAt: Date.now(),
+        requirePassword, referralCode, secondaryIdentifierType, allowSecondaryBinding,
+        progress: {}, sentAt: Date.now(),
       });
       const verificationId = await transaction(pool, db => createPending(db, { appId, flow: sealed, factors: [] }));
       return {
         status: 'verification_required', verificationId, intent: body.intent,
         identifierType: body.identifierType, identifier: normalized.value,
         requirePassword, resendAfter: Math.ceil(codeResendCooldownMs / 1000),
+        ...(body.intent === 'register' ? { secondaryBindingType: secondaryIdentifierType } : {}),
       };
     } catch (error) {
       return sendError(reply, error, {
@@ -460,11 +483,12 @@ export function registerNativeDeviceAuth(app, pool, {
   app.post('/api/device/native/code/verify', async (request, reply) => {
     const body = request.body;
     const appId = resolveAllowedApp(body?.appId, allowedAppIds);
-    if (!onlyFields(body, ['appId', 'verificationId', 'code', 'password', 'referralCode']) || !appId
+    if (!onlyFields(body, ['appId', 'verificationId', 'code', 'password', 'referralCode', 'allowSecondaryBinding']) || !appId
       || !validSecret(body.verificationId)
       || (body.code !== undefined && typeof body.code !== 'string')
       || (body.password !== undefined && typeof body.password !== 'string')
-      || (body.referralCode !== undefined && typeof body.referralCode !== 'string')) return sendError(reply, invalid());
+      || (body.referralCode !== undefined && typeof body.referralCode !== 'string')
+      || (body.allowSecondaryBinding !== undefined && typeof body.allowSecondaryBinding !== 'boolean')) return sendError(reply, invalid());
     if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
     let pending = null;
     let flow = null;
@@ -484,6 +508,52 @@ export function registerNativeDeviceAuth(app, pool, {
       if (!progress.verifiedId && (!body.code || !body.code.trim())) throw invalid();
       if (flow.requirePassword && (!body.password || !body.password.length)) throw invalid();
       jar = await CookieJar.deserialize(flow.jar);
+
+      const deferForSecondaryBind = flow.intent === 'register'
+        && Boolean(flow.secondaryIdentifierType)
+        && (body.allowSecondaryBinding ?? Boolean(flow.allowSecondaryBinding));
+      if (deferForSecondaryBind) {
+        await stageRegistrationFlow({
+          issuer,
+          jar,
+          identifierType: flow.identifierType,
+          identifierValue: flow.identifierValue,
+          verificationId: flow.logtoVerificationId,
+          code: body.code,
+          password: flow.requirePassword ? body.password : undefined,
+          progress,
+        });
+        const secondaryFlow = seal(sessionKey, {
+          kind: 'register_secondary_bind',
+          authorization: flow.authorization,
+          verifier: flow.verifier,
+          state: flow.state,
+          nonce: flow.nonce,
+          jar: await jar.serialize(),
+          primaryIdentifierType: flow.identifierType,
+          primaryIdentifierValue: flow.identifierValue,
+          secondaryIdentifierType: flow.secondaryIdentifierType,
+          secondary: null,
+          referralCode: effectiveReferralCode,
+          progress,
+        });
+        const bindingId = await transaction(pool, async db => {
+          const current = await readPending(db, { appId, authorizationId: body.verificationId, lock: true });
+          if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
+          await db.query('UPDATE native_device_authorizations SET consumed_at = statement_timestamp() WHERE id = $1', [current.id]);
+          return createPending(db, { appId, flow: secondaryFlow, factors: [] });
+        });
+        return {
+          status: 'secondary_binding_optional',
+          bindingId,
+          primaryIdentifierType: flow.identifierType,
+          primaryIdentifier: flow.identifierValue,
+          secondaryIdentifierType: flow.secondaryIdentifierType,
+          optional: true,
+          expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+        };
+      }
+
       const interactionEvent = interactionEventForIntent(flow.intent);
       const result = await completeCodeFlow({
         issuer, authorization: new URL(flow.authorization), callback, jar, interactionEvent,
@@ -539,6 +609,273 @@ export function registerNativeDeviceAuth(app, pool, {
     }
   });
 
+  app.post('/api/device/native/register/bind/send', async (request, reply) => {
+    const body = request.body;
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'bindingId', 'identifierType', 'identifier']) || !appId
+      || !validSecret(body.bindingId)
+      || (body.identifierType !== undefined && !['email', 'phone'].includes(body.identifierType))
+      || typeof body.identifier !== 'string') return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
+    try {
+      if (!await admit(request, reply, appId)) return;
+      const pending = await readPending(pool, { appId, authorizationId: body.bindingId });
+      if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
+      const flow = unseal(sessionKey, pending.encrypted_flow);
+      if (flow.kind !== 'register_secondary_bind' || flow.progress?.identified) {
+        throw new NativeError(409, { error: 'interaction_required' });
+      }
+      const targetType = flow.secondaryIdentifierType;
+      if (!['email', 'phone'].includes(targetType)
+        || (body.identifierType !== undefined && body.identifierType !== targetType)) {
+        throw invalid();
+      }
+      const normalized = normalizeIdentifier(targetType, body.identifier, region);
+      if (!normalized.ok) {
+        throw new NativeError(422, { error: 'invalid_identifier', message: normalized.message });
+      }
+      if (flow.secondary?.sentAt) {
+        const sameTarget = flow.secondary.identifierValue === normalized.value;
+        const cooldown = sameTarget ? codeResendCooldownMs : Math.min(codeResendCooldownMs, 10_000);
+        const elapsed = Date.now() - flow.secondary.sentAt;
+        if (elapsed < cooldown) {
+          const retryAfter = Math.max(1, Math.ceil((cooldown - elapsed) / 1000));
+          return sendFailure(reply, { status: 429, body: { error: 'rate_limited', retry_after: retryAfter }, retryAfter });
+        }
+      }
+      if (await isIdentifierTakenInUsers(pool, targetType, normalized.value)) {
+        throw new NativeError(409, { error: 'identifier_already_in_use', identifierType: targetType });
+      }
+      const jar = await CookieJar.deserialize(flow.jar);
+      const sent = await sendSecondaryCodeFlow({
+        issuer, jar, identifierType: targetType, identifierValue: normalized.value,
+      });
+      const updated = seal(sessionKey, {
+        ...flow,
+        jar: await jar.serialize(),
+        secondary: {
+          identifierType: targetType,
+          identifierValue: normalized.value,
+          verificationId: sent.verificationId,
+          sentAt: Date.now(),
+        },
+      });
+      await transaction(pool, async db => {
+        const current = await readPending(db, { appId, authorizationId: body.bindingId, lock: true });
+        if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
+        await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, updated]);
+      });
+      return {
+        status: 'verification_required',
+        bindingId: body.bindingId,
+        identifierType: targetType,
+        identifier: normalized.value,
+        resendAfter: Math.ceil(codeResendCooldownMs / 1000),
+      };
+    } catch (error) {
+      return sendError(reply, error, { registering: true, verificationCode: true });
+    }
+  });
+
+  app.post('/api/device/native/register/bind/resend', async (request, reply) => {
+    const body = request.body;
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'bindingId']) || !appId || !validSecret(body.bindingId)) {
+      return sendError(reply, invalid());
+    }
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
+    try {
+      if (!await admit(request, reply, appId)) return;
+      const pending = await readPending(pool, { appId, authorizationId: body.bindingId });
+      if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
+      const flow = unseal(sessionKey, pending.encrypted_flow);
+      if (flow.kind !== 'register_secondary_bind' || flow.progress?.identified || !flow.secondary?.verificationId) {
+        throw new NativeError(409, { error: 'interaction_required' });
+      }
+      const elapsed = Date.now() - (flow.secondary.sentAt ?? 0);
+      if (elapsed < codeResendCooldownMs) {
+        const retryAfter = Math.max(1, Math.ceil((codeResendCooldownMs - elapsed) / 1000));
+        return sendFailure(reply, { status: 429, body: { error: 'rate_limited', retry_after: retryAfter }, retryAfter });
+      }
+      const jar = await CookieJar.deserialize(flow.jar);
+      const resent = await sendSecondaryCodeFlow({
+        issuer, jar,
+        identifierType: flow.secondary.identifierType,
+        identifierValue: flow.secondary.identifierValue,
+      });
+      const updated = seal(sessionKey, {
+        ...flow,
+        jar: await jar.serialize(),
+        secondary: {
+          ...flow.secondary,
+          verificationId: resent.verificationId,
+          sentAt: Date.now(),
+        },
+      });
+      await transaction(pool, async db => {
+        const current = await readPending(db, { appId, authorizationId: body.bindingId, lock: true });
+        if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
+        await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, updated]);
+      });
+      return {
+        status: 'verification_required',
+        bindingId: body.bindingId,
+        identifierType: flow.secondary.identifierType,
+        identifier: flow.secondary.identifierValue,
+        resendAfter: Math.ceil(codeResendCooldownMs / 1000),
+      };
+    } catch (error) {
+      return sendError(reply, error, { registering: true, verificationCode: true });
+    }
+  });
+
+  app.post('/api/device/native/register/bind/confirm', async (request, reply) => {
+    const body = request.body;
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'bindingId', 'code']) || !appId
+      || !validSecret(body.bindingId)
+      || (body.code !== undefined && typeof body.code !== 'string')) return sendError(reply, invalid());
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
+    let pending = null;
+    let flow = null;
+    let progress = {};
+    let jar = null;
+    try {
+      pending = await readPending(pool, { appId, authorizationId: body.bindingId });
+      if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
+      flow = unseal(sessionKey, pending.encrypted_flow);
+      if (flow.kind !== 'register_secondary_bind') throw new NativeError(409, { error: 'interaction_required' });
+      progress = { ...(flow.progress ?? {}) };
+      jar = await CookieJar.deserialize(flow.jar);
+
+      if (!progress.identified && !progress.secondaryBound) {
+        if (!flow.secondary?.verificationId) throw new NativeError(409, { error: 'interaction_required' });
+        if (!body.code || !body.code.trim()) throw invalid();
+        const targetType = flow.secondary.identifierType;
+        if (await isIdentifierTakenInUsers(pool, targetType, flow.secondary.identifierValue)) {
+          const cleared = seal(sessionKey, { ...flow, secondary: null, progress });
+          await transaction(pool, async db => {
+            const current = await readPending(db, { appId, authorizationId: body.bindingId, lock: true });
+            if (current && current.id === pending.id) {
+              await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, cleared]);
+            }
+          }).catch(() => {});
+          throw new NativeError(409, { error: 'identifier_already_in_use', identifierType: targetType });
+        }
+        try {
+          await bindSecondaryFlow({
+            issuer,
+            jar,
+            identifierType: targetType,
+            identifierValue: flow.secondary.identifierValue,
+            verificationId: flow.secondary.verificationId,
+            code: body.code,
+          });
+        } catch (error) {
+          if (error instanceof ExperienceError && ['user.email_already_in_use', 'user.phone_already_in_use', 'user.identity_already_in_use'].includes(error.code)) {
+            const cleared = seal(sessionKey, { ...flow, jar: await jar.serialize(), secondary: null, progress });
+            await transaction(pool, async db => {
+              const current = await readPending(db, { appId, authorizationId: body.bindingId, lock: true });
+              if (current && current.id === pending.id) {
+                await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, cleared]);
+              }
+            }).catch(() => {});
+            throw new NativeError(409, { error: 'identifier_already_in_use', identifierType: targetType });
+          }
+          throw error;
+        }
+        progress.secondaryBound = true;
+      }
+
+      const result = await finalizeRegistration({
+        issuer,
+        authorization: new URL(flow.authorization),
+        callback,
+        jar,
+        identifierType: flow.primaryIdentifierType,
+        progress,
+      });
+      await transaction(pool, async db => {
+        const current = await readPending(db, { appId, authorizationId: body.bindingId, lock: true });
+        if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
+        await db.query('UPDATE native_device_authorizations SET consumed_at = statement_timestamp() WHERE id = $1', [current.id]);
+      });
+      const attempt = {
+        authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
+      };
+      const sessionId = await exchangeForSession({
+        target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession,
+        referralCode: flow.referralCode ?? '', referralSource: 'device_register',
+      });
+      return await sessionResponse(pool, { appId, sessionId });
+    } catch (error) {
+      if (pending && flow && jar && (progress.secondaryBound || progress.identified)) {
+        const updated = seal(sessionKey, { ...flow, jar: await jar.serialize(), progress });
+        await transaction(pool, async db => {
+          const current = await readPending(db, { appId, authorizationId: body.bindingId, lock: true });
+          if (current && current.id === pending.id) {
+            await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, updated]);
+          }
+        }).catch(() => {});
+      }
+      return sendError(reply, error, { registering: true, verificationCode: true });
+    }
+  });
+
+  app.post('/api/device/native/register/bind/skip', async (request, reply) => {
+    const body = request.body;
+    const appId = resolveAllowedApp(body?.appId, allowedAppIds);
+    if (!onlyFields(body, ['appId', 'bindingId']) || !appId || !validSecret(body.bindingId)) {
+      return sendError(reply, invalid());
+    }
+    if (!await enabledApp(pool, appId)) return sendError(reply, invalid());
+    let pending = null;
+    let flow = null;
+    let progress = {};
+    let jar = null;
+    try {
+      pending = await readPending(pool, { appId, authorizationId: body.bindingId });
+      if (!pending?.encrypted_flow || pending.session_id) throw new NativeError(409, { error: 'interaction_required' });
+      flow = unseal(sessionKey, pending.encrypted_flow);
+      if (flow.kind !== 'register_secondary_bind') throw new NativeError(409, { error: 'interaction_required' });
+      progress = { ...(flow.progress ?? {}) };
+      jar = await CookieJar.deserialize(flow.jar);
+
+      const result = await finalizeRegistration({
+        issuer,
+        authorization: new URL(flow.authorization),
+        callback,
+        jar,
+        identifierType: flow.primaryIdentifierType,
+        progress,
+      });
+      await transaction(pool, async db => {
+        const current = await readPending(db, { appId, authorizationId: body.bindingId, lock: true });
+        if (!current || current.id !== pending.id) throw new NativeError(409, { error: 'interaction_required' });
+        await db.query('UPDATE native_device_authorizations SET consumed_at = statement_timestamp() WHERE id = $1', [current.id]);
+      });
+      const attempt = {
+        authorization: new URL(flow.authorization), verifier: flow.verifier, state: flow.state, nonce: flow.nonce,
+      };
+      const sessionId = await exchangeForSession({
+        target: result.target, attempt, issuer, sessionKey, exchangeAuthorization, createPortalSession,
+        referralCode: flow.referralCode ?? '', referralSource: 'device_register',
+      });
+      return await sessionResponse(pool, { appId, sessionId });
+    } catch (error) {
+      if (pending && flow && jar && progress.identified) {
+        const updated = seal(sessionKey, { ...flow, jar: await jar.serialize(), progress });
+        await transaction(pool, async db => {
+          const current = await readPending(db, { appId, authorizationId: body.bindingId, lock: true });
+          if (current && current.id === pending.id) {
+            await db.query('UPDATE native_device_authorizations SET encrypted_flow = $2 WHERE id = $1', [current.id, updated]);
+          }
+        }).catch(() => {});
+      }
+      return sendError(reply, error, { registering: true });
+    }
+  });
+
   app.post('/api/device/native/authorize', async (request, reply) => {
     const body = request.body;
     const appId = resolveAllowedApp(body?.appId, allowedAppIds);
@@ -578,7 +915,7 @@ export function registerNativeDeviceAuth(app, pool, {
         throw new NativeError(pending ? 400 : 409, { error: pending ? 'invalid_request' : 'interaction_required' });
       }
       const flow = unseal(sessionKey, pending.encrypted_flow);
-      if (flow.kind === 'verification_code') throw new NativeError(409, { error: 'interaction_required' });
+      if (flow.kind !== 'mfa') throw new NativeError(409, { error: 'interaction_required' });
       const result = await verifyMfaWithLogto({
         issuer, authorization: new URL(flow.authorization), callback,
         jar: await CookieJar.deserialize(flow.jar), factor: body.factor, code: body.code,

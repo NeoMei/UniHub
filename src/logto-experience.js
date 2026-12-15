@@ -150,6 +150,30 @@ export async function fetchSignInExperience(issuer, { force = false } = {}) {
   return value;
 }
 
+export function companionSignUpIdentifier(identifierType, capabilities) {
+  if (!capabilities?.registrationEnabled || !capabilities?.signUp?.verify) return null;
+  const ids = Array.isArray(capabilities.signUp.identifiers) ? capabilities.signUp.identifiers : [];
+  if (identifierType === 'phone' && ids.includes('email')) return 'email';
+  if (identifierType === 'email' && ids.includes('phone')) return 'phone';
+  return null;
+}
+
+export function secondaryContactBindingCapabilities(capabilities) {
+  const byPrimary = {};
+  const ids = Array.isArray(capabilities?.signUp?.identifiers) ? capabilities.signUp.identifiers : [];
+  if (ids.includes('phone') && companionSignUpIdentifier('phone', capabilities) === 'email') {
+    byPrimary.phone = 'email';
+  }
+  if (ids.includes('email') && companionSignUpIdentifier('email', capabilities) === 'phone') {
+    byPrimary.email = 'phone';
+  }
+  return {
+    enabled: Object.keys(byPrimary).length > 0,
+    optional: true,
+    byPrimary,
+  };
+}
+
 export function normalizeIdentifier(type, rawValue, region = 'cn') {
   if (!ALLOWED_IDENTIFIERS.has(type)) {
     return { ok: false, message: '不支持的账号类型。' };
@@ -236,6 +260,12 @@ function mapExperienceError(status, payload, { event = 'SignIn', identifierType 
   }
   if (code === 'user.phone_already_in_use') {
     return new ExperienceError(422, '该手机号已注册，请直接登录或找回密码。', code);
+  }
+  if (code.startsWith('session.email_blocklist') || code === 'user.email_not_allowed') {
+    return new ExperienceError(422, '该邮箱不受支持，请更换其他邮箱地址。', code);
+  }
+  if (code === 'session.sso_enabled') {
+    return new ExperienceError(422, '该邮箱域名需使用企业单点登录，请更换其他邮箱。', code);
   }
   if (code === 'user.username_should_not_start_with_number') {
     return new ExperienceError(422, '用户名不能以数字开头，请以英文字母或下划线开头。', code);
@@ -506,6 +536,118 @@ export async function completeVerificationCodeFlow({
   return {
     target: await finishInteraction({
       issuer, authorization, callback, send, event: interactionEvent, identifierType,
+    }, submitted),
+  };
+}
+
+export async function stageRegistrationVerificationFlow({
+  issuer,
+  jar,
+  identifierType,
+  identifierValue,
+  verificationId,
+  code,
+  password,
+  progress = {},
+}) {
+  if (!['email', 'phone'].includes(identifierType)) {
+    throw new ExperienceError(422, '验证码注册仅支持邮箱或手机号。');
+  }
+  const context = { event: 'Register', identifierType };
+  const { api } = createClient(issuer, jar);
+  if (!progress.verifiedId) {
+    if (typeof code !== 'string' || !code.trim()) throw new ExperienceError(422, '请输入验证码。');
+    const verified = await api('POST', '/verification/verification-code/verify', {
+      identifier: { type: identifierType, value: identifierValue },
+      verificationId,
+      code: code.trim(),
+    }, context);
+    const payload = await verified.json();
+    if (!payload?.verificationId || typeof payload.verificationId !== 'string') throw upstreamError();
+    progress.verifiedId = payload.verificationId;
+  }
+  if (!progress.primaryStaged) {
+    await api('POST', '/profile', {
+      type: identifierType,
+      verificationId: progress.verifiedId,
+    }, context);
+    progress.primaryStaged = true;
+  }
+  if (password && !progress.passwordStaged) {
+    await api('POST', '/profile', { type: 'password', value: password }, context);
+    progress.passwordStaged = true;
+  }
+  return { progress };
+}
+
+export async function sendSecondaryRegistrationCode({
+  issuer,
+  jar,
+  identifierType,
+  identifierValue,
+}) {
+  if (!['email', 'phone'].includes(identifierType)) {
+    throw new ExperienceError(422, '补充绑定仅支持邮箱或手机号。');
+  }
+  return resendVerificationCode({
+    issuer,
+    jar,
+    interactionEvent: 'Register',
+    identifierType,
+    identifierValue,
+  });
+}
+
+export async function bindSecondaryRegistrationContact({
+  issuer,
+  jar,
+  identifierType,
+  identifierValue,
+  verificationId,
+  code,
+}) {
+  if (!['email', 'phone'].includes(identifierType)) {
+    throw new ExperienceError(422, '补充绑定仅支持邮箱或手机号。');
+  }
+  if (typeof code !== 'string' || !code.trim()) {
+    throw new ExperienceError(422, '请输入验证码。');
+  }
+  const context = { event: 'Register', identifierType };
+  const { api } = createClient(issuer, jar);
+  const verified = await api('POST', '/verification/verification-code/verify', {
+    identifier: { type: identifierType, value: identifierValue },
+    verificationId,
+    code: code.trim(),
+  }, context);
+  const payload = await verified.json();
+  if (!payload?.verificationId || typeof payload.verificationId !== 'string') throw upstreamError();
+  await api('POST', '/profile', {
+    type: identifierType,
+    verificationId: payload.verificationId,
+  }, context);
+  return { verificationId: payload.verificationId };
+}
+
+export async function finalizeRegistrationFlow({
+  issuer,
+  authorization,
+  callback,
+  jar,
+  identifierType,
+  progress = {},
+}) {
+  const context = { event: 'Register', identifierType };
+  const { send, api, endpoint } = createClient(issuer, jar);
+  if (!progress.identified) {
+    const payload = progress.verifiedId ? { verificationId: progress.verifiedId } : {};
+    await api('POST', '/identification', payload, context);
+    progress.identified = true;
+  }
+  const submitted = await send(new URL(endpoint.href + '/submit'), 'POST');
+  await checkResult(submitted, context);
+  return {
+    target: await finishInteraction({
+      issuer, authorization, callback, send, event: 'Register', identifierType,
     }, submitted),
   };
 }
