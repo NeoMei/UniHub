@@ -87,8 +87,9 @@ func TestManagedWholesaleCatalogUsesScopedGatewayIdentities(t *testing.T) {
 	}))
 	defer upstream.Close()
 	cfg := Config{Enabled: true, Region: "cn", Currency: "CNY", ServiceToken: "service", UpstreamBaseURL: upstream.URL, UpstreamAPIKey: "native"}
+	client := NewClient(cfg)
 	router := gin.New()
-	Register(router, NewClient(cfg))
+	Register(router, client)
 	read := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "/api/internal/unihub/route-catalog?region=cn&currency=CNY&view=model_catalog", nil)
 		req.Header.Set("X-UniHub-Service-Token", "service")
@@ -104,6 +105,10 @@ func TestManagedWholesaleCatalogUsesScopedGatewayIdentities(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 	require.Equal(t, []gatewayModel{{ID: "deepseek-flash", DisplayName: "DeepSeek V4.1 Flash", CompatibilityIDs: []string{"old-id"}}}, result.GatewayModels)
+	aliases := client.chatModelAliases(t.Context(), deepSeekFlash)
+	require.True(t, aliases["old-id"])
+	require.True(t, chatModelMatches(deepSeekFlash, "OLD-ID", aliases))
+	require.False(t, chatModelMatches(deepSeekFlash, "unrelated-model", aliases))
 	require.Contains(t, result.UnmeteredModelIDs, "old-id")
 	valid = false
 	require.Equal(t, 502, read().Code)

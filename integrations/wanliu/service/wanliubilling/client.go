@@ -286,7 +286,10 @@ type Client struct {
 	mu                sync.RWMutex
 	cache             map[string]catalogCacheEntry
 	ocrJobs           map[string]ocrJobCacheEntry
-	syncCount         int64
+	catalogAliasesMu     sync.RWMutex
+	catalogAliases       map[string]map[string]bool
+	catalogAliasesReadAt time.Time
+	syncCount            int64
 }
 
 func NewClient(cfg Config) *Client {
@@ -561,7 +564,64 @@ func (c *Client) relayModels(ctx context.Context, managed bool) ([]gatewayModel,
 	if err != nil || listing.Data == nil || (managed && listing.Object != "model_catalog") {
 		return nil, fmt.Errorf("invalid relay catalog")
 	}
+	if managed {
+		c.recordCatalogAliases(listing.Data)
+	}
 	return listing.Data, nil
+}
+
+const catalogAliasesTTL = 60 * time.Second
+
+func (c *Client) recordCatalogAliases(models []gatewayModel) {
+	next := make(map[string]map[string]bool, len(models))
+	for _, m := range models {
+		id := strings.ToLower(strings.TrimSpace(m.ID))
+		if id == "" || len(m.CompatibilityIDs) == 0 {
+			continue
+		}
+		set := make(map[string]bool, len(m.CompatibilityIDs))
+		for _, alias := range m.CompatibilityIDs {
+			if norm := strings.ToLower(strings.TrimSpace(alias)); norm != "" {
+				set[norm] = true
+			}
+		}
+		if len(set) > 0 {
+			next[id] = set
+		}
+	}
+	c.catalogAliasesMu.Lock()
+	c.catalogAliases = next
+	c.catalogAliasesReadAt = time.Now()
+	c.catalogAliasesMu.Unlock()
+}
+
+// chatModelAliases returns the cached lowercase compatibility IDs for canonical
+// from Wanliu's /v1/models?view=model_catalog, refreshing at most every 60s.
+func (c *Client) chatModelAliases(ctx context.Context, canonical string) map[string]bool {
+	key := strings.ToLower(strings.TrimSpace(canonical))
+	if key == "" {
+		return nil
+	}
+	c.catalogAliasesMu.RLock()
+	fresh := !c.catalogAliasesReadAt.IsZero() && time.Since(c.catalogAliasesReadAt) < catalogAliasesTTL
+	cached := c.catalogAliases[key]
+	c.catalogAliasesMu.RUnlock()
+	if !fresh && c.cfg.UpstreamBaseURL != "" && !c.cfg.UpstreamSimulator && c.cfg.UpstreamAPIKey != "" && !strings.HasPrefix(c.cfg.UpstreamAPIKey, "uh_live_") {
+		refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, _ = c.relayModels(refreshCtx, true)
+		cancel()
+		c.catalogAliasesMu.RLock()
+		cached = c.catalogAliases[key]
+		c.catalogAliasesMu.RUnlock()
+	}
+	if len(cached) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(cached))
+	for alias := range cached {
+		out[alias] = true
+	}
+	return out
 }
 
 func (c *Client) CreateHold(ctx context.Context, req HoldRequest) (*HoldResponse, error) {
