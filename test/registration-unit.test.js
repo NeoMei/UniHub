@@ -6,13 +6,19 @@ import { test } from 'node:test';
 import { buildApp } from '../src/app.js';
 import {
   authenticateWithLogto,
+  bindSecondaryRegistrationContact,
   clearSignInExperienceCache,
+  companionSignUpIdentifier,
   completeVerificationCodeFlow,
   ExperienceError,
   fetchSignInExperience,
+  finalizeRegistrationFlow,
   normalizeIdentifier,
   normalizeSignInExperience,
   resendVerificationCode,
+  secondaryContactBindingCapabilities,
+  sendSecondaryRegistrationCode,
+  stageRegistrationVerificationFlow,
   startVerificationCodeFlow,
 } from '../src/logto-experience.js';
 import {
@@ -20,6 +26,7 @@ import {
   renderForgotPasswordForm,
   renderLoginForm,
   renderPortalMain,
+  renderSecondaryBindForm,
 } from '../src/portal.js';
 
 function createMockLogto(t, handlers = {}) {
@@ -430,8 +437,16 @@ function createInMemoryPool() {
       return { rows: userId ? [{ user_id: userId }] : [] };
     }
     if (sql.includes('INSERT INTO users')) {
-      users.set(params[0], { id: params[0], name: params[1], email: params[2] });
+      users.set(params[0], { id: params[0], name: params[1], email: params[2] ?? '', phone: params[3] ?? '' });
       return { rows: [] };
+    }
+    if (sql.includes("SELECT 1 FROM users WHERE email <> '' AND lower(email) = lower($1)")) {
+      const match = [...users.values()].some((u) => u.email && u.email.toLowerCase() === String(params[0]).toLowerCase());
+      return { rows: match ? [{ '?column?': 1 }] : [] };
+    }
+    if (sql.includes("SELECT 1 FROM users WHERE phone <> '' AND phone = $1")) {
+      const match = [...users.values()].some((u) => u.phone && u.phone === String(params[0]));
+      return { rows: match ? [{ '?column?': 1 }] : [] };
     }
     if (sql.includes('INSERT INTO oidc_identities')) {
       identities.set(`${params[0]}|${params[1]}`, params[2]);
@@ -454,7 +469,7 @@ function createInMemoryPool() {
       return {
         rows: [{
           id: s.id, issuer: s.issuer, subject: s.subject, csrf: s.csrf,
-          activeAccountId: s.activeAccountId, userId: u.id, name: u.name, email: u.email,
+          activeAccountId: s.activeAccountId, userId: u.id, name: u.name, email: u.email, phone: u.phone ?? '',
         }],
       };
     }
@@ -580,7 +595,7 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
         if (body.value === '12345678') return send(422, { code: 'password.rejected', data: [
           { code: 'password_rejected.restricted.sequence' }, { code: 'password_rejected.pwned' },
         ] });
-        passwordStaged = body.type === 'password' && Boolean(body.value);
+        if (body.type === 'password' && Boolean(body.value)) passwordStaged = true;
         return send(204);
       }
       if (url.pathname === '/api/experience/profile/password') {
@@ -701,17 +716,30 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   assert.match(rejected.body, /无需重新获取验证码/);
   assert.doesNotMatch(rejected.body, /name="code"|12345678/);
 
-  failNextSubmit = true;
-  const interrupted = await app.inject({
+  // Step 2 succeeds and transitions to optional Step 3 (secondary phone binding) without creating the user yet.
+  const toSecondaryBind = await app.inject({
     method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendRes),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(rejected), password: 'Password123!', confirmPassword: 'Password123!' },
   });
+  assert.equal(toSecondaryBind.statusCode, 200);
+  assert.match(toSecondaryBind.body, /绑定手机号（可选）/);
+  assert.match(toSecondaryBind.body, /action="\/auth\/register\/bind\/send"/);
+  assert.match(toSecondaryBind.body, /action="\/auth\/register\/bind\/skip"/);
+  assert.equal(identified, false);
+
+  failNextSubmit = true;
+  const interrupted = await app.inject({
+    method: 'POST', url: '/auth/register/bind/skip', cookies: cookieOf(sendRes),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(toSecondaryBind) },
+  });
   assert.equal(interrupted.statusCode, 502);
+  assert.match(interrupted.body, /账号已创建/);
   assert.match(interrupted.body, /注册密码已保存/);
   assert.doesNotMatch(interrupted.body, /name="password"|name="confirmPassword"/);
   const goodEmailReg = await app.inject({
-    method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendRes),
+    method: 'POST', url: '/auth/register/bind/skip', cookies: cookieOf(sendRes),
     headers: { origin: origin.origin }, payload: { csrf: csrfOf(interrupted) },
   });
   assert.equal(goodEmailReg.statusCode, 303);
@@ -772,4 +800,366 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   const loginAfterReset = await app.inject(forgotDone.headers.location);
   assert.equal(loginAfterReset.statusCode, 200);
   assert.match(loginAfterReset.body, /密码已重置/);
+});
+
+test('注册互绑辅助能力：companionSignUpIdentifier、secondaryContactBindingCapabilities 与 Logto Experience 互绑流程', async (t) => {
+  const bothCaps = normalizeSignInExperience({
+    signInMode: 'SignInAndRegister',
+    signUp: { identifiers: ['phone', 'email'], password: true, verify: true },
+  });
+  assert.equal(companionSignUpIdentifier('phone', bothCaps), 'email');
+  assert.equal(companionSignUpIdentifier('email', bothCaps), 'phone');
+  assert.equal(companionSignUpIdentifier('username', bothCaps), null);
+  assert.deepEqual(secondaryContactBindingCapabilities(bothCaps), {
+    enabled: true,
+    optional: true,
+    byPrimary: { phone: 'email', email: 'phone' },
+  });
+
+  const emailOnlyCaps = normalizeSignInExperience({
+    signInMode: 'SignInAndRegister',
+    signUp: { identifiers: ['email'], password: true, verify: true },
+  });
+  assert.equal(companionSignUpIdentifier('email', emailOnlyCaps), null);
+  assert.deepEqual(secondaryContactBindingCapabilities(emailOnlyCaps), {
+    enabled: false,
+    optional: true,
+    byPrimary: {},
+  });
+
+  const mock = await createMockLogto(t);
+  const auth = mock.makeAuth();
+  const started = await startVerificationCodeFlow({
+    issuer: mock.issuer,
+    authorization: auth,
+    interactionEvent: 'Register',
+    identifierType: 'phone',
+    identifierValue: '8613800138000',
+  });
+  const progress = {};
+  await stageRegistrationVerificationFlow({
+    issuer: mock.issuer,
+    jar: started.jar,
+    identifierType: 'phone',
+    identifierValue: '8613800138000',
+    verificationId: started.verificationId,
+    code: '123456',
+    password: 'Password123!',
+    progress,
+  });
+  assert.equal(progress.primaryStaged, true);
+  assert.equal(progress.passwordStaged, true);
+  assert.equal(progress.identified, undefined);
+
+  const secSent = await sendSecondaryRegistrationCode({
+    issuer: mock.issuer,
+    jar: started.jar,
+    identifierType: 'email',
+    identifierValue: 'alice@example.com',
+  });
+  assert.ok(secSent.verificationId);
+
+  const secBound = await bindSecondaryRegistrationContact({
+    issuer: mock.issuer,
+    jar: started.jar,
+    identifierType: 'email',
+    identifierValue: 'alice@example.com',
+    verificationId: secSent.verificationId,
+    code: '123456',
+  });
+  assert.equal(secBound.verificationId, secSent.verificationId);
+
+  const finished = await finalizeRegistrationFlow({
+    issuer: mock.issuer,
+    authorization: auth,
+    callback: mock.callback,
+    jar: started.jar,
+    identifierType: 'phone',
+    progress,
+  });
+  assert.equal(finished.target, '/auth/callback?state=st-1&code=auth-code-1');
+  assert.equal(progress.identified, true);
+  assert.ok(mock.calls.some((c) => typeof c === 'object' && c.path === '/api/experience/profile' && c.body?.type === 'phone' && c.body?.verificationId === started.verificationId));
+  assert.ok(mock.calls.some((c) => typeof c === 'object' && c.path === '/api/experience/profile' && c.body?.type === 'email' && c.body?.verificationId === secSent.verificationId));
+
+  // Rendered HTML for optional secondary binding stays CSP-safe
+  const stepHtml = renderSecondaryBindForm({
+    csrf: 'tok',
+    primaryIdentifierType: 'phone',
+    primaryIdentifierValue: '13800138000',
+    secondaryIdentifierType: 'email',
+  });
+  assert.match(stepHtml, /绑定邮箱（可选）/);
+  assert.match(stepHtml, /暂不绑定，直接完成注册/);
+  assert.doesNotMatch(stepHtml, /<script(?![^>]*src="\/portal-password\.js")/i);
+});
+
+test('门户 Web 注册全流程：手机注册可选绑邮箱、邮箱注册可选绑手机、防重复建号冲突拦截与跳过', async (t) => {
+  clearSignInExperienceCache();
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+  const clientId = 'unihub-bind-e2e';
+  const origin = new URL('http://127.0.0.1:14000');
+  let issuer;
+  let lastAuth;
+  let codeSeq = 0;
+  let currentProfile = {};
+  let createdUsers = [];
+  const logtoTakenEmails = new Set(['logto-taken@example.com']);
+  const logtoTakenPhones = new Set(['8613700137000']);
+  const verifications = new Map();
+
+  const provider = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    const send = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(body === undefined ? '' : JSON.stringify(body));
+    };
+    const readJson = async () => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      return chunks.length ? JSON.parse(Buffer.concat(chunks)) : null;
+    };
+
+    if (url.pathname === '/oidc/.well-known/openid-configuration') {
+      return send(200, {
+        issuer,
+        authorization_endpoint: `${issuer}/auth`,
+        token_endpoint: `${issuer}/token`,
+        jwks_uri: `${issuer}/jwks`,
+        id_token_signing_alg_values_supported: ['ES384'],
+      });
+    }
+    if (url.pathname === '/oidc/jwks') {
+      return send(200, { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'ES384' }] });
+    }
+    if (url.pathname === '/api/.well-known/sign-in-exp') {
+      return send(200, {
+        signInMode: 'SignInAndRegister',
+        signUp: { identifiers: ['phone', 'email'], password: true, verify: true },
+        signIn: {
+          methods: [
+            { identifier: 'phone', password: true, verificationCode: true },
+            { identifier: 'email', password: true, verificationCode: true },
+          ],
+        },
+        forgotPassword: { email: true, phone: true },
+        passwordPolicy: { length: { min: 8 } },
+      });
+    }
+    if (url.pathname === '/oidc/auth') {
+      lastAuth = url;
+      currentProfile = {};
+      res.writeHead(303, { location: '/sign-in', 'set-cookie': 'interaction=bindfx; Path=/; HttpOnly' }).end();
+      return;
+    }
+    if (url.pathname === '/oidc/auth/resume') {
+      const target = new URL(lastAuth.searchParams.get('redirect_uri'));
+      target.search = new URLSearchParams({ state: lastAuth.searchParams.get('state'), code: 'bind-ok-code' });
+      res.writeHead(303, { location: target.href }).end();
+      return;
+    }
+    if (url.pathname.startsWith('/api/experience')) {
+      const body = await readJson();
+      if (url.pathname === '/api/experience' && req.method === 'PUT') return send(204);
+      if (url.pathname === '/api/experience/verification/verification-code') {
+        codeSeq += 1;
+        const vid = `v-${codeSeq}`;
+        verifications.set(vid, { identifier: body.identifier, verified: false });
+        return send(200, { verificationId: vid });
+      }
+      if (url.pathname === '/api/experience/verification/verification-code/verify') {
+        if (body.code !== '123456') return send(400, { code: 'verification_code.code_mismatch' });
+        const rec = verifications.get(body.verificationId);
+        if (!rec || rec.identifier.type !== body.identifier.type || rec.identifier.value !== body.identifier.value) {
+          return send(400, { code: 'verification_code.not_found' });
+        }
+        rec.verified = true;
+        return send(200, { verificationId: body.verificationId });
+      }
+      if (url.pathname === '/api/experience/profile') {
+        if (body.type === 'password') {
+          currentProfile.password = body.value;
+          return send(204);
+        }
+        if (body.type === 'email' || body.type === 'phone') {
+          const rec = verifications.get(body.verificationId);
+          if (!rec?.verified) return send(404, { code: 'session.verification_session_not_found' });
+          if (body.type === 'email') {
+            if (logtoTakenEmails.has(rec.identifier.value)) return send(422, { code: 'user.email_already_in_use' });
+            currentProfile.email = rec.identifier.value;
+          } else {
+            if (logtoTakenPhones.has(rec.identifier.value)) return send(422, { code: 'user.phone_already_in_use' });
+            currentProfile.phone = rec.identifier.value;
+          }
+          return send(204);
+        }
+        return send(400, { code: 'guard.invalid_input' });
+      }
+      if (url.pathname === '/api/experience/identification') {
+        createdUsers.push({ sub: `sub-${createdUsers.length + 1}`, ...currentProfile });
+        return send(201);
+      }
+      if (url.pathname === '/api/experience/submit') {
+        return send(200, { redirectTo: new URL('/oidc/auth/resume', url).href });
+      }
+    }
+    if (url.pathname === '/oidc/token' && req.method === 'POST') {
+      const latest = createdUsers.at(-1);
+      const now = Math.floor(Date.now() / 1000);
+      const header = { alg: 'ES384', kid: 'k1' };
+      const payload = {
+        iss: issuer, aud: clientId, sub: latest.sub, iat: now, exp: now + 600,
+        nonce: lastAuth.searchParams.get('nonce'),
+        ...(latest.email ? { email: latest.email } : {}),
+        ...(latest.phone ? { phone_number: `+${latest.phone}` } : {}),
+      };
+      const unsigned = [header, payload].map((item) => Buffer.from(JSON.stringify(item)).toString('base64url')).join('.');
+      const sig = sign('sha384', Buffer.from(unsigned), { key: privateKey, dsaEncoding: 'ieee-p1363' });
+      return send(200, { token_type: 'Bearer', access_token: 'tok', id_token: `${unsigned}.${sig.toString('base64url')}` });
+    }
+    return send(404, { error: 'not_found' });
+  });
+
+  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((done) => provider.close(done)));
+  issuer = `http://127.0.0.1:${provider.address().port}/oidc`;
+
+  const pool = createInMemoryPool();
+  // Seed an existing local user whose email is already taken
+  await pool.query('INSERT INTO users (id, name, email, phone) VALUES ($1, $2, $3, $4)', [
+    '99999999-9999-4999-8999-999999999999', 'Existing', 'local-taken@example.com', '8613500135000',
+  ]);
+
+  const app = await buildApp({
+    origin, issuer: new URL(issuer), clientId, clientSecret: 'secret',
+    sessionKey: randomBytes(32), pool, region: 'cn', currency: 'CNY',
+    codeResendCooldownMs: 60_000,
+  });
+  t.after(() => app.close());
+
+  const cookieOf = (res) => ({ [res.cookies[0].name]: res.cookies[0].value });
+  const csrfOf = (res) => res.body.match(/name="csrf" value="([^"]+)"/)[1];
+
+  // Flow 1: Phone registration -> optional bind Email (tests local conflict, Logto conflict without orphan creation, wrong code, then success)
+  const regPhone = await app.inject('/register?method=phone');
+  assert.equal(regPhone.statusCode, 200);
+  assert.match(regPhone.body, /绑定邮箱（可选）/);
+  const sendPhone = await app.inject({
+    method: 'POST', url: '/auth/code/send', cookies: cookieOf(regPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(regPhone), intent: 'register', identifierType: 'phone', identifier: '13800138001' },
+  });
+  assert.equal(sendPhone.statusCode, 200);
+  assert.match(sendPhone.body, />下一步</);
+  const step3 = await app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendPhone), code: '123456', password: 'StrongPassword9!', confirmPassword: 'StrongPassword9!' },
+  });
+  assert.equal(step3.statusCode, 200);
+  assert.match(step3.body, /绑定邮箱（可选）/);
+  assert.equal(createdUsers.length, 0, 'account must NOT be created before optional bind or skip');
+
+  // Local DB conflict blocks before sending any code
+  const seqBeforeLocalConflict = codeSeq;
+  const localConflict = await app.inject({
+    method: 'POST', url: '/auth/register/bind/send', cookies: cookieOf(sendPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(step3), identifier: 'local-taken@example.com' },
+  });
+  assert.equal(localConflict.statusCode, 409);
+  assert.match(localConflict.body, /该邮箱已注册过账号/);
+  assert.match(localConflict.body, /已有账号？直接登录原账号/);
+  assert.equal(codeSeq, seqBeforeLocalConflict);
+  assert.equal(createdUsers.length, 0);
+
+  // Logto-side conflict on confirm does NOT create an orphan phone-only account!
+  const sendLogtoTaken = await app.inject({
+    method: 'POST', url: '/auth/register/bind/send', cookies: cookieOf(sendPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(step3), identifier: 'logto-taken@example.com' },
+  });
+  assert.equal(sendLogtoTaken.statusCode, 200);
+  const confirmLogtoTaken = await app.inject({
+    method: 'POST', url: '/auth/register/bind/confirm', cookies: cookieOf(sendPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendLogtoTaken), code: '123456' },
+  });
+  assert.equal(confirmLogtoTaken.statusCode, 409);
+  assert.match(confirmLogtoTaken.body, /该邮箱已注册过账号/);
+  assert.equal(createdUsers.length, 0, 'Logto conflict on secondary email must NOT leave behind an orphan phone account');
+
+  // Enter a fresh email -> send -> cooldown -> wrong code -> correct code -> both phone & email saved on one user!
+  const sendFreshEmail = await app.inject({
+    method: 'POST', url: '/auth/register/bind/send', cookies: cookieOf(sendPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(confirmLogtoTaken), identifier: 'fresh@example.com' },
+  });
+  assert.equal(sendFreshEmail.statusCode, 200);
+  assert.match(sendFreshEmail.body, /验证并绑定邮箱/);
+
+  const resendEarly = await app.inject({
+    method: 'POST', url: '/auth/register/bind/resend', cookies: cookieOf(sendPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendFreshEmail) },
+  });
+  assert.equal(resendEarly.statusCode, 429);
+
+  const wrongSecCode = await app.inject({
+    method: 'POST', url: '/auth/register/bind/confirm', cookies: cookieOf(sendPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendFreshEmail), code: '000000' },
+  });
+  assert.equal(wrongSecCode.statusCode, 422);
+  assert.match(wrongSecCode.body, /验证码不正确/);
+
+  const confirmed = await app.inject({
+    method: 'POST', url: '/auth/register/bind/confirm', cookies: cookieOf(sendPhone),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendFreshEmail), code: '123456' },
+  });
+  assert.equal(confirmed.statusCode, 303);
+  assert.match(confirmed.headers.location, /^\/auth\/callback\?/);
+  assert.equal(createdUsers.length, 1);
+  assert.equal(createdUsers[0].phone, '8613800138001');
+  assert.equal(createdUsers[0].email, 'fresh@example.com');
+
+  const cb1 = await app.inject({ url: confirmed.headers.location, cookies: cookieOf(confirmed) });
+  assert.equal(cb1.statusCode, 303);
+  const me1 = await app.inject({ url: '/api/session', cookies: cookieOf(cb1) });
+  assert.equal(me1.statusCode, 200);
+  assert.equal(me1.json().user.phone, '8613800138001');
+  assert.equal(me1.json().user.email, 'fresh@example.com');
+
+  // Flow 2: Email registration -> optional bind Phone -> both email & phone saved on one user!
+  const regEmail = await app.inject('/register?method=email');
+  const sendEmail = await app.inject({
+    method: 'POST', url: '/auth/code/send', cookies: cookieOf(regEmail),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(regEmail), intent: 'register', identifierType: 'email', identifier: 'bob@example.com' },
+  });
+  const step3Phone = await app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendEmail),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendEmail), code: '123456', password: 'StrongPassword9!', confirmPassword: 'StrongPassword9!' },
+  });
+  assert.equal(step3Phone.statusCode, 200);
+  assert.match(step3Phone.body, /绑定手机号（可选）/);
+
+  const sendSecPhone = await app.inject({
+    method: 'POST', url: '/auth/register/bind/send', cookies: cookieOf(sendEmail),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(step3Phone), identifier: '139 0013-9002' },
+  });
+  assert.equal(sendSecPhone.statusCode, 200);
+  const confirmSecPhone = await app.inject({
+    method: 'POST', url: '/auth/register/bind/confirm', cookies: cookieOf(sendEmail),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendSecPhone), code: '123456' },
+  });
+  assert.equal(confirmSecPhone.statusCode, 303);
+  const cb2 = await app.inject({ url: confirmSecPhone.headers.location, cookies: cookieOf(confirmSecPhone) });
+  const me2 = await app.inject({ url: '/api/session', cookies: cookieOf(cb2) });
+  assert.equal(me2.json().user.email, 'bob@example.com');
+  assert.equal(me2.json().user.phone, '8613900139002');
 });

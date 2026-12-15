@@ -493,6 +493,30 @@ Content-Type: application/json
 - 成功时与密码登录一致，按情况返回 `issued`、`account_required` 或 `mfa_required`。
 - **密码策略重试保护**：注册时若验证码已核验通过但密码不符合策略，UniHub 返回 HTTP 422 `{"error": "invalid_password", "password_issues": [...], "codeVerified": true}`，并在服务端保留已验证状态；客户端**无需重发验证码**，直接以同一 `verificationId` 和新 `password` 再次调用 `/code/verify`（此时可省略 `code`）。
 
+#### 3.1) 注册时可选互绑邮箱 / 手机号（避免同一人注册两个账号）
+
+当 `GET /api/device/native/methods` 返回 `secondaryContactBinding.enabled === true` 时（例如 `byPrimary: { "phone": "email", "email": "phone" }`），客户端可在自身注册窗口中实现「手机注册时可选绑定邮箱、邮箱注册时可选绑定手机号」，在**创建账号前**校验冲突并将两者原子写入同一账号：
+
+1. **开启可选互绑流程**：调用 `POST /api/device/native/code/send`（`intent: "register"`）或 `POST /api/device/native/code/verify` 时传入 `allowSecondaryBinding: true`（不传则保持向后兼容，直接完成注册并签发令牌）。
+2. **主方式校验完成进入可选绑定步**：`/code/verify` 校验主验证码并暂存主联系方式与密码（此时立即校验主号码冲突与密码策略，但**尚未创建账号**），返回 HTTP 200：
+   ```json
+   {
+     "status": "secondary_binding_optional",
+     "bindingId": "<10分钟有效的43位令牌>",
+     "primaryIdentifierType": "phone",
+     "primaryIdentifier": "8613800138000",
+     "secondaryIdentifierType": "email",
+     "optional": true,
+     "expiresAt": "2026-12-15T04:00:00.000Z"
+   }
+   ```
+3. **分支 A — 用户选择绑定另一联系方式**：
+   - 发送验证码：`POST /api/device/native/register/bind/send`，提交 `{ "appId": "<APP_UUID>", "bindingId": "<43位令牌>", "identifierType": "email", "identifier": "alice@example.com" }`（`identifierType` 可省略，默认取该流程的 `secondaryIdentifierType`；若该号码/邮箱已注册，直接返回 HTTP 409 `{"error": "identifier_already_in_use", "identifierType": "email"}`，不发送验证码且不建空壳账号）。
+   - 重发验证码（60 秒冷却）：`POST /api/device/native/register/bind/resend`，提交 `{ "appId": "<APP_UUID>", "bindingId": "<43位令牌>" }`。
+   - 核验并完成注册：`POST /api/device/native/register/bind/confirm`，提交 `{ "appId": "<APP_UUID>", "bindingId": "<43位令牌>", "code": "654321" }`。成功后原子创建包含邮箱和手机号的同一账号，并返回 `issued` 或 `account_required`。若此时发现另一联系方式已被占用，同样返回 HTTP 409 `identifier_already_in_use`（**仍未创建重复账号**，客户端可引导用户直接登录原账号、更换号码或跳过）。
+4. **分支 B — 用户跳过绑定**：
+   - 调用 `POST /api/device/native/register/bind/skip`，提交 `{ "appId": "<APP_UUID>", "bindingId": "<43位令牌>" }`，按主联系方式完成注册并返回 `issued` 或 `account_required`。
+
 #### 4) 提交两步验证（MFA）
 
 ```http

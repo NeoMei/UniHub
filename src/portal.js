@@ -1,4 +1,4 @@
-import { defaultSignInExperience } from './logto-experience.js';
+import { companionSignUpIdentifier, defaultSignInExperience } from './logto-experience.js';
 
 const htmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -89,11 +89,23 @@ function resolveWebmailShortcut(email) {
   return webmailDomains[email.slice(at + 1).trim().toLowerCase()] ?? null;
 }
 
-function renderRegisterSteps(step) {
-  return `<div class="register-steps" aria-label="注册进度">
-<span class="register-step${step === 1 ? ' is-active' : ' is-done'}"><span class="register-step-dot">${step === 1 ? '1' : '✓'}</span>验证邮箱</span>
+function renderRegisterSteps(step, { identifierType = 'email', secondaryIdentifierType = null, requirePassword = true } = {}) {
+  const step1Label = identifierType === 'phone' ? '验证手机号' : '验证邮箱';
+  const step2Label = requirePassword ? '设置密码' : '验证身份';
+  const step3Label = secondaryIdentifierType === 'phone'
+    ? '绑定手机（可选）'
+    : secondaryIdentifierType === 'email'
+      ? '绑定邮箱（可选）'
+      : '';
+  const step1State = step === 1 ? ' is-active' : ' is-done';
+  const step2State = step === 2 ? ' is-active' : step > 2 ? ' is-done' : '';
+  const step3State = step === 3 ? ' is-active' : '';
+  return `<div class="register-steps${step3Label ? ' register-steps-three' : ''}" aria-label="注册进度">
+<span class="register-step${step1State}"><span class="register-step-dot">${step > 1 ? '✓' : '1'}</span>${step1Label}</span>
 <span class="register-step-line" aria-hidden="true"></span>
-<span class="register-step${step === 2 ? ' is-active' : ''}"><span class="register-step-dot">2</span>设置密码</span>
+<span class="register-step${step2State}"><span class="register-step-dot">${step > 2 ? '✓' : '2'}</span>${step2Label}</span>${step3Label ? `
+<span class="register-step-line" aria-hidden="true"></span>
+<span class="register-step${step3State}"><span class="register-step-dot">3</span>${step3Label}</span>` : ''}
 </div>`;
 }
 
@@ -370,7 +382,14 @@ export function renderLoginForm(form, message = '', {
   const authModeTabsHtml = canSwitchAuthMode
     ? `<nav class="auth-mode-tabs" aria-label="登录方式"><a href="${escape(passwordModeUrl)}"${!useCodeFlow ? ' aria-current="page"' : ''}>密码登录</a><a href="${escape(codeModeUrl)}"${useCodeFlow ? ' aria-current="page"' : ''}>验证码登录</a></nav>`
     : '';
-  const registerStepsHtml = registering && useCodeFlow ? renderRegisterSteps(1) : '';
+  const secondaryIdentifierType = registering ? companionSignUpIdentifier(identifierType, capabilities) : null;
+  const registerStepsHtml = registering && useCodeFlow
+    ? renderRegisterSteps(1, {
+      identifierType,
+      secondaryIdentifierType,
+      requirePassword: Boolean(capabilities.signUp.password),
+    })
+    : '';
 
   const forgotEnabled = Boolean(capabilities.forgotPassword?.email || capabilities.forgotPassword?.phone);
   const forgotUrl = !registering && forgotEnabled ? buildPageUrl('/forgot-password', form) : '';
@@ -516,6 +535,7 @@ export function renderCodeVerifyForm({
   intent,
   identifierType,
   identifierValue,
+  secondaryIdentifierType = null,
   verified = false,
   registered = false,
   field = '',
@@ -527,10 +547,11 @@ export function renderCodeVerifyForm({
 }, message = '', notice = '') {
   const isRegister = intent === 'register';
   const isForgot = intent === 'forgot_password';
+  const hasSecondaryStep = isRegister && !registered && Boolean(secondaryIdentifierType);
   const heading = registered ? brandPhrase('继续登录', brand) : isForgot ? '验证并重置密码' : isRegister ? '验证并完成注册' : '输入验证码登录';
   const title = `${heading} · ${brand}`;
   const targetLabel = identifierType === 'phone' ? '手机号' : '邮箱';
-  const submitLabel = registered ? '继续登录' : isForgot ? '重置密码' : isRegister ? '完成注册' : '验证并登录';
+  const submitLabel = registered ? '继续登录' : isForgot ? '重置密码' : hasSecondaryStep ? '下一步' : isRegister ? '完成注册' : '验证并登录';
 
   const passwordFields = requirePassword && !registered
     ? newPasswordFields(isForgot ? '新密码' : '设置密码', isForgot ? '确认新密码' : '确认密码', passwordPolicy, field === 'password' ? message : '', { identifierValue })
@@ -545,7 +566,9 @@ export function renderCodeVerifyForm({
     ? `<div class="verify-target verify-target-row"><span>${targetText}：<strong>${escape(identifierValue)}</strong></span>${webmailLink}</div>
 <input id="verified-account" class="sr-only" name="username" type="${identifierType === 'phone' ? 'tel' : 'email'}" value="${escape(identifierValue)}" autocomplete="username" readonly tabindex="-1">`
     : `<div class="verify-target verify-target-row"><span>${targetText}：<strong>${escape(identifierValue)}</strong></span>${webmailLink}</div>`;
-  const registerStepsHtml = isRegister && !registered ? renderRegisterSteps(2) : '';
+  const registerStepsHtml = isRegister && !registered
+    ? renderRegisterSteps(2, { identifierType, secondaryIdentifierType, requirePassword })
+    : '';
 
   return renderIdentityShell({
     brand, title,
@@ -564,6 +587,107 @@ ${verified ? '' : `<form method="post" action="${escape(resendAction)}">
 <input type="hidden" name="csrf" value="${escape(csrf)}">
 <button type="submit" class="button-secondary">重新发送验证码</button></form>`}
 <p class="identity-switch"><a href="${escape(returnPath)}">${registered ? '前往登录页' : '返回修改账号'}</a></p>`,
+  });
+}
+
+export function renderSecondaryBindForm({
+  brand = defaultBrand,
+  csrf,
+  primaryIdentifierType,
+  primaryIdentifierValue,
+  secondaryIdentifierType,
+  secondaryIdentifierValue = '',
+  secondaryCodeSent = false,
+  requirePassword = false,
+  registered = false,
+  conflictLoginUrl = '',
+  region = 'cn',
+  sendAction = '/auth/register/bind/send',
+  resendAction = '/auth/register/bind/resend',
+  confirmAction = '/auth/register/bind/confirm',
+  changeAction = '/auth/register/bind/change',
+  skipAction = '/auth/register/bind/skip',
+  loginUrl = '/login',
+}, message = '', notice = '') {
+  const primaryLabel = primaryIdentifierType === 'phone' ? '手机号' : '邮箱';
+  const secondaryLabel = secondaryIdentifierType === 'phone' ? '手机号' : '邮箱';
+  const meta = identifierMeta[secondaryIdentifierType] ?? identifierMeta.email;
+  const placeholder = secondaryIdentifierType === 'phone' && region === 'us' ? '+1 415 555 0100' : meta.placeholder;
+
+  if (registered) {
+    const heading = brandPhrase('继续登录', brand);
+    return renderIdentityShell({
+      brand,
+      title: `${heading} · ${brand}`,
+      heading,
+      bodyHtml: `<p role="status">账号已创建。${requirePassword ? '注册密码已保存。' : ''}</p>
+${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}
+<form method="post" action="${escape(skipAction)}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<button type="submit">继续登录</button></form>
+<p class="identity-switch"><a href="${escape(loginUrl)}">前往登录页</a></p>`,
+    });
+  }
+
+  const heading = secondaryCodeSent ? `验证并绑定${secondaryLabel}` : `绑定${secondaryLabel}（可选）`;
+  const subtitle = secondaryCodeSent
+    ? `验证通过后将同时绑定该${secondaryLabel}并完成账号注册。`
+    : `同时绑定常用${secondaryLabel}后，日后使用邮箱或手机号均可登录同一账号，避免重复注册两个账号。`;
+  const stepsHtml = renderRegisterSteps(3, {
+    identifierType: primaryIdentifierType,
+    secondaryIdentifierType,
+    requirePassword,
+  });
+  const primaryBadge = `<div class="verify-target verify-target-row"><span>已验证${primaryLabel}：<strong>${escape(primaryIdentifierValue)}</strong></span></div>`;
+  const conflictHtml = conflictLoginUrl
+    ? `<p class="identity-switch"><a href="${escape(conflictLoginUrl)}">已有账号？直接登录原账号</a></p>`
+    : '';
+  const alertsHtml = `${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="alert">${escape(message)}</p>` : ''}${conflictHtml}`;
+
+  if (secondaryCodeSent) {
+    const webmail = secondaryIdentifierType === 'email' ? resolveWebmailShortcut(secondaryIdentifierValue) : null;
+    const webmailLink = webmail
+      ? `<a class="verify-webmail" href="${escape(webmail.url)}" target="_blank" rel="noopener noreferrer">去 ${escape(webmail.name)} 查收 ↗</a>`
+      : '';
+    const secondaryBadge = `<div class="verify-target verify-target-row"><span>验证码已发送至${secondaryLabel}：<strong>${escape(secondaryIdentifierValue)}</strong></span>${webmailLink}</div>`;
+    return renderIdentityShell({
+      brand,
+      title: `${heading} · ${brand}`,
+      heading,
+      subtitle,
+      bodyHtml: `${stepsHtml}${primaryBadge}${secondaryBadge}${alertsHtml}
+<form method="post" action="${escape(confirmAction)}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<label for="secondary-code">${escape(secondaryLabel)}验证码</label>
+<input id="secondary-code" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="6" data-otp-input="6" required>
+<button type="submit">绑定并完成注册</button></form>
+<form method="post" action="${escape(resendAction)}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<button type="submit" class="button-secondary">重新发送验证码</button></form>
+<form method="post" action="${escape(changeAction)}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<button type="submit" class="button-secondary">更换${escape(secondaryLabel)}</button></form>
+<form method="post" action="${escape(skipAction)}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<button type="submit" class="button-secondary">暂不绑定，直接完成注册</button></form>`,
+    });
+  }
+
+  return renderIdentityShell({
+    brand,
+    title: `${heading} · ${brand}`,
+    heading,
+    subtitle,
+    bodyHtml: `${stepsHtml}${primaryBadge}${alertsHtml}
+<form method="post" action="${escape(sendAction)}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<label for="secondary-identifier">${escape(meta.label)}（选填）</label>
+<input id="secondary-identifier" name="identifier" type="${meta.inputType}" value="${escape(secondaryIdentifierValue)}" placeholder="${escape(placeholder)}" autocomplete="${meta.autocomplete}" autocapitalize="none" spellcheck="false" required>
+<p class="field-hint">${escape(meta.hint)}</p>
+<button type="submit">获取${escape(secondaryLabel)}验证码</button></form>
+<form method="post" action="${escape(skipAction)}">
+<input type="hidden" name="csrf" value="${escape(csrf)}">
+<button type="submit" class="button-secondary">暂不绑定，直接完成注册</button></form>`,
   });
 }
 

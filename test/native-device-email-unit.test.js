@@ -16,6 +16,7 @@ function createMockPool() {
   const requests = [];
   const sessions = new Map();
   const grants = [];
+  const existingUsers = [];
   let appEnabled = true;
 
   const query = async (sql, params = []) => {
@@ -93,11 +94,20 @@ function createMockPool() {
       grants.push({ id: params[0], accountId: params[7], accessTokenHash: params[8] });
       return { rows: [{ expiresAt }], rowCount: 1 };
     }
+    if (text.startsWith("SELECT 1 FROM users WHERE email <> '' AND lower(email) = lower($1)")) {
+      const hit = existingUsers.some(u => u.email && u.email.toLowerCase() === String(params[0]).toLowerCase());
+      return { rows: hit ? [{ '?column?': 1 }] : [], rowCount: hit ? 1 : 0 };
+    }
+    if (text.startsWith("SELECT 1 FROM users WHERE phone <> '' AND phone = $1")) {
+      const hit = existingUsers.some(u => u.phone && u.phone === String(params[0]));
+      return { rows: hit ? [{ '?column?': 1 }] : [], rowCount: hit ? 1 : 0 };
+    }
     throw new Error(`Unhandled SQL in mock pool: ${text}`);
   };
 
   return {
     query,
+    existingUsers,
     connect: async () => ({ query, release: () => {} }),
     registerSession: (input) => {
       const id = randomUUID();
@@ -584,4 +594,310 @@ test('phone normalization, masking, and native device passwordless SMS registrat
   });
   assert.equal(loginVerify.statusCode, 200, loginVerify.body);
   assert.equal(loginVerify.json().status, 'issued');
+});
+
+test('native device registration API supports optional email/phone secondary binding, conflict guard, skip, and token isolation', async (t) => {
+  clearSignInExperienceCache();
+  const otherAppId = '909e1319-20f9-492c-a659-5d3d24bdcf9b';
+  const capturedSessions = [];
+  const createdAccounts = [];
+  const logtoTakenEmails = new Set(['logto-used@example.test']);
+  const verifications = new Map();
+  let codeSeq = 0;
+  let currentProfile = {};
+  let lastState = '';
+  let failNextSubmit = false;
+
+  const provider = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    const send = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(body === undefined ? '' : JSON.stringify(body));
+    };
+    const readJson = async () => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      return chunks.length ? JSON.parse(Buffer.concat(chunks)) : null;
+    };
+
+    if (url.pathname === '/api/.well-known/sign-in-exp') {
+      return send(200, {
+        signInMode: 'SignInAndRegister',
+        signUp: { identifiers: ['phone', 'email'], password: true, verify: true },
+        signIn: {
+          methods: [
+            { identifier: 'phone', password: true, verificationCode: true },
+            { identifier: 'email', password: true, verificationCode: true },
+          ],
+        },
+        forgotPassword: { email: true, phone: true },
+        passwordPolicy: { length: { min: 8 } },
+      });
+    }
+    if (url.pathname === '/oidc/auth') {
+      lastState = url.searchParams.get('state') ?? '';
+      currentProfile = {};
+      res.writeHead(303, { location: '/sign-in', 'set-cookie': 'interaction=natbind; Path=/; HttpOnly' }).end();
+      return;
+    }
+    if (url.pathname === '/oidc/auth/resume') {
+      const target = new URL('https://unihub.example.test/auth/callback');
+      target.search = new URLSearchParams({ state: lastState, code: 'oidc-code-bind' });
+      res.writeHead(303, { location: target.href }).end();
+      return;
+    }
+    if (url.pathname.startsWith('/api/experience')) {
+      const body = await readJson();
+      if (url.pathname === '/api/experience' && req.method === 'PUT') return send(204);
+      if (url.pathname === '/api/experience/verification/verification-code') {
+        codeSeq += 1;
+        const vid = `nat-vid-${codeSeq}`;
+        verifications.set(vid, { identifier: body.identifier, verified: false });
+        return send(200, { verificationId: vid });
+      }
+      if (url.pathname === '/api/experience/verification/verification-code/verify') {
+        if (body.code !== '654321') return send(400, { code: 'verification_code.code_mismatch' });
+        const rec = verifications.get(body.verificationId);
+        if (!rec || rec.identifier.type !== body.identifier.type || rec.identifier.value !== body.identifier.value) {
+          return send(400, { code: 'verification_code.not_found' });
+        }
+        rec.verified = true;
+        return send(200, { verificationId: body.verificationId });
+      }
+      if (url.pathname === '/api/experience/profile') {
+        if (body.type === 'password') {
+          currentProfile.password = body.value;
+          return send(204);
+        }
+        if (body.type === 'email' || body.type === 'phone') {
+          const rec = verifications.get(body.verificationId);
+          if (!rec?.verified) return send(404, { code: 'session.verification_session_not_found' });
+          if (body.type === 'email') {
+            if (logtoTakenEmails.has(rec.identifier.value)) return send(422, { code: 'user.email_already_in_use' });
+            currentProfile.email = rec.identifier.value;
+          } else {
+            currentProfile.phone = rec.identifier.value;
+          }
+          return send(204);
+        }
+        return send(400, { code: 'guard.invalid_input' });
+      }
+      if (url.pathname === '/api/experience/identification') {
+        createdAccounts.push({ sub: `sub-nat-${createdAccounts.length + 1}`, ...currentProfile });
+        return send(201);
+      }
+      if (url.pathname === '/api/experience/submit') {
+        if (failNextSubmit) {
+          failNextSubmit = false;
+          return send(503, {});
+        }
+        return send(200, { redirectTo: new URL('/oidc/auth/resume', url).href });
+      }
+    }
+    return send(404, {});
+  });
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => provider.close(resolve)));
+
+  const issuer = new URL(`http://127.0.0.1:${provider.address().port}/oidc`);
+  const origin = new URL('https://unihub.example.test');
+  const callback = new URL('/auth/callback', origin);
+  const pool = createMockPool();
+  pool.existingUsers.push({ email: 'db-used@example.test', phone: '8613500135000' });
+  const app = fastify();
+
+  registerNativeDeviceAuth(app, pool, {
+    deviceAppId: pinnedAppId,
+    nativeAppIds: [pinnedAppId, otherAppId],
+    origin, issuer, callback, sessionKey: randomBytes(32), region: 'cn',
+    codeResendCooldownMs: 60_000,
+    readCapabilities: () => fetchSignInExperience(issuer),
+    createAttempt: async () => {
+      const capabilities = await fetchSignInExperience(issuer);
+      const state = randomBytes(12).toString('base64url');
+      const auth = new URL('/oidc/auth', issuer);
+      auth.searchParams.set('client_id', 'test-client');
+      auth.searchParams.set('redirect_uri', callback.href);
+      auth.searchParams.set('state', state);
+      return { capabilities, authorization: auth, verifier: 'v', state, nonce: 'n' };
+    },
+    exchangeAuthorization: async () => {
+      const latest = createdAccounts.at(-1);
+      return {
+        iss: issuer.href,
+        sub: latest.sub,
+        email: latest.email ?? '',
+        phone_number: latest.phone ? `+${latest.phone}` : '',
+      };
+    },
+    createPortalSession: input => {
+      capturedSessions.push(input);
+      return pool.registerSession(input);
+    },
+  });
+  t.after(() => app.close());
+
+  // 1. Capability discovery exposes secondaryContactBinding
+  const methodsRes = await app.inject({ method: 'GET', url: `/api/device/native/methods?appId=${pinnedAppId}` });
+  assert.equal(methodsRes.statusCode, 200);
+  assert.deepEqual(methodsRes.json().secondaryContactBinding, {
+    enabled: true,
+    optional: true,
+    byPrimary: { phone: 'email', email: 'phone' },
+  });
+
+  // 2. Phone signup with allowSecondaryBinding: true -> bind Email
+  const send1 = await app.inject({
+    method: 'POST', url: '/api/device/native/code/send',
+    payload: {
+      appId: pinnedAppId, intent: 'register', identifierType: 'phone',
+      identifier: '13800138009', allowSecondaryBinding: true,
+    },
+  });
+  assert.equal(send1.statusCode, 200, send1.body);
+  assert.equal(send1.json().secondaryBindingType, 'email');
+
+  // Cannot use verificationId on /register/bind/*
+  const wrongTokenOnBind = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/skip',
+    payload: { appId: pinnedAppId, bindingId: send1.json().verificationId },
+  });
+  assert.equal(wrongTokenOnBind.statusCode, 409);
+
+  const verify1 = await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: {
+      appId: pinnedAppId, verificationId: send1.json().verificationId,
+      code: '654321', password: 'StrongPassword9!',
+    },
+  });
+  assert.equal(verify1.statusCode, 200, verify1.body);
+  const bindChallenge = verify1.json();
+  assert.equal(bindChallenge.status, 'secondary_binding_optional');
+  assert.equal(bindChallenge.primaryIdentifierType, 'phone');
+  assert.equal(bindChallenge.primaryIdentifier, '8613800138009');
+  assert.equal(bindChallenge.secondaryIdentifierType, 'email');
+  assert.equal(bindChallenge.optional, true);
+  assert.equal(createdAccounts.length, 0, 'account must not be created before bind or skip');
+
+  // Token isolation: bindingId rejected by /mfa, /code/verify, and /authorize
+  assert.equal((await app.inject({
+    method: 'POST', url: '/api/device/native/mfa',
+    payload: { appId: pinnedAppId, authorizationId: bindChallenge.bindingId, factor: 'Totp', code: '123456' },
+  })).statusCode, 400);
+  assert.equal((await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: { appId: pinnedAppId, verificationId: bindChallenge.bindingId, code: '654321' },
+  })).statusCode, 409);
+
+  // Wrong secondary type rejected (phone signup cannot bind phone)
+  assert.equal((await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/send',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId, identifierType: 'phone', identifier: '13900139000' },
+  })).statusCode, 400);
+
+  // Invalid email format rejected with 422
+  assert.equal((await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/send',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId, identifier: 'not-an-email' },
+  })).statusCode, 422);
+
+  // Local DB conflict rejected with 409 without sending code
+  const seqBeforeDbConflict = codeSeq;
+  const dbConflict = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/send',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId, identifier: 'DB-USED@example.test' },
+  });
+  assert.equal(dbConflict.statusCode, 409);
+  assert.deepEqual(dbConflict.json(), { error: 'identifier_already_in_use', identifierType: 'email' });
+  assert.equal(codeSeq, seqBeforeDbConflict);
+
+  // Logto-side conflict on confirm returns 409 and does NOT create an orphan phone-only account!
+  const sendLogtoConflict = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/send',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId, identifier: 'logto-used@example.test' },
+  });
+  assert.equal(sendLogtoConflict.statusCode, 200, sendLogtoConflict.body);
+  const confirmLogtoConflict = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/confirm',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId, code: '654321' },
+  });
+  assert.equal(confirmLogtoConflict.statusCode, 409);
+  assert.deepEqual(confirmLogtoConflict.json(), { error: 'identifier_already_in_use', identifierType: 'email' });
+  assert.equal(createdAccounts.length, 0);
+
+  // Fresh email -> send -> early resend (429) -> wrong code (422) -> transient 502 submit retry -> issued with BOTH phone & email!
+  const sendFresh = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/send',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId, identifierType: 'email', identifier: 'Bound@Example.Test' },
+  });
+  assert.equal(sendFresh.statusCode, 200, sendFresh.body);
+  assert.equal(sendFresh.json().identifier, 'bound@example.test');
+
+  const earlyResend = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/resend',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId },
+  });
+  assert.equal(earlyResend.statusCode, 429);
+
+  const badCode = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/confirm',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId, code: '000000' },
+  });
+  assert.equal(badCode.statusCode, 422);
+  assert.deepEqual(badCode.json(), { error: 'invalid_verification_code' });
+
+  failNextSubmit = true;
+  const submitFail = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/confirm',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId, code: '654321' },
+  });
+  assert.equal(submitFail.statusCode, 502);
+  assert.equal(createdAccounts.length, 1);
+
+  const retryConfirm = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/confirm',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId },
+  });
+  assert.equal(retryConfirm.statusCode, 200, retryConfirm.body);
+  assert.equal(retryConfirm.json().status, 'issued');
+  assert.equal(createdAccounts.length, 1, 'retry must not create a second account');
+  assert.equal(capturedSessions[0].phone, '+8613800138009');
+  assert.equal(capturedSessions[0].email, 'bound@example.test');
+
+  // Replaying consumed bindingId is rejected
+  assert.equal((await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/skip',
+    payload: { appId: pinnedAppId, bindingId: bindChallenge.bindingId },
+  })).statusCode, 409);
+
+  // 3. Email signup with allowSecondaryBinding: true -> skip -> issued with email only
+  const send2 = await app.inject({
+    method: 'POST', url: '/api/device/native/code/send',
+    payload: {
+      appId: pinnedAppId, intent: 'register', identifierType: 'email',
+      identifier: 'skipper@example.test', allowSecondaryBinding: true,
+    },
+  });
+  assert.equal(send2.statusCode, 200);
+  assert.equal(send2.json().secondaryBindingType, 'phone');
+  const verify2 = await app.inject({
+    method: 'POST', url: '/api/device/native/code/verify',
+    payload: {
+      appId: pinnedAppId, verificationId: send2.json().verificationId,
+      code: '654321', password: 'StrongPassword9!',
+    },
+  });
+  assert.equal(verify2.statusCode, 200);
+  assert.equal(verify2.json().status, 'secondary_binding_optional');
+  assert.equal(verify2.json().secondaryIdentifierType, 'phone');
+
+  const skip2 = await app.inject({
+    method: 'POST', url: '/api/device/native/register/bind/skip',
+    payload: { appId: pinnedAppId, bindingId: verify2.json().bindingId },
+  });
+  assert.equal(skip2.statusCode, 200, skip2.body);
+  assert.equal(skip2.json().status, 'issued');
+  assert.equal(capturedSessions[1].email, 'skipper@example.test');
+  assert.equal(capturedSessions[1].phone, '');
 });

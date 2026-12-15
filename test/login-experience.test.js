@@ -713,11 +713,19 @@ test('支持邮箱/手机验证码注册、验证码登录、找回密码及安�
   });
   assert.equal(tooFast.statusCode, 429);
 
-  // Complete registration via verification code + password
-  const verifiedReg = await env.app.inject({
+  // Complete primary verification + password -> enters optional Step 3 (phone binding), then skip finishes registration
+  const step3 = await env.app.inject({
     method: 'POST', url: '/auth/code/verify', cookies: verifyCookies,
     headers: { origin: env.origin.origin },
     payload: { csrf: verifyCsrf, code: '123456', password: 'correct-password', confirmPassword: 'correct-password' },
+  });
+  assert.equal(step3.statusCode, 200);
+  assert.match(step3.body, /action="\/auth\/register\/bind\/send"/);
+  assert.match(step3.body, /action="\/auth\/register\/bind\/skip"/);
+  const verifiedReg = await env.app.inject({
+    method: 'POST', url: '/auth/register/bind/skip', cookies: verifyCookies,
+    headers: { origin: env.origin.origin },
+    payload: { csrf: extractCsrf(step3.body) },
   });
   assert.equal(verifiedReg.statusCode, 303);
   assert.match(verifiedReg.headers.location, /^\/auth\/callback\?/);

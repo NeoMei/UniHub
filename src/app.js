@@ -52,11 +52,16 @@ import { isUuid, migrateDatabase } from './database.js';
 import { createSession, maskPhoneDisplay, readSession, revokeSession, sealSessionOidcTokens } from './identity.js';
 import {
   authenticateWithLogto,
+  bindSecondaryRegistrationContact,
+  companionSignUpIdentifier,
   completeVerificationCodeFlow,
   ExperienceError,
   fetchSignInExperience,
+  finalizeRegistrationFlow,
   normalizeIdentifier,
   resendVerificationCode,
+  sendSecondaryRegistrationCode,
+  stageRegistrationVerificationFlow,
   startVerificationCodeFlow,
   verifyMfaWithLogto,
 } from './logto-experience.js';
@@ -73,6 +78,7 @@ import {
   renderMfaForm,
   renderPortal,
   renderPortalMain,
+  renderSecondaryBindForm,
 } from './portal.js';
 
 const loginLifetime = 10 * 60 * 1000;
@@ -182,6 +188,7 @@ export async function buildApp({
   registerDeviceAuth(app, pool, { deviceAppId, nativeAppIds: allowedNativeAppIds, origin, sessionKey, readUserSession, write });
   registerNativeDeviceAuth(app, pool, {
     deviceAppId, nativeAppIds: allowedNativeAppIds, origin, issuer, callback, sessionKey, region,
+    codeResendCooldownMs,
     readCapabilities: () => fetchSignInExperience(issuer),
     createAttempt: async () => {
       const capabilities = await fetchSignInExperience(issuer);
@@ -418,6 +425,24 @@ export async function buildApp({
       verifyAction: authFormAction('/auth/code/verify', context),
       resendAction: authFormAction('/auth/code/resend', context),
     };
+  }
+
+  function secondaryBindActions(context) {
+    return {
+      sendAction: authFormAction('/auth/register/bind/send', context),
+      resendAction: authFormAction('/auth/register/bind/resend', context),
+      confirmAction: authFormAction('/auth/register/bind/confirm', context),
+      changeAction: authFormAction('/auth/register/bind/change', context),
+      skipAction: authFormAction('/auth/register/bind/skip', context),
+      loginUrl: buildPageUrl('/login', context),
+    };
+  }
+
+  async function isIdentifierTakenInUsers(identifierType, normalizedValue) {
+    const { rows } = identifierType === 'email'
+      ? await pool.query("SELECT 1 FROM users WHERE email <> '' AND lower(email) = lower($1) LIMIT 1", [normalizedValue])
+      : await pool.query("SELECT 1 FROM users WHERE phone <> '' AND phone = $1 LIMIT 1", [normalizedValue]);
+    return rows.length > 0;
   }
 
   function pickAuthSelection({ registering, capabilities, query }) {
@@ -853,6 +878,9 @@ export async function buildApp({
     const expiresAt = Date.now() + loginLifetime;
     const verifyCsrf = oidc.randomState();
     const requirePassword = registrationPassword === undefined && (intent === 'forgot_password' || (intent === 'register' && capabilities.signUp.password));
+    const secondaryIdentifierType = intent === 'register' && !wikiProof
+      ? companionSignUpIdentifier(identifierType, capabilities)
+      : null;
     const returnPath = buildPageUrl(
       intent === 'register' ? '/register' : intent === 'forgot_password' ? '/forgot-password' : '/login',
       form,
@@ -867,6 +895,10 @@ export async function buildApp({
       nonce,
       verificationId: flow.verificationId,
       progress: {},
+      stage: 'primary_verify',
+      secondaryIdentifierType,
+      secondary: null,
+      secondaryBoundEmail: '',
       interactionEvent,
       intent,
       identifierType,
@@ -891,6 +923,7 @@ export async function buildApp({
       intent,
       identifierType,
       identifierValue: display,
+      secondaryIdentifierType,
       requirePassword,
       passwordPolicy: capabilities.passwordPolicy,
       returnPath,
@@ -899,6 +932,77 @@ export async function buildApp({
 
   function isCreatedRegistration(pending) {
     return pending.intent === 'register' && pending.progress.identified;
+  }
+
+  function finishPendingRegistrationLogin(request, reply, sessionVerify, pending, target) {
+    // Only the completed email registration from this app can provision a
+    // fresh local profile. Confirm the subject's email again at the callback.
+    const registeredEmail = pending.identifierType === 'email'
+      ? pending.identifierValue
+      : (pending.secondaryBoundEmail || undefined);
+    const wikiRegistrationEmail = wikiLogin && pending.handoff?.appId === wikiLogin.appId
+      && pending.intent === 'register' && registeredEmail ? registeredEmail : undefined;
+    pendingVerification.delete(sessionVerify.verifyId);
+    request.session.regenerate();
+    request.session.set('login', {
+      verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
+      wikiRegistrationEmail, wikiProof: pending.wikiProof, handoff: pending.handoff, returnTo: pending.returnTo,
+      ...(pending.referralCode ? { referralCode: pending.referralCode, referralSource: pending.referralSource } : {}),
+      expiresAt: Date.now() + loginLifetime,
+    });
+    return reply.redirect(target, 303);
+  }
+
+  function renderPendingSecondaryBind(reply, {
+    brand, csrf, pending, status = 200, message = '', notice = '',
+    secondaryIdentifierValue = pending.secondary?.displayIdentifier ?? '',
+    conflictLoginUrl = '',
+  }) {
+    return reply.code(status).type('text/html; charset=utf-8').send(renderSecondaryBindForm({
+      brand,
+      csrf,
+      ...secondaryBindActions(pending),
+      primaryIdentifierType: pending.identifierType,
+      primaryIdentifierValue: pending.displayIdentifier,
+      secondaryIdentifierType: pending.secondaryIdentifierType,
+      secondaryIdentifierValue,
+      secondaryCodeSent: Boolean(pending.secondary?.verificationId),
+      requirePassword: pending.requirePassword,
+      registered: isCreatedRegistration(pending),
+      conflictLoginUrl,
+      region,
+    }, message, notice));
+  }
+
+  async function resolveSecondaryBindSession(request, reply) {
+    reply.header('referrer-policy', 'strict-origin');
+    const sessionVerify = request.session.get('verify');
+    const pending = sessionVerify?.verifyId ? pendingVerification.get(sessionVerify.verifyId) : null;
+    const returnTo = pending?.returnTo ?? sessionVerify?.returnTo;
+    const brand = await identityBrand(reply, returnTo);
+    if (!brand) return null;
+    if (!sessionVerify || !pending || pending.expiresAt <= Date.now()) {
+      if (sessionVerify?.verifyId) pendingVerification.delete(sessionVerify.verifyId);
+      if (request.query.app_id || request.query.return_to || request.query.portal) {
+        const restart = pending?.intent === 'register' && !isCreatedRegistration(pending) ? '/register' : '/login';
+        await restartForm(request, reply, restart);
+        return null;
+      }
+      reply.code(410).type('text/html; charset=utf-8')
+        .send(renderExpiredVerification(pending?.intent ?? sessionVerify?.intent,
+          pending?.returnPath, brand, returnTo ?? undefined));
+      return null;
+    }
+    if (request.body?.csrf !== sessionVerify.csrf ||
+        (request.headers.origin && request.headers.origin !== origin.origin)) {
+      invalidForm(reply, brand);
+      return null;
+    }
+    if (pending.intent !== 'register' || pending.stage !== 'secondary_bind' || !pending.secondaryIdentifierType) {
+      invalidForm(reply, brand);
+      return null;
+    }
+    return { sessionVerify, pending, brand };
   }
 
   app.post('/auth/code/resend', async (request, reply) => {
@@ -932,6 +1036,7 @@ export async function buildApp({
         intent: pending.intent,
         identifierType: pending.identifierType,
         identifierValue: pending.displayIdentifier,
+        secondaryIdentifierType: pending.secondaryIdentifierType,
         requirePassword: pending.requirePassword,
         passwordPolicy: pending.passwordPolicy,
         returnPath: isCreatedRegistration(pending) ? buildPageUrl('/login', pending) : pending.returnPath,
@@ -993,6 +1098,7 @@ export async function buildApp({
         intent: pending.intent,
         identifierType: pending.identifierType,
         identifierValue: pending.displayIdentifier,
+        secondaryIdentifierType: pending.secondaryIdentifierType,
         requirePassword: pending.requirePassword,
         passwordPolicy: pending.passwordPolicy,
         returnPath: isCreatedRegistration(pending) ? buildPageUrl('/login', pending) : pending.returnPath,
@@ -1000,6 +1106,12 @@ export async function buildApp({
 
     const code = request.body?.code;
     const password = request.body?.password;
+    if (pending.stage === 'secondary_bind' && pending.secondaryIdentifierType) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending,
+        notice: '请完成可选绑定，或直接跳过完成注册。',
+      });
+    }
     if (pending.busy) return renderError(409, '请求正在处理，请稍候。');
     if (!pending.progress.verifiedId && (typeof code !== 'string' || !code.trim())) {
       return renderError(422, '请输入验证码。');
@@ -1016,12 +1128,36 @@ export async function buildApp({
       }
     }
 
+    const shouldOfferSecondaryBind = pending.intent === 'register'
+      && !pending.wikiProof
+      && Boolean(pending.secondaryIdentifierType)
+      && !isCreatedRegistration(pending);
+
     let result;
     pending.busy = true;
     try {
       if (pending.wikiProof && !await wikiLogin.stillEligible(pending.wikiProof)) {
         pendingVerification.delete(sessionVerify.verifyId);
         return renderError(409, '原 AgentWiki 账号已变更，请重新登录。');
+      }
+      if (shouldOfferSecondaryBind) {
+        await stageRegistrationVerificationFlow({
+          issuer,
+          jar: pending.jar,
+          identifierType: pending.identifierType,
+          identifierValue: pending.identifierValue,
+          verificationId: pending.verificationId,
+          code,
+          password: pending.requirePassword ? password : undefined,
+          progress: pending.progress,
+        });
+        pending.stage = 'secondary_bind';
+        pending.secondary = null;
+        pending.expiresAt = Date.now() + loginLifetime;
+        request.session.set('verify', { ...sessionVerify, expiresAt: pending.expiresAt });
+        return renderPendingSecondaryBind(reply, {
+          brand, csrf: sessionVerify.csrf, pending,
+        });
       }
       result = await completeVerificationCodeFlow({
         issuer,
@@ -1043,16 +1179,15 @@ export async function buildApp({
       pending.busy = false;
     }
 
-    // Only the completed email registration from this app can provision a
-    // fresh local profile. Confirm the subject's email again at the callback.
-    const wikiRegistrationEmail = wikiLogin && pending.handoff?.appId === wikiLogin.appId &&
-      pending.intent === 'register' && pending.identifierType === 'email' ? pending.identifierValue : undefined;
-    pendingVerification.delete(sessionVerify.verifyId);
     if (result.resetComplete) {
+      pendingVerification.delete(sessionVerify.verifyId);
       request.session.delete();
       return reply.redirect(buildPageUrl('/login', pending, { reset: '1' }), 303);
     }
     if (result.mfaRequired) {
+      const wikiRegistrationEmail = wikiLogin && pending.handoff?.appId === wikiLogin.appId &&
+        pending.intent === 'register' && pending.identifierType === 'email' ? pending.identifierValue : undefined;
+      pendingVerification.delete(sessionVerify.verifyId);
       const factors = result.mfaRequired.factors.filter((factor) => factor === 'Totp' || factor === 'BackupCode');
       if (!factors.length) {
         return renderError(422, '当前账号已启用暂不支持网页验证的两步认证方式，请联系管理员或改用验证器动态码。');
@@ -1070,14 +1205,261 @@ export async function buildApp({
       request.session.set('mfa', { mfaId, csrf: mfaCsrf, expiresAt, returnTo: deviceVerificationReturnTo(pending.returnTo) ?? inviteReturnTo(pending.returnTo) });
       return reply.type('text/html; charset=utf-8').send(renderMfaForm({ brand, csrf: mfaCsrf, factors, loginUrl: buildPageUrl('/login', pending), action: authFormAction('/login/mfa', pending) }));
     }
-    request.session.regenerate();
-    request.session.set('login', {
-      verifier: pending.verifier, state: pending.state, nonce: pending.nonce,
-      wikiRegistrationEmail, wikiProof: pending.wikiProof, handoff: pending.handoff, returnTo: pending.returnTo,
-      ...(pending.referralCode ? { referralCode: pending.referralCode, referralSource: pending.referralSource } : {}),
-      expiresAt: Date.now() + loginLifetime,
+    return finishPendingRegistrationLogin(request, reply, sessionVerify, pending, result.target);
+  });
+
+  app.post('/auth/register/bind/send', async (request, reply) => {
+    const resolved = await resolveSecondaryBindSession(request, reply);
+    if (!resolved) return;
+    const { sessionVerify, pending, brand } = resolved;
+    const targetType = pending.secondaryIdentifierType;
+    const targetLabel = targetType === 'phone' ? '手机号' : '邮箱';
+    const rawIdentifier = typeof request.body?.identifier === 'string' ? request.body.identifier.trim() : '';
+
+    if (pending.busy) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: '请求正在处理，请稍候。',
+        secondaryIdentifierValue: rawIdentifier,
+      });
+    }
+    if (isCreatedRegistration(pending)) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: '账号已创建，请点击继续登录。',
+      });
+    }
+    const normalized = normalizeIdentifier(targetType, rawIdentifier, region);
+    if (!normalized.ok) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 422, message: normalized.message,
+        secondaryIdentifierValue: rawIdentifier,
+      });
+    }
+    if (pending.secondary?.sentAt) {
+      const sameTarget = pending.secondary.identifierValue === normalized.value;
+      const cooldown = sameTarget ? codeResendCooldownMs : Math.min(codeResendCooldownMs, 10_000);
+      if (Date.now() - pending.secondary.sentAt < cooldown) {
+        return renderPendingSecondaryBind(reply, {
+          brand, csrf: sessionVerify.csrf, pending, status: 429, message: '验证码刚刚已发送，请稍候再重新获取。',
+          secondaryIdentifierValue: rawIdentifier,
+        });
+      }
+    }
+    if (await isIdentifierTakenInUsers(targetType, normalized.value)) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409,
+        message: `该${targetLabel}已注册过账号，无法重复绑定。如果你之前已用该${targetLabel}注册过，建议直接登录原账号以免创建重复账号；或更换其他${targetLabel} / 暂不绑定。`,
+        secondaryIdentifierValue: rawIdentifier,
+        conflictLoginUrl: buildPageUrl('/login', pending, { method: targetType }),
+      });
+    }
+
+    pending.busy = true;
+    try {
+      const sent = await sendSecondaryRegistrationCode({
+        issuer,
+        jar: pending.jar,
+        identifierType: targetType,
+        identifierValue: normalized.value,
+      });
+      pending.secondary = {
+        identifierType: targetType,
+        identifierValue: normalized.value,
+        displayIdentifier: rawIdentifier,
+        verificationId: sent.verificationId,
+        sentAt: Date.now(),
+      };
+    } catch (error) {
+      const message = error instanceof ExperienceError ? error.message : '暂时无法连接认证服务，请稍后重试。';
+      const status = error instanceof ExperienceError ? error.status : 502;
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status, message,
+        secondaryIdentifierValue: rawIdentifier,
+      });
+    } finally {
+      pending.busy = false;
+    }
+    return renderPendingSecondaryBind(reply, {
+      brand, csrf: sessionVerify.csrf, pending,
+      notice: `验证码已发送至${targetLabel}，请注意查收。`,
     });
-    return reply.redirect(result.target, 303);
+  });
+
+  app.post('/auth/register/bind/resend', async (request, reply) => {
+    const resolved = await resolveSecondaryBindSession(request, reply);
+    if (!resolved) return;
+    const { sessionVerify, pending, brand } = resolved;
+    if (pending.busy) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: '请求正在处理，请稍候。',
+      });
+    }
+    if (!pending.secondary?.verificationId || isCreatedRegistration(pending)) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: '请先输入待绑定的邮箱或手机号并获取验证码。',
+      });
+    }
+    if (Date.now() - pending.secondary.sentAt < codeResendCooldownMs) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 429, message: '验证码刚刚已发送，请稍候再重新获取。',
+      });
+    }
+    pending.busy = true;
+    try {
+      const resent = await sendSecondaryRegistrationCode({
+        issuer,
+        jar: pending.jar,
+        identifierType: pending.secondary.identifierType,
+        identifierValue: pending.secondary.identifierValue,
+      });
+      pending.secondary.verificationId = resent.verificationId;
+      pending.secondary.sentAt = Date.now();
+    } catch (error) {
+      const message = error instanceof ExperienceError ? error.message : '暂时无法连接认证服务，请稍后重试。';
+      const status = error instanceof ExperienceError ? error.status : 502;
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status, message,
+      });
+    } finally {
+      pending.busy = false;
+    }
+    return renderPendingSecondaryBind(reply, {
+      brand, csrf: sessionVerify.csrf, pending,
+      notice: '新的验证码已发送，请注意查收。',
+    });
+  });
+
+  app.post('/auth/register/bind/change', async (request, reply) => {
+    const resolved = await resolveSecondaryBindSession(request, reply);
+    if (!resolved) return;
+    const { sessionVerify, pending, brand } = resolved;
+    if (pending.busy) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: '请求正在处理，请稍候。',
+      });
+    }
+    const previousDisplay = pending.secondary?.displayIdentifier ?? '';
+    pending.secondary = null;
+    return renderPendingSecondaryBind(reply, {
+      brand, csrf: sessionVerify.csrf, pending,
+      secondaryIdentifierValue: previousDisplay,
+    });
+  });
+
+  app.post('/auth/register/bind/confirm', async (request, reply) => {
+    const resolved = await resolveSecondaryBindSession(request, reply);
+    if (!resolved) return;
+    const { sessionVerify, pending, brand } = resolved;
+    const targetType = pending.secondaryIdentifierType;
+    const targetLabel = targetType === 'phone' ? '手机号' : '邮箱';
+    if (pending.busy) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: '请求正在处理，请稍候。',
+      });
+    }
+    if (isCreatedRegistration(pending)) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: '账号已创建，请点击继续登录。',
+      });
+    }
+    if (!pending.secondary?.verificationId) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: `请先向待绑定的${targetLabel}发送验证码。`,
+      });
+    }
+    const code = request.body?.code;
+    if (typeof code !== 'string' || !code.trim()) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 422, message: '请输入验证码。',
+      });
+    }
+
+    let result;
+    pending.busy = true;
+    try {
+      if (!pending.progress.secondaryBound) {
+        if (await isIdentifierTakenInUsers(targetType, pending.secondary.identifierValue)) {
+          const conflictingDisplay = pending.secondary.displayIdentifier;
+          pending.secondary = null;
+          return renderPendingSecondaryBind(reply, {
+            brand, csrf: sessionVerify.csrf, pending, status: 409,
+            message: `该${targetLabel}已注册过账号，无法重复绑定。如果你之前已用该${targetLabel}注册过，建议直接登录原账号以免创建重复账号；或更换其他${targetLabel} / 暂不绑定。`,
+            secondaryIdentifierValue: conflictingDisplay,
+            conflictLoginUrl: buildPageUrl('/login', pending, { method: targetType }),
+          });
+        }
+        await bindSecondaryRegistrationContact({
+          issuer,
+          jar: pending.jar,
+          identifierType: targetType,
+          identifierValue: pending.secondary.identifierValue,
+          verificationId: pending.secondary.verificationId,
+          code,
+        });
+        pending.progress.secondaryBound = true;
+        if (targetType === 'email') {
+          pending.secondaryBoundEmail = pending.secondary.identifierValue;
+        }
+      }
+      result = await finalizeRegistrationFlow({
+        issuer,
+        authorization: pending.authorization,
+        callback,
+        jar: pending.jar,
+        identifierType: pending.identifierType,
+        progress: pending.progress,
+      });
+    } catch (error) {
+      if (error instanceof ExperienceError && ['user.email_already_in_use', 'user.phone_already_in_use', 'user.identity_already_in_use'].includes(error.code)) {
+        const conflictingDisplay = pending.secondary?.displayIdentifier ?? '';
+        pending.secondary = null;
+        return renderPendingSecondaryBind(reply, {
+          brand, csrf: sessionVerify.csrf, pending, status: 409,
+          message: `该${targetLabel}已注册过账号，无法重复绑定。如果你之前已用该${targetLabel}注册过，建议直接登录原账号以免创建重复账号；或更换其他${targetLabel} / 暂不绑定。`,
+          secondaryIdentifierValue: conflictingDisplay,
+          conflictLoginUrl: buildPageUrl('/login', pending, { method: targetType }),
+        });
+      }
+      const message = error instanceof ExperienceError ? error.message : '暂时无法连接认证服务，请稍后重试。';
+      const status = error instanceof ExperienceError ? error.status : 502;
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status, message,
+      });
+    } finally {
+      pending.busy = false;
+    }
+    return finishPendingRegistrationLogin(request, reply, sessionVerify, pending, result.target);
+  });
+
+  app.post('/auth/register/bind/skip', async (request, reply) => {
+    const resolved = await resolveSecondaryBindSession(request, reply);
+    if (!resolved) return;
+    const { sessionVerify, pending, brand } = resolved;
+    if (pending.busy) {
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status: 409, message: '请求正在处理，请稍候。',
+      });
+    }
+    let result;
+    pending.busy = true;
+    try {
+      result = await finalizeRegistrationFlow({
+        issuer,
+        authorization: pending.authorization,
+        callback,
+        jar: pending.jar,
+        identifierType: pending.identifierType,
+        progress: pending.progress,
+      });
+    } catch (error) {
+      const message = error instanceof ExperienceError ? error.message : '暂时无法连接认证服务，请稍后重试。';
+      const status = error instanceof ExperienceError ? error.status : 502;
+      return renderPendingSecondaryBind(reply, {
+        brand, csrf: sessionVerify.csrf, pending, status, message,
+      });
+    } finally {
+      pending.busy = false;
+    }
+    return finishPendingRegistrationLogin(request, reply, sessionVerify, pending, result.target);
   });
 
   app.post('/login/mfa', async (request, reply) => {
