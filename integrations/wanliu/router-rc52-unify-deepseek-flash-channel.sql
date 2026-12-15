@@ -1,6 +1,6 @@
 -- Wanliu CN. Ensure the canonical deepseek-flash model routes to DeepSeek V4.1
--- Flash across all enabled 4.1 Flash channels and removes any stale V4.0 flash
--- mapping.
+-- Flash 1214 across all enabled 1214 channels and removes any stale 1017 / V4.0
+-- flash mapping.
 BEGIN;
 DO $migration$
 DECLARE
@@ -9,9 +9,9 @@ DECLARE
     upstream text;
     canonical constant text := 'deepseek-flash';
     candidates constant text[] := ARRAY[
-        'deepseek-v4.1-flash-1017',
-        'deepseek-v4-1-flash-261017',
-        'vanchin/deepseek-v4.1-flash-1017'
+        'deepseek-v4.1-flash-1214',
+        'deepseek-v4-1-flash-261214',
+        'vanchin/deepseek-v4.1-flash-1214'
     ];
     matched_count int := 0;
 BEGIN
@@ -57,7 +57,7 @@ BEGIN
     END LOOP;
 
     IF matched_count = 0 THEN
-        RAISE EXCEPTION 'No enabled DeepSeek V4.1 Flash channel found for %', canonical;
+        RAISE EXCEPTION 'No enabled DeepSeek V4.1 Flash 1214 channel found for %', canonical;
     END IF;
 END
 $migration$;
