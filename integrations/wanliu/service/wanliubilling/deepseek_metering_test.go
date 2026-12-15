@@ -53,7 +53,21 @@ func TestProCalendarAndPrices(t *testing.T) {
 	require.True(t, chatModelMatches(deepSeekFlash, "deepseek-v4-1-flash-261017"))
 	require.True(t, chatModelMatches(deepSeekFlash, "vanchin/deepseek-v4.1-flash-1017"))
 	require.True(t, chatModelMatches(deepSeekFlash, "deepseek-v4.1-flash"))
+	require.True(t, chatModelMatches(deepSeekPro, "deepseek-v4-pro-0813"))
 	require.False(t, chatModelMatches(deepSeekFlash, deepSeekPro))
+	require.False(t, chatModelMatches(deepSeekFlash, "deepseek-v4.1-flash-0301"))
+	// Dynamic aliases synced from Wanliu /v1/models?view=model_catalog allow future snapshots without rebuilds.
+	dynamic := map[string]bool{"deepseek-v4.1-flash-0301": true}
+	require.True(t, chatModelMatches(deepSeekFlash, "DeepSeek-V4.1-Flash-0301", dynamic))
+	require.False(t, chatModelMatches(deepSeekFlash, deepSeekPro, dynamic))
+	// Env overrides remain strictly scoped to the configured canonical model.
+	t.Setenv("UNIHUB_DEEPSEEK_FLASH_RESPONSE_MODELS", "deepseek-v4-1-flash-270301, custom/flash-exp")
+	require.True(t, chatModelMatches(deepSeekFlash, "deepseek-v4-1-flash-270301"))
+	require.True(t, chatModelMatches(deepSeekFlash, "custom/flash-exp"))
+	require.False(t, chatModelMatches(deepSeekPro, "deepseek-v4-1-flash-270301"))
+	t.Setenv("UNIHUB_DEEPSEEK_PRO_RESPONSE_MODELS", "deepseek-v4.5-pro-270101")
+	require.True(t, chatModelMatches(deepSeekPro, "deepseek-v4.5-pro-270101"))
+	require.False(t, chatModelMatches(deepSeekFlash, "deepseek-v4.5-pro-270101"))
 	t.Setenv("UNIHUB_DEEPSEEK_CN_CALENDAR_JSON", `{"days":{"2028-01-04":"workday"}}`)
 	_, err = readProCalendar()
 	require.Error(t, err)

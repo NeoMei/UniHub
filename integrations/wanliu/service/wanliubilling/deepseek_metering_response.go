@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -26,10 +27,39 @@ func boundedNativeBody(r io.Reader) ([]byte, error) {
 	return b, err
 }
 
-func chatModelMatches(expected, actual string) bool {
+func envModelAliases(expected string) string {
+	switch expected {
+	case deepSeekFlash:
+		return os.Getenv("UNIHUB_DEEPSEEK_FLASH_RESPONSE_MODELS")
+	case deepSeekPro:
+		return os.Getenv("UNIHUB_DEEPSEEK_PRO_RESPONSE_MODELS")
+	default:
+		return ""
+	}
+}
+
+func chatModelMatches(expected, actual string, dynamicAliases ...map[string]bool) bool {
+	normActual := strings.ToLower(strings.TrimSpace(actual))
+	if normActual == "" {
+		return false
+	}
+	if actual == expected {
+		return true
+	}
+	for _, set := range dynamicAliases {
+		if set[normActual] {
+			return true
+		}
+	}
+	if raw := strings.TrimSpace(envModelAliases(expected)); raw != "" {
+		for _, item := range strings.Split(raw, ",") {
+			if strings.EqualFold(strings.TrimSpace(item), normActual) && strings.TrimSpace(item) != "" {
+				return true
+			}
+		}
+	}
 	if expected == deepSeekFlash {
-		return actual == deepSeekFlash ||
-			strings.EqualFold(actual, "DeepSeek-V4.1-Flash-1214") ||
+		return strings.EqualFold(actual, "DeepSeek-V4.1-Flash-1214") ||
 			strings.EqualFold(actual, "deepseek-v4-1-flash-261214") ||
 			strings.EqualFold(actual, "vanchin/deepseek-v4.1-flash-1214") ||
 			strings.EqualFold(actual, "DeepSeek-V4.1-Flash-1017") ||
@@ -37,7 +67,12 @@ func chatModelMatches(expected, actual string) bool {
 			strings.EqualFold(actual, "vanchin/deepseek-v4.1-flash-1017") ||
 			strings.EqualFold(actual, "deepseek-v4.1-flash")
 	}
-	return expected == deepSeekPro && actual == deepSeekPro
+	if expected == deepSeekPro {
+		return strings.EqualFold(actual, "vanchin/deepseek-v4-pro") ||
+			strings.EqualFold(actual, "deepseek-v4-pro-0813") ||
+			strings.EqualFold(actual, "deepseek-v4-pro-ga-260813")
+	}
+	return false
 }
 
 // Return zero counts for a content-only stream event. Never infer prompt or
@@ -67,7 +102,7 @@ func readProFrame(payload []byte, chat proChat) (proCounts, error) {
 		} `json:"usage"`
 	}
 	var zero proCounts
-	if common.Unmarshal(payload, &frame) != nil || !chatModelMatches(chat.model, frame.Model) || (len(frame.Error) > 0 && string(frame.Error) != "null") {
+	if common.Unmarshal(payload, &frame) != nil || !chatModelMatches(chat.model, frame.Model, chat.allowedModels) || (len(frame.Error) > 0 && string(frame.Error) != "null") {
 		return zero, errProEvidence
 	}
 	u := frame.Usage

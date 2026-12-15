@@ -115,11 +115,12 @@ func (c proCalendar) interval(start, end time.Time) string {
 }
 
 type proChat struct {
-	model      string
-	body       []byte
-	inputBound int
-	maxTokens  int
-	stream     bool
+	model         string
+	allowedModels map[string]bool
+	body          []byte
+	inputBound    int
+	maxTokens     int
+	stream        bool
 }
 
 func parseProChat(raw []byte) (chat proChat, err error) {
@@ -406,6 +407,7 @@ func handleDeepSeekChat(c *gin.Context, client *Client, apiKey string, catalog *
 	}
 	chat, err := parseProChat(raw)
 	chat.model = modelID
+	chat.allowedModels = client.chatModelAliases(c.Request.Context(), modelID)
 	if err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
