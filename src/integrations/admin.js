@@ -67,6 +67,7 @@ export function registerAdminIntegrationRoutes(app, pool, auth, write, isPlatfor
     ]);
     const providers = region === 'cn' ? ['wechat', 'alipay'] : ['stripe'];
     return {
+      ...(config.postHogUserId && config.postHogUserId === request.auth.userId ? { postHog: true } : {}),
       region, currency, origin: displayUrl(config.origin), operatorCount: config.operatorSubjects?.size ?? null,
       logto: {
         issuer: displayUrl(config.issuer), clientId: config.clientId ?? null,

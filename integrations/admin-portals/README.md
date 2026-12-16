@@ -30,3 +30,13 @@ docker compose --env-file /opt/logto/.env -f /opt/unihub/v2/integrations/admin-p
 ```
 
 独立 Compose 项目从现有 Logto 配置继承数据库连接与加密设置，并接入现有的 Docker 网络。管理租户仅监听主机回环端口 13003，默认租户的管理 API 经 13004 提供。现有 Logto 容器继续负责公共身份认证。Nginx 的 http 层加载 `logto/cookies.http.conf`，UniHub 的 TLS server 加载 `logto/locations.conf`。后者通过相对 Nginx 配置目录的 `logto/` 引入两个请求头配置片段。
+
+## PostHog
+
+仅在单进程 UniHub 部署启用。先在隔离的 PostHog 建立与目标管理员邮箱一致的组织所有者和实例管理员，使用独立随机口令。在 UniHub 服务端按 `.env.example` 同时配置该用户的 UniHub UUID、邮箱、PostHog 专用口令。无需获取用户的 UniHub 密码。未设置时不显示入口。更换管理员前撤销旧会话并轮换专用口令。
+
+在独立的 `analytics.quukk.com` 源站 HTTPS 虚拟主机内包含 [portal.conf](posthog/portal.conf)。入口须校验边缘客户端证书、覆盖来源 IP、限制上报速率和大小、关闭回调查询串日志。PostHog 仅监听本机 18441，UniHub 仅监听本机 14000。UniHub 公网主机继续阻断 `/internal/`。设备上报使用项目令牌，不能用于管理登录。默认关闭录屏和全量自动采集，设备身份应由应用网关验证。
+
+从「子系统对接」打开 `/posthog`。平台身份、UUID 和邮箱均匹配才能签发一次性票据，有效期 60 秒，须与同浏览器的安全 Cookie 配对。兑换时重新查验 UniHub 会话，在本机请求 PostHog 原生登录，仅转交会话与 CSRF Cookie。控制台每次请求都核对原 UniHub 会话。授权最长 8 小时，重启 UniHub 后需重新进入。启用多副本前须改用共享、可原子消费的票据存储。启用额外认证策略时须重新验证原生登录兼容性，登录失败时拒绝访问。
+
+验收应覆盖匿名导航、普通账号、其他平台管理员、绑定管理员、票据重放和登出失效。另以测试事件确认公网写入与后台查询。自动化测试见 `test/posthog-portal-unit.test.js`。

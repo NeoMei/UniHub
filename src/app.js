@@ -41,6 +41,7 @@ import { registerBillingRoutes } from './billing/index.js';
 import { inviteReturnTo, resolveInvitePagePreview } from './billing/seats.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
 import { notifyRouterKeySync, registerGatewayKeyRoutes } from './gateway/keys.js';
+import { registerPostHogPortal } from './integrations/posthog-portal.js';
 import { portalDestination, registerAdminPortals } from './integrations/admin-portals.js';
 import { registerRuntimeControlRoutes } from './integrations/runtime-controls.js';
 import { registerChannelPolicy } from './payments/channel-policy.js';
@@ -97,7 +98,7 @@ const mimeByExt = new Map([
   ['.woff2', 'font/woff2'],
 ]);
 export async function buildApp({
-  origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(),
+  origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(), postHog = null,
   deviceAppId = defaultDeviceAppId, nativeAppIds, paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
   routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
   routerAdminConfig = {}, apiRouterAdminConfig = {}, codeResendCooldownMs = 60_000, agentWikiConfig = null,
@@ -173,6 +174,9 @@ export async function buildApp({
   registerAdminPortals(app, auth, readUserSession, isPlatformOperator, {
     apiRouterPublicOrigin: apiRouterAdminConfig?.publicOrigin,
     apiRouterSsoSecret: apiRouterAdminConfig?.token || gatewayServiceToken,
+  });
+  registerPostHogPortal(app, {
+    config: postHog, origin, readUserSession, isPlatformOperator, byId: id => readSession(pool, id),
   });
   const portalOptions = {
     isPlatformOperator,
@@ -270,6 +274,7 @@ export async function buildApp({
   registerRuntimeControlRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, routerAdminConfig });
   registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, {
     region, currency, origin, issuer, clientId, clientSecret, operatorSubjects, lagoConfig, paymentConfig,
+    postHogUserId: postHog?.userId,
     routerAdminConfig, apiRouterAdminConfig, gatewayServiceToken, allowedGatewayVersions, fxRates,
   });
   registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOperator, {
