@@ -74,3 +74,32 @@ test('durable transitions, offline retries, no per-report auth calls, expiry and
   await c.refresh();
   assert.deepEqual((await summary()).instances, []);
 });
+
+test('a failed batch rolls back both state and outbox before replying to any sender', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { openStore } = await import('../src/monitoring/store.js');
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-rollback-'));
+  const path = join(dir, 'state.db');
+  const storage = openStore(path, randomBytes(32).toString('hex'));
+  const audit = new DatabaseSync(path);
+  t.after(async () => {
+    audit.close();
+    storage.close();
+    await rm(dir, { recursive: true });
+  });
+  const appId = randomUUID();
+  const apps = new Map([[appId, 'Example']]);
+  const report = version => ({
+    grant: { appId, source: 'backend' }, now: Date.now(),
+    body: { installationId: randomUUID(), platform: 'server', version, fault: null },
+  });
+  audit.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON outbox
+    WHEN (SELECT count(*) FROM outbox) > 0 BEGIN SELECT RAISE(ABORT,'test'); END;`);
+  const batch = [report('1.0'), report('2.0')];
+  assert.throws(() => storage.recordBatch(batch));
+  assert.equal(storage.summary(apps, Date.now()).instances.length, 0);
+  assert.equal(storage.queued(), 0);
+  audit.exec('DROP TRIGGER fail_second');
+  assert.deepEqual(storage.recordBatch(batch), [204, 204]);
+  assert.equal(storage.queued(), 2);
+});

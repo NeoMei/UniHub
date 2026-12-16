@@ -56,26 +56,33 @@ export function openStore(path, key) {
     const versionChanged = !!last && last.version !== version;
     const changed = !last || reconnected || versionChanged || last.fault !== fault || last.platform !== platform;
     if (changed && pending.get(appId).n >= 10000) return 429;
+    write.run(appId, instance, source, platform, version, fault, now, now);
+    if (changed) {
+      enqueue.run(randomUUID(), appId, now, JSON.stringify({
+        event: 'instance_status', timestamp: new Date(now).toISOString(),
+        properties: {
+          distinct_id: instance, app_id: appId, source, platform, app_version: version,
+          first_seen: !last, reconnected, version_changed: versionChanged,
+          recovered: !!last?.fault && fault === null, fault, has_fault: fault !== null,
+          $process_person_profile: false, $geoip_disable: true,
+        },
+      }));
+    }
+    return 204;
+  }
+
+  // Resolve HTTP requests only after FULL synchronous commit. Repeated
+  // installations in a burst see earlier writes in the same transaction.
+  function recordBatch(items) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      write.run(appId, instance, source, platform, version, fault, now, now);
-      if (changed) {
-        enqueue.run(randomUUID(), appId, now, JSON.stringify({
-          event: 'instance_status', timestamp: new Date(now).toISOString(),
-          properties: {
-            distinct_id: instance, app_id: appId, source, platform, app_version: version,
-            first_seen: !last, reconnected, version_changed: versionChanged,
-            recovered: !!last?.fault && fault === null, fault, has_fault: fault !== null,
-            $process_person_profile: false, $geoip_disable: true,
-          },
-        }));
-      }
+      const statuses = items.map(({ grant, body, now }) => record(grant, body, now));
       db.exec('COMMIT');
+      return statuses;
     } catch (error) {
       if (db.isTransaction) db.exec('ROLLBACK');
       throw error;
     }
-    return 204;
   }
 
   function summary(apps, now) {
@@ -91,7 +98,7 @@ export function openStore(path, key) {
   }
 
   return {
-    record, summary,
+    recordBatch, summary,
     queued: () => backlog.get().n,
     batch: apps => batch.all(JSON.stringify([...apps.keys()])).map(r => ({ uuid: r.id, ...JSON.parse(r.payload) })),
     acknowledge: events => ack.run(JSON.stringify(events.map(e => e.uuid))),

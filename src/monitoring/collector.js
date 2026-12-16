@@ -111,6 +111,43 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
     return batch.length;
   }
 
+  // Group concurrent reports without ever acknowledging uncommitted data.
+  // The limit bounds memory and latency even if the local disk is saturated.
+  const writes = [];
+  let scheduled = false;
+  function flush() {
+    const items = writes.splice(0, 64);
+    const now = clock();
+    const valid = [];
+    for (const item of items) {
+      if (!fresh()) item.resolve(503);
+      else if (!current.refs.has(item.grant.ref) || !current.apps.has(item.grant.appId) ||
+          item.grant.expires <= now) item.resolve(401);
+      else valid.push(item);
+    }
+    if (valid.length) {
+      try {
+        const results = store.recordBatch(valid);
+        valid.forEach((item, index) => item.resolve(results[index]));
+      } catch {
+        for (const item of valid) item.resolve(503);
+        console.error('Monitoring transaction failed');
+      }
+    }
+    if (writes.length) setImmediate(flush);
+    else scheduled = false;
+  }
+  function persist(grant, body, now) {
+    if (writes.length >= 512) return 429;
+    return new Promise(resolve => {
+      writes.push({ grant, body, now, resolve });
+      if (!scheduled) {
+        scheduled = true;
+        setTimeout(flush, 5);
+      }
+    });
+  }
+
   const unavailable = reply => reply.header('retry-after', '30').code(503).send({ error: 'monitoring_unavailable' });
   app.addHook('onRequest', async (_req, reply) => { reply.header('cache-control', 'no-store'); });
   app.setErrorHandler((error, req, reply) => {
@@ -131,7 +168,8 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
       if ((grant.subject && !allowed(grant.subject, 12, now)) || !allowed(grant.appId, 2000, now)) {
         return reply.header('retry-after', '60').code(429).send();
       }
-      const status = store.record(grant, req.body, now);
+      const status = await persist(grant, req.body, now);
+      if (status === 503) return unavailable(reply);
       if (status === 429) reply.header('retry-after', '60');
       return reply.code(status).send();
     });
