@@ -222,6 +222,17 @@ async function fulfillOrder(connection, orderId) {
     ]);
     subscriptionId = subscription.id;
     expiresAt = subscription.grant_expires_at;
+    // In-app enterprise checkout (/api/device/checkout): auto-assign 1 seat to the purchasing paid member
+    // so the buyer can immediately use the app they just paid for (still reassignable in UniHub console).
+    if (order.device_checkout_key && order.quantity >= 1) {
+      await connection.query(`
+        INSERT INTO enterprise_app_seats (account_id, app_id, subscription_id, user_id, assigned_by)
+        SELECT a.id, $2, $3, m.user_id, m.user_id
+        FROM accounts a
+        JOIN enterprise_members m ON m.account_id = a.id AND m.user_id = $4
+        WHERE a.id = $1 AND a.kind = 'enterprise' AND m.access_tier = 'paid'
+        ON CONFLICT DO NOTHING`, [order.account_id, order.app_id, subscriptionId, order.buyer_user_id]);
+    }
     await insertCreditBatch(connection, {
       accountId: order.account_id, appId: order.app_id, sourceType: 'plan_base',
       sourceOrderId: order.id, subscriptionId, grantCycleIndex: 0,
