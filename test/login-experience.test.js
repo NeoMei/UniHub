@@ -720,10 +720,10 @@ test('支持邮箱/手机验证码注册、验证码登录、找回密码及安�
     payload: { csrf: verifyCsrf, code: '123456', password: 'correct-password', confirmPassword: 'correct-password' },
   });
   assert.equal(step3.statusCode, 200);
-  assert.match(step3.body, /action="\/auth\/register\/bind\/send"/);
-  assert.match(step3.body, /action="\/auth\/register\/bind\/skip"/);
+  assert.match(step3.body, /action="\/register\/bind\/send"/);
+  assert.match(step3.body, /action="\/register\/bind\/skip"/);
   const verifiedReg = await env.app.inject({
-    method: 'POST', url: '/auth/register/bind/skip', cookies: verifyCookies,
+    method: 'POST', url: '/register/bind/skip', cookies: verifyCookies,
     headers: { origin: env.origin.origin },
     payload: { csrf: extractCsrf(step3.body) },
   });

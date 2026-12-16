@@ -203,6 +203,41 @@ test('SSR renders /console/profile with avatar editor, display name form, and he
   assert.match(unboundEmailHtml, /绑定邮箱/);
   assert.match(unboundEmailHtml, /未绑定/);
   assert.match(unboundEmailHtml, /更换手机号/);
+
+  const overviewUnboundHtml = renderPage({
+    session: {
+      user: { id: 'u-2', name: '138****8000', email: '', phone: '8613800138000' },
+      profile: { avatarAvailable: false, version: '1' },
+      activeAccountId: 'acc-2',
+      activeAccount: { id: 'acc-2', kind: 'personal', name: '个人账户', role: null },
+      accounts: [{ id: 'acc-2', kind: 'personal', name: '个人账户', role: null }],
+      region: 'cn',
+      currency: 'CNY',
+      csrf: 'csrf-2',
+    },
+    publicApps: [],
+    regionInfo: { region: 'cn', currency: 'CNY' },
+  }, new URL('/console', 'https://unihub.quukk.com'));
+  assert.match(overviewUnboundHtml, /去绑定邮箱/);
+  assert.match(overviewUnboundHtml, /href="\/console\/profile\?bind=email"/);
+
+  const securityHtml = renderPage({
+    session: {
+      user: { id: 'u-2', name: '138****8000', email: '', phone: '8613800138000' },
+      profile: { avatarAvailable: false, version: '1' },
+      activeAccountId: 'acc-2',
+      activeAccount: { id: 'acc-2', kind: 'personal', name: '个人账户', role: null },
+      accounts: [{ id: 'acc-2', kind: 'personal', name: '个人账户', role: null }],
+      region: 'cn',
+      currency: 'CNY',
+      csrf: 'csrf-2',
+    },
+    publicApps: [],
+    regionInfo: { region: 'cn', currency: 'CNY' },
+  }, new URL('/console/security', 'https://unihub.quukk.com'));
+  assert.match(securityHtml, /邮箱与手机号绑定/);
+  assert.match(securityHtml, /href="\/console\/profile\?bind=email"/);
+  assert.match(securityHtml, /href="\/console\/profile\?bind=phone"/);
 });
 
 test('device profile reports canEditProfile and supports deleting avatar when sharing is granted', async (t) => {

@@ -602,11 +602,11 @@ export function renderSecondaryBindForm({
   registered = false,
   conflictLoginUrl = '',
   region = 'cn',
-  sendAction = '/auth/register/bind/send',
-  resendAction = '/auth/register/bind/resend',
-  confirmAction = '/auth/register/bind/confirm',
-  changeAction = '/auth/register/bind/change',
-  skipAction = '/auth/register/bind/skip',
+  sendAction = '/register/bind/send',
+  resendAction = '/register/bind/resend',
+  confirmAction = '/register/bind/confirm',
+  changeAction = '/register/bind/change',
+  skipAction = '/register/bind/skip',
   loginUrl = '/login',
 }, message = '', notice = '') {
   const primaryLabel = primaryIdentifierType === 'phone' ? '手机号' : '邮箱';
@@ -631,8 +631,8 @@ ${notice ? `<p role="status">${escape(notice)}</p>` : ''}${message ? `<p role="a
 
   const heading = secondaryCodeSent ? `验证并绑定${secondaryLabel}` : `绑定${secondaryLabel}（可选）`;
   const subtitle = secondaryCodeSent
-    ? `验证通过后将同时绑定该${secondaryLabel}并完成账号注册。`
-    : `同时绑定常用${secondaryLabel}后，日后使用邮箱或手机号均可登录同一账号，避免重复注册两个账号。`;
+    ? `验证通过后将同时绑定该${secondaryLabel}并完成账号注册，也可随时跳过。`
+    : `同时绑定常用${secondaryLabel}后，日后使用邮箱或手机号均可登录同一账号；也可暂不绑定，注册后随时在「个人资料」中补绑。`;
   const stepsHtml = renderRegisterSteps(3, {
     identifierType: primaryIdentifierType,
     secondaryIdentifierType,

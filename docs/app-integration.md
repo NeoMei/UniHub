@@ -765,9 +765,21 @@ UniHub 维护跨应用的统一用户显示名、头像以及同一账号下的�
 | `DELETE /api/device/profile/avatar` | 清除头像（需 `shareProfile` 权限）。 |
 | `GET /api/device/profile/contact/options` | 返回 `{ email: { value, bound }, phone: { value, masked, bound }, verificationMethods, currentEmail, currentPhoneMasked, canEditProfile }`。 |
 | `POST /api/device/profile/contact/verify-identity/send-code` | 第 1 步（可选）：提交 `{"channel": "email" \| "phone", "flowId"?: "..."}` 向当前已绑定渠道下发身份核验验证码（需 `shareProfile` 权限，60 秒重发冷却）。 |
-| `POST /api/device/profile/contact/verify-identity` | 第 1 步：提交 `{"method": "password", "password": "..."}` 或 `{"method": "code", "flowId": "...", "code": "123456"}`（若触发两步验证返回 `status: "mfa_required"`，再提交 `{"method": "mfa", "flowId", "factor", "code"}`），通过后返回 `{ status: "identity_verified", flowId }`。 |
-| `POST /api/device/profile/contact/bind/send-code` | 第 2 步：提交 `{"flowId": "...", "identifierType": "email" \| "phone", "identifier": "..."}` 向新邮箱/手机号发送验证码；若已被其他账号注册返回 `409 identifier_already_in_use`。 |
-| `POST /api/device/profile/contact/bind/confirm` | 第 2 步确认：提交 `{"flowId": "...", "code": "123456"}`，校验成功后将新邮箱或手机号绑定至当前同一账号并返回最新用户资料。 |
+| `POST /api/device/profile/contact/verify-identity` | 第 1 步：提交 `{"method": "password", "password": "..."}` 或 `{"method": "code", "flowId": "...", "code": "123456"}`（若触发两步验证返回 `status: "mfa_required"`，再提交 `{"method": "mfa", "flowId", "factor", "code"}`），通过后返回 `{ status: "identity_verified", flowId, expiresAt }`（10 分钟有效）。 |
+| `POST /api/device/profile/contact/bind/send-code` | 第 2 步：提交 `{"flowId": "...", "identifierType": "email" \| "phone", "identifier": "..."}` 向新邮箱/手机号发送验证码；若已被其他账号注册返回 `409 identifier_already_in_use`（同一目标 60 秒冷却、更换目标 10 秒冷却）。 |
+| `POST /api/device/profile/contact/bind/confirm` | 第 2 步确认：提交 `{"flowId": "...", "code": "123456"}`，校验成功后将新邮箱或手机号绑定至当前同一账号并返回最新用户资料（含 `canEditProfile: true`）。 |
+
+**客户端调用要点与错误恢复**：
+- **与注册期互绑的区别**：注册期可选绑定（第 5.1 节 `/api/device/native/register/bind/*`）发生在**建号前**、无需 Bearer Token；本节 `/api/device/profile/contact/*` 用于**已登录后**在应用个人资料/账号设置页补绑或换绑邮箱与手机号，需携带 `Authorization: Bearer <accessToken>` 且授权时已勾选 `shareProfile: true`。
+- **常见错误码处理**：
+  - `401 identity_verification_expired` / `401 oidc_token_expired` / `409 flow_expired`：第 1 步身份核验已超时或凭证失效，客户端应重置回第 1 步重新核验本人身份（密码或原邮箱/手机验证码）。
+  - `403 profile_sharing_required`：当前设备令牌未开启 `shareProfile` 资料共享权限，不可修改联系方式。
+  - `409 identifier_already_in_use`：新邮箱或手机号已被其他 UniHub 账号绑定，提示用户更换号码或直接登录原账号（`flowId` 仍保持在已核验状态，可直接重发其他新号码的验证码）。
+  - `409 identifier_unchanged`：输入与当前账号已绑定邮箱/手机号一致。
+  - `422 invalid_credentials` / `422 invalid_verification_code` / `422 verification_code_expired` / `422 invalid_identifier`：表单行内展示 `message` 供用户修改重试。
+  - `429 rate_limited`：响应附带 `retry_after`（秒）与 `Retry-After` 头，按倒计时限制重发。
+  - `503 contact_binding_unavailable`：服务端 Logto Account API 未开启，引导用户联系管理员。
+- **Web 门户深链**：若应用选择跳转至 UniHub 门户完成绑定，可直接打开 `/console/profile?bind=email` 或 `/console/profile?bind=phone` 自动展开对应绑定面板。
 
 ---
 

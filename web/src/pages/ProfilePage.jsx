@@ -17,6 +17,7 @@ const PROFILE_ERRORS = {
   identifier_already_in_use: '该邮箱或手机号已被其他账号使用，无法绑定到当前账号。',
   identifier_unchanged: '输入的新号码与当前已绑定信息相同。',
   identity_verification_expired: '当前身份验证已超时，请重新完成第 1 步身份验证。',
+  oidc_token_expired: '当前认证凭证已过期，请重新完成第 1 步身份验证。',
   flow_expired: '当前验证流程已过期，请重新开始绑定。',
   rate_limited: '验证码发送或尝试过于频繁，请稍后再试。',
   contact_binding_unavailable: '认证服务尚未开启账号绑定权限，请联系管理员。',
@@ -135,7 +136,31 @@ const METHOD_LABELS = {
   phone_code: '原手机验证码',
 };
 
-export function ProfilePage({ session, onNavigate, onRefreshSession }) {
+const WEBMAIL_DOMAINS = {
+  'gmail.com': { name: 'Gmail', url: 'https://mail.google.com' },
+  'googlemail.com': { name: 'Gmail', url: 'https://mail.google.com' },
+  'qq.com': { name: 'QQ 邮箱', url: 'https://mail.qq.com' },
+  'foxmail.com': { name: 'QQ 邮箱', url: 'https://mail.qq.com' },
+  '163.com': { name: '163 邮箱', url: 'https://mail.163.com' },
+  '126.com': { name: '126 邮箱', url: 'https://mail.126.com' },
+  'yeah.net': { name: 'Yeah 邮箱', url: 'https://mail.yeah.net' },
+  'outlook.com': { name: 'Outlook', url: 'https://outlook.live.com' },
+  'hotmail.com': { name: 'Outlook', url: 'https://outlook.live.com' },
+  'live.com': { name: 'Outlook', url: 'https://outlook.live.com' },
+  'icloud.com': { name: 'iCloud', url: 'https://www.icloud.com/mail' },
+  'me.com': { name: 'iCloud', url: 'https://www.icloud.com/mail' },
+  'feishu.cn': { name: '飞书邮箱', url: 'https://mail.feishu.cn' },
+  'aliyun.com': { name: '阿里邮箱', url: 'https://mail.aliyun.com' },
+};
+
+function resolveWebmailShortcut(email) {
+  if (typeof email !== 'string') return null;
+  const at = email.lastIndexOf('@');
+  if (at < 0) return null;
+  return WEBMAIL_DOMAINS[email.slice(at + 1).trim().toLowerCase()] ?? null;
+}
+
+export function ProfilePage({ session, locationSearch = '', onNavigate, onRefreshSession }) {
   const [profile, setProfile] = useState(() => initialProfileFromSession(session));
   const [displayName, setDisplayName] = useState(() => session?.user?.name ?? '');
   const [loading, setLoading] = useState(false);
@@ -178,9 +203,23 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
     }
   }
 
+  const autoOpenedBindRef = useRef('');
+
   useEffect(() => {
     refreshProfile().catch(() => {});
   }, [session?.user?.id]);
+
+  useEffect(() => {
+    const requestedBind = new URLSearchParams(locationSearch || '').get('bind');
+    if (requestedBind !== 'email' && requestedBind !== 'phone') {
+      autoOpenedBindRef.current = '';
+      return;
+    }
+    const key = `${session?.user?.id ?? ''}:${requestedBind}`;
+    if (autoOpenedBindRef.current === key) return;
+    autoOpenedBindRef.current = key;
+    openBindingPanel(requestedBind).catch(() => {});
+  }, [locationSearch, session?.user?.id]);
 
   useEffect(() => {
     if (identityCooldown <= 0 && targetCooldown <= 0) return undefined;
@@ -357,7 +396,7 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
       setTargetCooldown(Number(res.data.resendAfter) || 60);
       setBindingNotice(`验证码已发送至 ${res.data.identifier}，输入验证码后即可完成绑定。`);
     } catch (err) {
-      if (err?.code === 'identity_verification_expired' || err?.code === 'flow_expired') {
+      if (err?.code === 'identity_verification_expired' || err?.code === 'oidc_token_expired' || err?.code === 'flow_expired') {
         setBindingStep('verify_identity');
         setFlowId('');
         setTargetCodeSent(false);
@@ -389,7 +428,7 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
       setError('');
       setNotice(`${label}已成功绑定至当前账号，现在您可以使用已绑定的邮箱或手机号登录同一账号。`);
     } catch (err) {
-      if (err?.code === 'identity_verification_expired' || err?.code === 'flow_expired') {
+      if (err?.code === 'identity_verification_expired' || err?.code === 'oidc_token_expired' || err?.code === 'flow_expired') {
         setBindingStep('verify_identity');
         setFlowId('');
         setTargetCodeSent(false);
@@ -585,8 +624,11 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
                   <dt className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[#142B35]/60">
                     <Mail className="h-3.5 w-3.5 shrink-0 text-[#087F8C]" />
                     绑定邮箱
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${profile.email ? 'bg-[#35C4A3]/15 text-[#066973]' : 'bg-amber-50 text-amber-700'}`}>
+                      {profile.email ? '已绑定' : '未绑定'}
+                    </span>
                   </dt>
-                  <dd className="font-medium text-[#142B35] break-all">{profile.email || '未绑定'}</dd>
+                  <dd className="font-medium text-[#142B35] break-all">{profile.email || '未绑定（绑定后支持邮箱登录与找回密码）'}</dd>
                 </div>
                 <button
                   type="button"
@@ -604,8 +646,11 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
                   <dt className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[#142B35]/60">
                     <Smartphone className="h-3.5 w-3.5 shrink-0 text-[#087F8C]" />
                     绑定手机号
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${maskedPhone ? 'bg-[#35C4A3]/15 text-[#066973]' : 'bg-amber-50 text-amber-700'}`}>
+                      {maskedPhone ? '已绑定' : '未绑定'}
+                    </span>
                   </dt>
-                  <dd className="font-medium text-[#142B35] break-all">{maskedPhone || '未绑定'}</dd>
+                  <dd className="font-medium text-[#142B35] break-all">{maskedPhone || '未绑定（绑定后支持短信验证码登录与找回密码）'}</dd>
                 </div>
                 <button
                   type="button"
@@ -655,8 +700,24 @@ export function ProfilePage({ session, onNavigate, onRefreshSession }) {
               </div>
 
               {bindingNotice && (
-                <div role="status" className="rounded-xl border border-[#35C4A3]/40 bg-[#35C4A3]/15 px-3.5 py-2.5 text-xs text-[#142B35]">
-                  {bindingNotice}
+                <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#35C4A3]/40 bg-[#35C4A3]/15 px-3.5 py-2.5 text-xs text-[#142B35]">
+                  <span>{bindingNotice}</span>
+                  {(() => {
+                    const mailTarget = bindingStep === 'bind_target' && bindingType === 'email' && targetCodeSent
+                      ? targetInput
+                      : (bindingStep === 'verify_identity' && identityMethod === 'email_code' && identityCodeSent ? profile.email : '');
+                    const webmail = resolveWebmailShortcut(mailTarget);
+                    return webmail ? (
+                      <a
+                        href={webmail.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 font-semibold text-[#087F8C] underline hover:text-[#066973]"
+                      >
+                        去 {webmail.name} 查收 ↗
+                      </a>
+                    ) : null;
+                  })()}
                 </div>
               )}
               {bindingError && (

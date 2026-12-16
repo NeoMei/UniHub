@@ -724,13 +724,13 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   });
   assert.equal(toSecondaryBind.statusCode, 200);
   assert.match(toSecondaryBind.body, /绑定手机号（可选）/);
-  assert.match(toSecondaryBind.body, /action="\/auth\/register\/bind\/send"/);
-  assert.match(toSecondaryBind.body, /action="\/auth\/register\/bind\/skip"/);
+  assert.match(toSecondaryBind.body, /action="\/register\/bind\/send"/);
+  assert.match(toSecondaryBind.body, /action="\/register\/bind\/skip"/);
   assert.equal(identified, false);
 
   failNextSubmit = true;
   const interrupted = await app.inject({
-    method: 'POST', url: '/auth/register/bind/skip', cookies: cookieOf(sendRes),
+    method: 'POST', url: '/register/bind/skip', cookies: cookieOf(sendRes),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(toSecondaryBind) },
   });
@@ -739,7 +739,7 @@ test('Fastify 全路由端到端：确认密码、邮箱验证码注册、找回
   assert.match(interrupted.body, /注册密码已保存/);
   assert.doesNotMatch(interrupted.body, /name="password"|name="confirmPassword"/);
   const goodEmailReg = await app.inject({
-    method: 'POST', url: '/auth/register/bind/skip', cookies: cookieOf(sendRes),
+    method: 'POST', url: '/register/bind/skip', cookies: cookieOf(sendRes),
     headers: { origin: origin.origin }, payload: { csrf: csrfOf(interrupted) },
   });
   assert.equal(goodEmailReg.statusCode, 303);
@@ -1058,12 +1058,14 @@ test('门户 Web 注册全流程：手机注册可选绑邮箱、邮箱注册可
   });
   assert.equal(step3.statusCode, 200);
   assert.match(step3.body, /绑定邮箱（可选）/);
+  assert.match(step3.body, /action="\/register\/bind\/send"/);
+  assert.match(step3.body, /action="\/register\/bind\/skip"/);
   assert.equal(createdUsers.length, 0, 'account must NOT be created before optional bind or skip');
 
-  // Local DB conflict blocks before sending any code
+  // Local DB conflict blocks before sending any code (canonical /register/bind/* route)
   const seqBeforeLocalConflict = codeSeq;
   const localConflict = await app.inject({
-    method: 'POST', url: '/auth/register/bind/send', cookies: cookieOf(sendPhone),
+    method: 'POST', url: '/register/bind/send', cookies: cookieOf(sendPhone),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(step3), identifier: 'local-taken@example.com' },
   });
@@ -1075,13 +1077,13 @@ test('门户 Web 注册全流程：手机注册可选绑邮箱、邮箱注册可
 
   // Logto-side conflict on confirm does NOT create an orphan phone-only account!
   const sendLogtoTaken = await app.inject({
-    method: 'POST', url: '/auth/register/bind/send', cookies: cookieOf(sendPhone),
+    method: 'POST', url: '/register/bind/send', cookies: cookieOf(sendPhone),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(step3), identifier: 'logto-taken@example.com' },
   });
   assert.equal(sendLogtoTaken.statusCode, 200);
   const confirmLogtoTaken = await app.inject({
-    method: 'POST', url: '/auth/register/bind/confirm', cookies: cookieOf(sendPhone),
+    method: 'POST', url: '/register/bind/confirm', cookies: cookieOf(sendPhone),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(sendLogtoTaken), code: '123456' },
   });
@@ -1091,7 +1093,7 @@ test('门户 Web 注册全流程：手机注册可选绑邮箱、邮箱注册可
 
   // Enter a fresh email -> send -> cooldown -> wrong code -> correct code -> both phone & email saved on one user!
   const sendFreshEmail = await app.inject({
-    method: 'POST', url: '/auth/register/bind/send', cookies: cookieOf(sendPhone),
+    method: 'POST', url: '/register/bind/send', cookies: cookieOf(sendPhone),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(confirmLogtoTaken), identifier: 'fresh@example.com' },
   });
@@ -1099,14 +1101,14 @@ test('门户 Web 注册全流程：手机注册可选绑邮箱、邮箱注册可
   assert.match(sendFreshEmail.body, /验证并绑定邮箱/);
 
   const resendEarly = await app.inject({
-    method: 'POST', url: '/auth/register/bind/resend', cookies: cookieOf(sendPhone),
+    method: 'POST', url: '/register/bind/resend', cookies: cookieOf(sendPhone),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(sendFreshEmail) },
   });
   assert.equal(resendEarly.statusCode, 429);
 
   const wrongSecCode = await app.inject({
-    method: 'POST', url: '/auth/register/bind/confirm', cookies: cookieOf(sendPhone),
+    method: 'POST', url: '/register/bind/confirm', cookies: cookieOf(sendPhone),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(sendFreshEmail), code: '000000' },
   });
@@ -1114,7 +1116,7 @@ test('门户 Web 注册全流程：手机注册可选绑邮箱、邮箱注册可
   assert.match(wrongSecCode.body, /验证码不正确/);
 
   const confirmed = await app.inject({
-    method: 'POST', url: '/auth/register/bind/confirm', cookies: cookieOf(sendPhone),
+    method: 'POST', url: '/register/bind/confirm', cookies: cookieOf(sendPhone),
     headers: { origin: origin.origin },
     payload: { csrf: csrfOf(sendFreshEmail), code: '123456' },
   });
@@ -1131,7 +1133,7 @@ test('门户 Web 注册全流程：手机注册可选绑邮箱、邮箱注册可
   assert.equal(me1.json().user.phone, '8613800138001');
   assert.equal(me1.json().user.email, 'fresh@example.com');
 
-  // Flow 2: Email registration -> optional bind Phone -> both email & phone saved on one user!
+  // Flow 2: Email registration -> optional bind Phone (using legacy /auth/register/bind/* alias to verify compatibility)
   const regEmail = await app.inject('/register?method=email');
   const sendEmail = await app.inject({
     method: 'POST', url: '/auth/code/send', cookies: cookieOf(regEmail),
@@ -1162,4 +1164,65 @@ test('门户 Web 注册全流程：手机注册可选绑邮箱、邮箱注册可
   const me2 = await app.inject({ url: '/api/session', cookies: cookieOf(cb2) });
   assert.equal(me2.json().user.email, 'bob@example.com');
   assert.equal(me2.json().user.phone, '8613900139002');
+
+  // Flow 3: Phone registration -> skip optional email binding via canonical /register/bind/skip -> phone-only account created!
+  const regPhoneSkip = await app.inject('/register?method=phone');
+  const sendPhoneSkip = await app.inject({
+    method: 'POST', url: '/auth/code/send', cookies: cookieOf(regPhoneSkip),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(regPhoneSkip), intent: 'register', identifierType: 'phone', identifier: '13700137003' },
+  });
+  const step3Skip = await app.inject({
+    method: 'POST', url: '/auth/code/verify', cookies: cookieOf(sendPhoneSkip),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(sendPhoneSkip), code: '123456', password: 'StrongPassword9!', confirmPassword: 'StrongPassword9!' },
+  });
+  assert.equal(step3Skip.statusCode, 200);
+  assert.match(step3Skip.body, /暂不绑定，直接完成注册/);
+
+  const skipped = await app.inject({
+    method: 'POST', url: '/register/bind/skip', cookies: cookieOf(sendPhoneSkip),
+    headers: { origin: origin.origin },
+    payload: { csrf: csrfOf(step3Skip) },
+  });
+  assert.equal(skipped.statusCode, 303);
+  assert.match(skipped.headers.location, /^\/auth\/callback\?/);
+  assert.equal(createdUsers.length, 3);
+  assert.equal(createdUsers[2].phone, '8613700137003');
+  assert.equal(createdUsers[2].email, undefined);
+
+  const cb3 = await app.inject({ url: skipped.headers.location, cookies: cookieOf(skipped) });
+  assert.equal(cb3.statusCode, 303);
+  const me3 = await app.inject({ url: '/api/session', cookies: cookieOf(cb3) });
+  assert.equal(me3.statusCode, 200);
+  assert.equal(me3.json().user.phone, '8613700137003');
+  assert.equal(me3.json().user.email, '');
+});
+
+test('Nginx admin-portals config proxies all UniHub /auth/* routes ahead of operator gate', async () => {
+  const commonConf = await readFile(new URL('../integrations/admin-portals/common.conf', import.meta.url), 'utf8');
+  const logtoLocations = await readFile(new URL('../integrations/admin-portals/logto/locations.conf', import.meta.url), 'utf8');
+  const operatorGateIndex = logtoLocations.indexOf('location ^~ /auth/');
+  assert.ok(operatorGateIndex > 0, 'locations.conf must contain operator gate location ^~ /auth/');
+
+  const publicAuthRoutes = [
+    '/auth/callback',
+    '/auth/code/send',
+    '/auth/code/resend',
+    '/auth/code/verify',
+    '/auth/register/bind/send',
+    '/auth/register/bind/resend',
+    '/auth/register/bind/change',
+    '/auth/register/bind/confirm',
+    '/auth/register/bind/skip',
+  ];
+  for (const route of publicAuthRoutes) {
+    const exactRule = `location = ${route} {`;
+    const inCommon = commonConf.includes(exactRule);
+    const idxInLogto = logtoLocations.indexOf(exactRule);
+    assert.ok(
+      inCommon || (idxInLogto >= 0 && idxInLogto < operatorGateIndex),
+      `${route} must have an explicit Nginx location rule before location ^~ /auth/`,
+    );
+  }
 });

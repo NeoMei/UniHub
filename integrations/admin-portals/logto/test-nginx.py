@@ -109,8 +109,11 @@ http {
         assert get('/auth/callback?code=fixture')[:2] == (200, b'UniHub')
         assert get('/authentic')[0] == 404
         assert not seen
-        for action in ('send', 'resend', 'verify'):
-            path = '/auth/code/' + action
+        for path in (
+            '/auth/code/send', '/auth/code/resend', '/auth/code/verify',
+            '/auth/register/bind/send', '/auth/register/bind/resend',
+            '/auth/register/bind/change', '/auth/register/bind/confirm', '/auth/register/bind/skip',
+        ):
             conn = HTTPConnection('127.0.0.1', port, timeout=4)
             try:
                 conn.request('POST', path, body='csrf=test', headers={

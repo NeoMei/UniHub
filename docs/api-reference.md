@@ -44,7 +44,7 @@
 | `POST` | `/auth/code/send` | 门户表单发送邮箱/短信验证码 |
 | `POST` | `/auth/code/resend` | 门户表单重发验证码（60 秒冷却） |
 | `POST` | `/auth/code/verify` | 门户表单校验验证码（登录/注册/重置密码；若同时启用邮箱与手机注册，主方式校验后进入第 3 步可选绑定） |
-| `POST` | `/auth/register/bind/send`、`/resend`、`/change`、`/confirm`、`/skip` | 注册第 3 步可选互绑（手机注册可绑邮箱、邮箱注册可绑手机；发送/重发/更换/验证绑定或跳过后原子建号，冲突拦截不建重复账号） |
+| `POST` | `/register/bind/send`、`/resend`、`/change`、`/confirm`、`/skip`（兼容别名 `/auth/register/bind/*`） | 注册第 3 步可选互绑（手机注册可绑邮箱、邮箱注册可绑手机；发送/重发/更换/验证绑定或跳过后原子建号，冲突拦截不建重复账号） |
 | `POST` | `/login/mfa` | 门户表单提交两步验证（`Totp` / `BackupCode`） |
 | `GET` | `/auth/callback` | UniHub 自身 Logto OIDC 回调地址 |
 | `POST` | `/logout` | 退出门户会话（同时失效关联设备授权） |

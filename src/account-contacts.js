@@ -225,7 +225,7 @@ async function readCurrentUserRow(pool, userId) {
   return {
     id: user.id,
     name: user.name ?? '',
-    email: (user.email ?? '').trim(),
+    email: (user.email ?? '').trim().toLowerCase(),
     phone: normalizeStoredPhone(user.phone ?? ''),
   };
 }
@@ -832,16 +832,41 @@ export function registerAccountContacts(app, pool, {
         step: 'bind_commit',
       });
     } catch (error) {
-      if (error instanceof ContactBindingError && error.error === 'identifier_already_in_use') {
-        await updateFlowRecord(pool, sessionKey, actor, body.flowId, {
-          mode: 'account_api',
-          stage: 'identity_verified',
-          stepUpRecordId: flow.stepUpRecordId ?? null,
-          oidcFreshVerified: Boolean(flow.oidcFreshVerified),
-          verifiedAt: flow.verifiedAt ?? Date.now(),
-        }).catch(() => {});
+      if (error instanceof ContactBindingError && error.extras?.tokenExpired) {
+        const refreshed = await resolveLiveToken(actor, { forceRefresh: true });
+        accessToken = refreshed.accessToken;
+        if (!accessToken) {
+          throw new ContactBindingError(401, 'identity_verification_expired', '登录认证令牌已过期，请重新验证当前账号身份。');
+        }
+        try {
+          await callLogto('POST', accountPath, accessToken, accountPayload, stepUpHeaders, {
+            targetType: flow.targetType,
+            step: 'bind_commit',
+          });
+        } catch (retryError) {
+          if (retryError instanceof ContactBindingError && retryError.error === 'identifier_already_in_use') {
+            await updateFlowRecord(pool, sessionKey, actor, body.flowId, {
+              mode: 'account_api',
+              stage: 'identity_verified',
+              stepUpRecordId: flow.stepUpRecordId ?? null,
+              oidcFreshVerified: Boolean(flow.oidcFreshVerified),
+              verifiedAt: flow.verifiedAt ?? Date.now(),
+            }).catch(() => {});
+          }
+          throw retryError;
+        }
+      } else {
+        if (error instanceof ContactBindingError && error.error === 'identifier_already_in_use') {
+          await updateFlowRecord(pool, sessionKey, actor, body.flowId, {
+            mode: 'account_api',
+            stage: 'identity_verified',
+            stepUpRecordId: flow.stepUpRecordId ?? null,
+            oidcFreshVerified: Boolean(flow.oidcFreshVerified),
+            verifiedAt: flow.verifiedAt ?? Date.now(),
+          }).catch(() => {});
+        }
+        throw error;
       }
-      throw error;
     }
 
     await transaction(pool, async db => {

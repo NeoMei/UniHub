@@ -726,3 +726,92 @@ test('expired or missing session OIDC token seamlessly refreshes via OIDC step-u
   assert.equal(bound.json().phone, '8613600136000');
   assert.equal(bound.json().email, 'alice@example.test');
 });
+
+test('lowercases stored mixed-case email during identity code verification and retries commit on token expiration', async (t) => {
+  const { issuer, state } = await startMockLogtoServer(t);
+  state.validTokens.set('tok-initial', {
+    sub: 'sub-mixed',
+    hasPassword: true,
+    primaryEmail: 'alice@example.test',
+    primaryPhone: null,
+  });
+  state.validTokens.set('tok-refreshed', {
+    sub: 'sub-mixed',
+    hasPassword: true,
+    primaryEmail: 'alice@example.test',
+    primaryPhone: null,
+  });
+
+  const sessionKey = randomBytes(32);
+  const userId = '33333333-3333-4333-8333-333333333333';
+  const sessionId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const sealedTokens = sealSessionOidcTokens(sessionKey, {
+    accessToken: 'tok-initial',
+    refreshToken: 'rt-mixed',
+    expiresAt: Date.now() + 3600_000,
+    username: '',
+  });
+  const pool = createMemoryContactPool({
+    users: [{ id: userId, name: 'Alice', email: 'Alice@Example.Test', phone: '' }],
+    sessions: [{
+      id: sessionId,
+      userId,
+      issuer: issuer.href,
+      subject: 'sub-mixed',
+      csrf: 'csrf-mixed',
+      encryptedOidcTokens: sealedTokens,
+    }],
+  });
+
+  let refreshCount = 0;
+  const app = Fastify({ logger: false });
+  const requirePortal = async (request) => {
+    const s = pool.sessions.get(sessionId);
+    request.auth = { id: s.id, userId: s.userId, issuer: s.issuer, subject: s.subject, csrf: s.csrf, encryptedOidcTokens: s.encryptedOidcTokens };
+  };
+  registerAccountContacts(app, pool, {
+    issuer,
+    callback: new URL('http://127.0.0.1:14000/auth/callback'),
+    sessionKey,
+    region: 'cn',
+    auth: { preHandler: requirePortal },
+    write: { preHandler: requirePortal },
+    refreshOidcToken: async (refreshToken) => {
+      assert.equal(refreshToken, 'rt-mixed');
+      refreshCount += 1;
+      return { accessToken: 'tok-refreshed', refreshToken: 'rt-mixed-2', expiresAt: Date.now() + 3600_000 };
+    },
+  });
+  t.after(() => app.close());
+
+  // Step 1: Send identity code -> must lowercase stored email so Logto recognizes existing primaryEmail
+  const sentIdentity = await app.inject({
+    method: 'POST', url: '/api/me/contact/verify-identity/send-code',
+    payload: { channel: 'email' },
+  });
+  assert.equal(sentIdentity.statusCode, 200);
+  assert.equal(sentIdentity.json().targetHint, 'alice@example.test');
+  const { flowId } = sentIdentity.json();
+
+  const verified = await app.inject({
+    method: 'POST', url: '/api/me/contact/verify-identity',
+    payload: { method: 'code', flowId, code: '888666' },
+  });
+  assert.equal(verified.statusCode, 200);
+
+  const sentTarget = await app.inject({
+    method: 'POST', url: '/api/me/contact/bind/send-code',
+    payload: { flowId, identifierType: 'phone', identifier: '13512345678' },
+  });
+  assert.equal(sentTarget.statusCode, 200);
+
+  // Expire initial token right before confirm -> confirmTargetBind must refresh & succeed
+  state.validTokens.delete('tok-initial');
+  const confirmed = await app.inject({
+    method: 'POST', url: '/api/me/contact/bind/confirm',
+    payload: { flowId, code: '888666' },
+  });
+  assert.equal(confirmed.statusCode, 200, confirmed.body);
+  assert.equal(confirmed.json().phone, '8613512345678');
+  assert.equal(refreshCount, 1);
+});

@@ -178,8 +178,8 @@ export default function App({ initialPage, location = window.location }) {
       if (route === '/console/orders') return <OrdersPage session={session} publicApps={publicApps} />;
       if (route === '/console/partner') return <PartnerConsolePage session={session} publicApps={publicApps} onNavigate={navigate} />;
       if (route === '/console/enterprise') return <EnterprisePage session={session} publicApps={publicApps} onRefreshSession={refreshSession} />;
-      if (route === '/console/profile') return <ProfilePage session={session} onNavigate={navigate} onRefreshSession={refreshSession} />;
-      if (route === '/console/security') return <SecurityPage session={session} />;
+      if (route === '/console/profile') return <ProfilePage session={session} locationSearch={locationSearch} onNavigate={navigate} onRefreshSession={refreshSession} />;
+      if (route === '/console/security') return <SecurityPage session={session} onNavigate={navigate} />;
       return <ConsoleOverview key={session.activeAccountId} session={session} onNavigate={navigate} />;
     })();
     return (
