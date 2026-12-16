@@ -1,3 +1,4 @@
+import { readMonitoringConfig } from './integrations/app-monitoring.js';
 import { readPostHogConfig } from './integrations/posthog-portal.js';
 import { isUuid } from './uuid.js';
 
@@ -174,6 +175,7 @@ export function readConfig(env) {
     currency,
     operatorSubjects: new Set(subjects),
     postHog: readPostHogConfig(env),
+    appMonitoring: readMonitoringConfig(env),
     gatewayServiceToken: env.UNIHUB_GATEWAY_SERVICE_TOKEN ?? '',
     allowedGatewayVersions: new Set(allowedVersionsList),
     fxRates,

@@ -1,4 +1,5 @@
 import './integrations/lago.js';
+import { deliverMonitoring } from './integrations/app-monitoring.js';
 import { settleMaturedAffiliateCommissions } from './affiliates/ledger.js';
 import { readLagoEnabled } from './integrations/runtime-controls.js';
 import { expireCreditBatches } from './billing/credits.js';
@@ -20,6 +21,7 @@ export function startBackgroundWorkers(pool, {
   lagoConfig = {},
   paymentConfig = {},
   workerConfig = {},
+  appMonitoring = null,
   logger = console,
 }) {
   const inFlight = new Set();
@@ -70,6 +72,7 @@ export function startBackgroundWorkers(pool, {
   };
 
   if (workerConfig.enabled !== false) {
+    if (appMonitoring) schedule('monitoring', 10_000, () => deliverMonitoring(pool, appMonitoring));
     schedule('outbox', workerConfig.outboxIntervalMs ?? 5000, jobs.outbox);
     schedule('refunds', workerConfig.refundIntervalMs ?? 5000, jobs.refunds);
     schedule('holdReconcile', workerConfig.holdReconcileIntervalMs ?? 30_000, jobs.holdReconcile);

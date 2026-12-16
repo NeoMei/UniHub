@@ -16,7 +16,9 @@ const paymentsPath = '/admin/integrations/payments';
 const unavailable = '数据不可用';
 const channelNames = { wechat: '微信支付 v3', alipay: '支付宝', stripe: 'Stripe' };
 
+const monitoringUrl = '/api/admin/integrations/monitoring';
 const readContracts = {
+  [monitoringUrl]: data => Array.isArray(data.applications) && Array.isArray(data.instances) && Number.isInteger(data.pending),
   [overviewUrl]: data => Number.isInteger(data.appsCount) && Number.isInteger(data.reconcilingHoldsCount)
     && Number.isInteger(data.enabledAppsCount) && Number.isInteger(data.activeCommerceVersionsCount)
     && Number.isInteger(data.pendingLagoCount) && Number.isInteger(data.failedLagoSyncsCount),
@@ -397,6 +399,34 @@ function PortalLink({ href, children }) {
   return <a className="admin-action" href={href} target="_blank" rel="noopener noreferrer">{children} ↗</a>;
 }
 
+function Monitoring() {
+  const resource = useRead(monitoringUrl);
+  const { data } = resource;
+  const [filter, setFilter] = useState('');
+  const [limit, setLimit] = useState(30);
+  const rows = data?.instances.filter(row => !filter || row.appId === filter) ?? [];
+  return <ReadState resource={resource} title="终端状态">{data && <>
+    <div className="ops-row"><div><strong>应用上报</strong>
+      <small>最近 15 分钟内有上报计为活跃。状态保留 90 天，异常取最后一次上报值。</small></div>
+      <button className="admin-action" type="button" onClick={resource.reload}>刷新</button></div>
+    <div className="ops-actions ops-pad">
+      <select aria-label="按应用筛选终端" value={filter} onChange={e => { setFilter(e.target.value); setLimit(30); }}>
+        <option value="">全部应用</option>
+        {data.applications.map(a => <option key={a.id} value={a.id}>{a.name} · {a.recent}/{a.total} 活跃 · {a.faults} 异常</option>)}
+      </select>
+      <span>待发送至 PostHog {data.pending} 条</span>
+    </div>
+    {rows.length === 0 && <p className="ops-state">暂无终端上报。接入应用需主动发送版本和运行状态。</p>}
+    {rows.slice(0, limit).map(row => <div key={row.appId + row.instance} className="ops-row">
+      <div><strong>{row.name} · {row.platform} · {row.version}</strong>
+        <small>{row.instance} · {row.source === 'backend' ? '服务端' : '客户端'} · 最近上报 {formatDateTime(row.lastSeen)}</small></div>
+      <span className={row.fault ? 'ops-badge warn' : 'ops-badge'}>{row.fault || '未报异常'}</span>
+    </div>)}
+    {rows.length > limit && <button type="button" className="ops-link" onClick={() => setLimit(limit + 30)}>显示更多终端</button>}
+    {data.instances.length === 5000 && <p className="ops-state">仅列出最近上报的 5,000 个终端。</p>}
+  </>}</ReadState>;
+}
+
 function Subsystems({ session, onNavigate }) {
   const status = useRead(integrationsUrl);
   const probe = useAction(session);
@@ -454,7 +484,7 @@ function Subsystems({ session, onNavigate }) {
       ]} />
     </Panel>}
     {data?.postHog && <Panel title="PostHog" note="查看网站、应用和设备的接入情况、活跃趋势与留存" action={<PortalLink href="/posthog">打开 PostHog</PortalLink>}>
-      <p>使用当前 UniHub 管理员身份登录分析后台。</p>
+      {data.monitoring ? <Monitoring /> : <p>使用当前 UniHub 管理员身份登录分析后台。</p>}
     </Panel>}
     <Panel title="Lago OSS" note="企业账单异步出账" action={<Link href="/admin/integrations/subsystems/billing" onNavigate={onNavigate} className="admin-action primary">管理组织账单</Link>}>
       <Fields entries={[

@@ -131,7 +131,7 @@ export async function issueAppLogin(pool, sessionId, { appId, redirectUri, state
   return `${target}${separator}${new URLSearchParams({ code, state })}`;
 }
 
-function readCredentials(header) {
+export function readAppCredentials(header) {
   if (typeof header !== 'string' || header.length > 256) return null;
   const match = /^Basic ([A-Za-z0-9+/]+=*)$/i.exec(header);
   if (!match) return null;
@@ -435,7 +435,7 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { 
   app.delete(operatorPath, write, editOperator);
 
   app.post('/api/apps/login/exchange', async (request, reply) => {
-    const result = await exchange(pool, readCredentials(request.headers.authorization), request.body);
+    const result = await exchange(pool, readAppCredentials(request.headers.authorization), request.body);
     if (result.status === 401) reply.header('www-authenticate', 'Basic realm="UniHub apps"');
     if (result.status !== 200) return reply.code(result.status).send(invalidLogin);
     return { userId: result.userId, ...(result.localUserId ? { localUserId: result.localUserId } : {}),
