@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { internalOrigin } from '../monitoring/protocol.js';
 import { isUuid } from '../uuid.js';
 
 const host = 'analytics.quukk.com';
@@ -14,12 +15,12 @@ export function readPostHogConfig(env) {
   if (!isUuid(userId) || !/^\S+@\S+$/.test(email ?? '') || !password || password.length < 32 || password.length > 72) {
     throw new Error('PostHog requires an owner ID, email and independent service password');
   }
-  return { userId, email: email.toLowerCase(), password };
+  return { userId, email: email.toLowerCase(), password, service: internalOrigin(env.POSTHOG_INTERNAL_ORIGIN, service) };
 }
 
 // Never accept an upstream URL, an email or an account selector from the browser.
 async function nativeLogin(config, fetchImpl) {
-  const response = await fetchImpl(service + '/api/login/', {
+  const response = await fetchImpl((config.service ?? service) + '/api/login/', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
     headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' },
     body: JSON.stringify({ email: config.email, password: config.password }),

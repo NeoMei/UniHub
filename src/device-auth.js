@@ -141,7 +141,7 @@ async function confirmDevice(db, request, sessionKey) {
 }
 
 // Both token exchange and bearer use check the original session, user, payer and app authorization.
-const liveGrantFrom = `
+export const liveGrantFrom = `
   FROM device_authorizations d
   JOIN apps a ON a.id = d.app_id AND a.enabled
   JOIN portal_sessions s ON s.id = d.session_id AND s.revoked_at IS NULL AND s.expires_at > statement_timestamp()

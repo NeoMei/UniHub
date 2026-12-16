@@ -1,0 +1,44 @@
+[Unit]
+Description=UniHub application monitoring collector
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=6
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=unihub-monitor
+StateDirectoryMode=0700
+WorkingDirectory=/opt/unihub/monitor/current
+EnvironmentFile=/etc/unihub-monitor/bridge.env
+EnvironmentFile=/etc/unihub-monitor/collector.env
+Environment=MONITOR_DATABASE=/var/lib/unihub-monitor/state.sqlite
+ExecStart=/opt/unihub/monitor/current/node src/monitoring/main.js
+Restart=on-failure
+RestartSec=4s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+CPUQuota=100%
+CPUWeight=40
+IOWeight=40
+MemoryHigh=192M
+MemoryMax=256M
+MemorySwapMax=0
+TasksMax=64
+LimitCORE=0
+# All three upstreams use loopback. Use local mTLS proxies for remote deployments.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
