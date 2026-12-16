@@ -1,3 +1,4 @@
+import { readPostHogConfig } from './integrations/posthog-portal.js';
 import { isUuid } from './uuid.js';
 
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -172,6 +173,7 @@ export function readConfig(env) {
     region,
     currency,
     operatorSubjects: new Set(subjects),
+    postHog: readPostHogConfig(env),
     gatewayServiceToken: env.UNIHUB_GATEWAY_SERVICE_TOKEN ?? '',
     allowedGatewayVersions: new Set(allowedVersionsList),
     fxRates,

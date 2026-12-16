@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isOperatorPath } from './operator-paths.js';
 
-const portals = new Set(['llmrouter', 'apirouter', 'auth', 'paylab']);
+const portals = new Set(['llmrouter', 'apirouter', 'auth', 'paylab', 'posthog']);
 
 export function portalDestination(name) {
   if (typeof name !== 'string') return '/';

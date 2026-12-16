@@ -453,6 +453,9 @@ function Subsystems({ session, onNavigate }) {
         ['计量目录', '可在路由与售价页的 APIRouter 分区按 API 品牌管理'],
       ]} />
     </Panel>}
+    {data?.postHog && <Panel title="PostHog" note="查看网站、应用和设备的接入情况、活跃趋势与留存" action={<PortalLink href="/posthog">打开 PostHog</PortalLink>}>
+      <p>使用当前 UniHub 管理员身份登录分析后台。</p>
+    </Panel>}
     <Panel title="Lago OSS" note="企业账单异步出账" action={<Link href="/admin/integrations/subsystems/billing" onNavigate={onNavigate} className="admin-action primary">管理组织账单</Link>}>
       <Fields entries={[
         ['管理范围', '全部已接入的 Lago 组织'],
