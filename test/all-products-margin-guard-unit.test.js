@@ -216,11 +216,19 @@ test('all 10 UniHub-integrated products enforce >= 200% full-cost net profit mar
         const cards = cap.commerceByAppKind.get(`${app.id}:${accountKind}`) ?? [];
         assert.ok(cards.length > 0, `${app.name} (${region}/${accountKind}) must publish product cards`);
 
-        const minMultiplier = Math.min(...routeBundle.routes.map((r) => Number(r.unihubMultiplier)));
-        const minCreditsPerCall = isCommercialDataApp
-          ? Math.min(...routeBundle.routes.map(
+        const shiboRoutes = isCommercialDataApp
+          ? routeBundle.routes.filter((r) => r.operation === 'api_call')
+          : [];
+        const nonShiboRoutes = isCommercialDataApp
+          ? routeBundle.routes.filter((r) => r.operation !== 'api_call')
+          : routeBundle.routes;
+        const minShiboCreditsPerCall = shiboRoutes.length > 0
+          ? Math.min(...shiboRoutes.map(
             (r) => Number(r.baseAmountDecimal) * Number(r.unihubMultiplier) * routeBundle.creditsPerCurrency,
           ))
+          : null;
+        const minNonShiboMultiplier = nonShiboRoutes.length > 0
+          ? Math.min(...nonShiboRoutes.map((r) => Number(r.unihubMultiplier)))
           : null;
         const shiboUpstreamMinorPerCall = isUs ? 0.56 : (200 * 100) / 5400; // $0.0056 or 3.7037 fen
 
@@ -235,9 +243,13 @@ test('all 10 UniHub-integrated products enforce >= 200% full-cost net profit mar
             ? (card.rule.recurringPriceMinor ?? card.rule.priceMinor)
             : (card.rule.memberPriceMinor ?? card.rule.priceMinor);
 
-          const maxUpstreamMinor = isCommercialDataApp
-            ? (totalCredits / minCreditsPerCall) * shiboUpstreamMinorPerCall
-            : (totalCredits * 100) / (routeBundle.creditsPerCurrency * minMultiplier);
+          const shiboUpstreamMinor = minShiboCreditsPerCall
+            ? (totalCredits / minShiboCreditsPerCall) * shiboUpstreamMinorPerCall
+            : 0;
+          const nonShiboUpstreamMinor = minNonShiboMultiplier
+            ? (totalCredits * 100) / (routeBundle.creditsPerCurrency * minNonShiboMultiplier)
+            : 0;
+          const maxUpstreamMinor = Math.max(shiboUpstreamMinor, nonShiboUpstreamMinor);
           const infraMinor = resolveInfraMinor(app.name, card.tierId, card.productType, isUs, months, totalCredits);
           const fullCostMinor = maxUpstreamMinor + infraMinor;
 
