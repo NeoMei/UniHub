@@ -23,6 +23,7 @@ try {
     lagoConfig: config.lagoConfig,
     paymentConfig: config.paymentConfig,
     workerConfig: config.workerConfig,
+    appMonitoring: config.appMonitoring,
     logger: app.log,
   });
   app.addHook('onClose', async () => {

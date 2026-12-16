@@ -41,6 +41,7 @@ import { registerBillingRoutes } from './billing/index.js';
 import { inviteReturnTo, resolveInvitePagePreview } from './billing/seats.js';
 import { registerGatewayBillingRoutes } from './gateway/billing-v1.js';
 import { notifyRouterKeySync, registerGatewayKeyRoutes } from './gateway/keys.js';
+import { registerAppMonitoring } from './integrations/app-monitoring.js';
 import { registerPostHogPortal } from './integrations/posthog-portal.js';
 import { portalDestination, registerAdminPortals } from './integrations/admin-portals.js';
 import { registerRuntimeControlRoutes } from './integrations/runtime-controls.js';
@@ -98,7 +99,7 @@ const mimeByExt = new Map([
   ['.woff2', 'font/woff2'],
 ]);
 export async function buildApp({
-  origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(), postHog = null,
+  origin, issuer, clientId, clientSecret, sessionKey, pool, region, currency, operatorSubjects = new Set(), postHog = null, appMonitoring = null,
   deviceAppId = defaultDeviceAppId, nativeAppIds, paymentConfig = {}, gatewayServiceToken = '', allowedGatewayVersions, fxRates = null, lagoConfig = {},
   routeCatalogUrl, routeCatalogToken, apiRouterCatalogUrl, apiRouterCatalogToken,
   routerAdminConfig = {}, apiRouterAdminConfig = {}, codeResendCooldownMs = 60_000, agentWikiConfig = null,
@@ -209,6 +210,9 @@ export async function buildApp({
     createPortalSession: input => createSession(pool, input),
   });
   const deviceBearer = { preHandler: requireDeviceGrant(pool) };
+  registerAppMonitoring(app, pool, {
+    config: appMonitoring, deviceBearer, auth, owner: postHog, isPlatformOperator,
+  });
   registerSharedProfile(app, pool, deviceBearer, write, auth);
   registerAccountContacts(app, pool, {
     issuer, callback, sessionKey, region, auth, write,
@@ -274,7 +278,7 @@ export async function buildApp({
   registerRuntimeControlRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, routerAdminConfig });
   registerAdminIntegrationRoutes(app, pool, auth, write, isPlatformOperator, {
     region, currency, origin, issuer, clientId, clientSecret, operatorSubjects, lagoConfig, paymentConfig,
-    postHogUserId: postHog?.userId,
+    postHogUserId: postHog?.userId, monitoring: !!appMonitoring,
     routerAdminConfig, apiRouterAdminConfig, gatewayServiceToken, allowedGatewayVersions, fxRates,
   });
   registerAdminSupplierRoutes(app, pool, auth, write, isPlatformOperator, {
