@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, ChevronDown, Wallet } from 'lucide-react';
+import { ArrowRight, ChevronDown, Link2, Wallet } from 'lucide-react';
 import { NavLink } from '../components/Layout.jsx';
 import { apiRequest, formatCredits, formatMoney } from '../lib/api.js';
 
@@ -74,12 +74,32 @@ export function ConsoleOverview({ session, onNavigate }) {
   const wallet = overview?.wallet;
   const products = overview?.products ?? [];
   const activeCount = products.filter(p => p.subscription?.status === 'active').length;
+  const missingEmail = !session.user?.email;
+  const missingPhone = !session.user?.phone;
+  const missingContact = missingEmail || missingPhone;
+  const missingContactHref = missingEmail ? '/console/profile?bind=email' : '/console/profile?bind=phone';
+  const missingContactLabel = missingEmail && missingPhone
+    ? '邮箱或手机号'
+    : missingEmail ? '邮箱' : '手机号';
   return (
     <div className="space-y-6">
       <header>
         <h1 className="text-xl font-bold">控制台概览</h1>
         <p className="mt-1 text-sm text-[#526773]">{accountName && accountName !== accountKind ? `${accountName} · ${accountKind}` : accountKind}</p>
       </header>
+      {missingContact && (
+        <section aria-label="账号联系方式提醒" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#087F8C]/25 bg-white px-5 py-3.5 text-sm">
+          <div className="flex items-center gap-2.5 text-[#142B35]/85">
+            <Link2 aria-hidden="true" className="size-4 shrink-0 text-[#087F8C]" />
+            <span>
+              {`当前账号尚未绑定${missingContactLabel}，绑定后使用邮箱或手机号均可登录同一账号。`}
+            </span>
+          </div>
+          <NavLink href={missingContactHref} onNavigate={onNavigate} className={actionClass}>
+            {`去绑定${missingContactLabel}`} <ArrowRight aria-hidden="true" className="size-3.5" />
+          </NavLink>
+        </section>
+      )}
       {error ? (
         <div role="alert" className="rounded-xl border border-[#DEE8EC] bg-white p-5 text-sm">
           暂时无法读取账户概览。

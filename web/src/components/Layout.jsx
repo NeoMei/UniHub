@@ -179,7 +179,14 @@ export function PortalShell({ route, session, onNavigate, onSwitchAccount, child
     if (!name || name.startsWith('个人')) return name || '个人账户';
     return `个人 · ${name}`;
   };
-  const userLabel = session.user?.name || session.user?.email || '归一用户';
+  const maskedUserPhone = (() => {
+    const digits = String(session.user?.phone ?? '').trim().replace(/[\s\-()+]+/g, '');
+    const cn = /^86(1[3-9]\d{9})$/.exec(digits);
+    if (cn) return `${cn[1].slice(0, 3)}****${cn[1].slice(-4)}`;
+    if (/^\d{7,15}$/.test(digits)) return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+    return '';
+  })();
+  const userLabel = session.user?.name || session.user?.email || maskedUserPhone || '归一用户';
   const userInitial = Array.from(userLabel.trim())[0] || 'U';
   const userAvatarSrc = session.profile?.avatarAvailable
     ? `/api/me/avatar?v=${encodeURIComponent(session.profile.version || '1')}`

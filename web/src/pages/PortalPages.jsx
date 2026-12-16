@@ -3,7 +3,7 @@ import { EnterpriseGroups } from '../components/EnterpriseGroups.jsx';
 import { GatewayEndpoint } from '../components/GatewayEndpoint.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { AlertTriangle, CheckCircle2, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Copy, KeyRound, Link2, Mail, Plus, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
 import { apiRequest, formatCredits, formatDateTime, formatMoney, ROLE_LABELS } from '../lib/api.js';
 import { NavLink } from '../components/Layout.jsx';
 import { HandoffActions } from './FocusPages.jsx';
@@ -1524,7 +1524,19 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
   );
 }
 
-export function SecurityPage({ session }) {
+function formatMaskedPhoneInline(phone) {
+  if (!phone || typeof phone !== 'string') return '';
+  const hasPlus = phone.trim().startsWith('+');
+  const digits = phone.trim().replace(/[\s\-()+]+/g, '');
+  if (!/^\d{7,15}$/.test(digits)) return '';
+  const cn = /^86(1[3-9]\d{9})$/.exec(digits);
+  if (cn) return `${cn[1].slice(0, 3)}****${cn[1].slice(-4)}`;
+  if (!hasPlus && /^1[3-9]\d{9}$/.test(digits)) return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+  if (digits.length >= 11) return `+${digits.slice(0, 4)}****${digits.slice(-4)}`;
+  return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+}
+
+export function SecurityPage({ session, onNavigate }) {
   const [apps, setApps] = useState([]);
   async function load() {
     const res = await apiRequest('/api/me/authorized-apps');
@@ -1535,10 +1547,79 @@ export function SecurityPage({ session }) {
     await apiRequest(`/api/me/authorized-apps/${appId}`, { method: 'DELETE', csrf: session.csrf });
     await load();
   }
+  const boundEmail = session?.user?.email || '';
+  const boundPhone = formatMaskedPhoneInline(session?.user?.phone || '');
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-bold text-[#142B35]">授权安全中心（我授权过的应用）</h1>
+      <h1 className="text-xl font-bold text-[#142B35]">授权安全中心</h1>
+
+      <section aria-label="登录方式与联系信息" className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-[#142B35]">邮箱与手机号绑定</h2>
+            <p className="mt-0.5 text-xs text-[#142B35]/65">绑定后可使用邮箱或手机号登录同一账号，并用于安全验证与找回密码。</p>
+          </div>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[#DEE8EC] bg-[#F3F8FA]/60 px-4 py-3 text-sm">
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-xs text-[#142B35]/60">
+                <Mail className="h-3.5 w-3.5 text-[#087F8C]" />
+                邮箱
+              </div>
+              <div className="mt-0.5 truncate font-medium text-[#142B35]">{boundEmail || '未绑定'}</div>
+            </div>
+            {onNavigate ? (
+              <NavLink
+                href="/console/profile?bind=email"
+                onNavigate={onNavigate}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium text-[#087F8C] hover:border-[#087F8C]"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {boundEmail ? '更换邮箱' : '绑定邮箱'}
+              </NavLink>
+            ) : (
+              <a
+                href="/console/profile?bind=email"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium text-[#087F8C] hover:border-[#087F8C]"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {boundEmail ? '更换邮箱' : '绑定邮箱'}
+              </a>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[#DEE8EC] bg-[#F3F8FA]/60 px-4 py-3 text-sm">
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-xs text-[#142B35]/60">
+                <Smartphone className="h-3.5 w-3.5 text-[#087F8C]" />
+                手机号
+              </div>
+              <div className="mt-0.5 truncate font-medium text-[#142B35]">{boundPhone || '未绑定'}</div>
+            </div>
+            {onNavigate ? (
+              <NavLink
+                href="/console/profile?bind=phone"
+                onNavigate={onNavigate}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium text-[#087F8C] hover:border-[#087F8C]"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {boundPhone ? '更换手机号' : '绑定手机号'}
+              </NavLink>
+            ) : (
+              <a
+                href="/console/profile?bind=phone"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#DEE8EC] bg-white px-3 py-1.5 text-xs font-medium text-[#087F8C] hover:border-[#087F8C]"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {boundPhone ? '更换手机号' : '绑定手机号'}
+              </a>
+            )}
+          </div>
+        </div>
+      </section>
+
       <div className="space-y-3">
+        <h2 className="text-sm font-bold text-[#142B35]">我授权过的应用</h2>
         {apps.map((a) => (
           <div key={a.appId} className="rounded-2xl border border-[#DEE8EC] bg-white p-5 flex items-center justify-between gap-4">
             <div>

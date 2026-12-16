@@ -429,11 +429,11 @@ export async function buildApp({
 
   function secondaryBindActions(context) {
     return {
-      sendAction: authFormAction('/auth/register/bind/send', context),
-      resendAction: authFormAction('/auth/register/bind/resend', context),
-      confirmAction: authFormAction('/auth/register/bind/confirm', context),
-      changeAction: authFormAction('/auth/register/bind/change', context),
-      skipAction: authFormAction('/auth/register/bind/skip', context),
+      sendAction: authFormAction('/register/bind/send', context),
+      resendAction: authFormAction('/register/bind/resend', context),
+      confirmAction: authFormAction('/register/bind/confirm', context),
+      changeAction: authFormAction('/register/bind/change', context),
+      skipAction: authFormAction('/register/bind/skip', context),
       loginUrl: buildPageUrl('/login', context),
     };
   }
@@ -1208,7 +1208,7 @@ export async function buildApp({
     return finishPendingRegistrationLogin(request, reply, sessionVerify, pending, result.target);
   });
 
-  app.post('/auth/register/bind/send', async (request, reply) => {
+  async function handleSecondaryBindSend(request, reply) {
     const resolved = await resolveSecondaryBindSession(request, reply);
     if (!resolved) return;
     const { sessionVerify, pending, brand } = resolved;
@@ -1282,9 +1282,9 @@ export async function buildApp({
       brand, csrf: sessionVerify.csrf, pending,
       notice: `验证码已发送至${targetLabel}，请注意查收。`,
     });
-  });
+  }
 
-  app.post('/auth/register/bind/resend', async (request, reply) => {
+  async function handleSecondaryBindResend(request, reply) {
     const resolved = await resolveSecondaryBindSession(request, reply);
     if (!resolved) return;
     const { sessionVerify, pending, brand } = resolved;
@@ -1326,9 +1326,9 @@ export async function buildApp({
       brand, csrf: sessionVerify.csrf, pending,
       notice: '新的验证码已发送，请注意查收。',
     });
-  });
+  }
 
-  app.post('/auth/register/bind/change', async (request, reply) => {
+  async function handleSecondaryBindChange(request, reply) {
     const resolved = await resolveSecondaryBindSession(request, reply);
     if (!resolved) return;
     const { sessionVerify, pending, brand } = resolved;
@@ -1343,9 +1343,9 @@ export async function buildApp({
       brand, csrf: sessionVerify.csrf, pending,
       secondaryIdentifierValue: previousDisplay,
     });
-  });
+  }
 
-  app.post('/auth/register/bind/confirm', async (request, reply) => {
+  async function handleSecondaryBindConfirm(request, reply) {
     const resolved = await resolveSecondaryBindSession(request, reply);
     if (!resolved) return;
     const { sessionVerify, pending, brand } = resolved;
@@ -1428,9 +1428,9 @@ export async function buildApp({
       pending.busy = false;
     }
     return finishPendingRegistrationLogin(request, reply, sessionVerify, pending, result.target);
-  });
+  }
 
-  app.post('/auth/register/bind/skip', async (request, reply) => {
+  async function handleSecondaryBindSkip(request, reply) {
     const resolved = await resolveSecondaryBindSession(request, reply);
     if (!resolved) return;
     const { sessionVerify, pending, brand } = resolved;
@@ -1460,7 +1460,18 @@ export async function buildApp({
       pending.busy = false;
     }
     return finishPendingRegistrationLogin(request, reply, sessionVerify, pending, result.target);
-  });
+  }
+
+  // Canonical paths live under /register/bind/* so reverse proxies reserving /auth/* for the
+  // operator Logto console never intercept public registration forms; /auth/register/bind/*
+  // aliases are kept for backward compatibility.
+  for (const prefix of ['/register/bind', '/auth/register/bind']) {
+    app.post(`${prefix}/send`, handleSecondaryBindSend);
+    app.post(`${prefix}/resend`, handleSecondaryBindResend);
+    app.post(`${prefix}/change`, handleSecondaryBindChange);
+    app.post(`${prefix}/confirm`, handleSecondaryBindConfirm);
+    app.post(`${prefix}/skip`, handleSecondaryBindSkip);
+  }
 
   app.post('/login/mfa', async (request, reply) => {
     reply.header('referrer-policy', 'strict-origin');
