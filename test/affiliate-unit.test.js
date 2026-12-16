@@ -2650,3 +2650,180 @@ test('定制推广海报与社群方卡抬头：各产品展示专属品牌 Logo
   assert.match(ecosystem.svgMarkup, />UniHub<\/text>/);
   assert.match(ecosystem.svgMarkup, />归一<\/text>/);
 });
+
+test('设备端原生分销接口（/api/device/partner/*）：完整覆盖入驻、收款码读取、默认渠道切换、二维码头像与收益提现', async (t) => {
+  const pool = createAffiliateMemoryPool();
+  const issuer = 'http://127.0.0.1:14001/oidc';
+  await createSession(pool, { issuer, subject: 'dev-pt-sub', name: '标讯合伙人', email: 'device-partner@quukk.test', csrf: 'c1', lifetime: 3600 });
+  const partnerUser = [...pool.state.users.values()].find((u) => u.email === 'device-partner@quukk.test');
+  const tenderAppId = '2bb25304-cd2a-48a8-9a98-2671adcd53be';
+  pool.seedApp(tenderAppId, '估界 Tender Radar');
+
+  const app = Fastify({ logger: false, bodyLimit: 4096 });
+  t.after(() => app.close());
+
+  app.decorateRequest('auth', null);
+  app.decorateRequest('deviceGrant', null);
+  const portalDeny = async (_req, reply) => reply.code(401).send({ error: 'login_required' });
+  const requireDevice = async (req, reply) => {
+    if (req.headers.authorization !== 'Bearer dev-token-partner') {
+      return reply.code(401).send({ error: 'invalid_token' });
+    }
+    req.deviceGrant = { userId: partnerUser.id, appId: tenderAppId };
+  };
+
+  registerAffiliateRoutes(
+    app,
+    pool,
+    { preHandler: portalDeny },
+    { preHandler: portalDeny },
+    () => false,
+    {
+      origin: new URL('https://unihub.quukk.com'),
+      sessionKey: randomBytes(32),
+      region: 'cn',
+      currency: 'CNY',
+      deviceAuth: { preHandler: requireDevice },
+    },
+  );
+
+  // Unauthenticated device call is rejected
+  const unauthRes = await app.inject({ method: 'GET', url: '/api/device/partner/overview' });
+  assert.equal(unauthRes.statusCode, 401);
+
+  const authHeaders = { authorization: 'Bearer dev-token-partner' };
+
+  // 1. Initial overview shows non-partner state
+  const initOv = await app.inject({ method: 'GET', url: '/api/device/partner/overview', headers: authHeaders });
+  assert.equal(initOv.statusCode, 200);
+  assert.equal(initOv.json().isPartner, false);
+  assert.equal(initOv.json().profileAvatarAvailable, false);
+
+  // 2. Onboard via POST /api/device/partner/payout-methods with WeChat QR
+  const qrBase64 = await sampleQrImageBase64();
+  const onboardRes = await app.inject({
+    method: 'POST',
+    url: '/api/device/partner/payout-methods',
+    headers: authHeaders,
+    payload: {
+      channel: 'wechat',
+      recipientName: '张合伙',
+      accountIdentifier: 'wx_zhang_partner',
+      qrImage: { contentType: 'image/png', dataBase64: qrBase64 },
+      setAsDefault: true,
+    },
+  });
+  assert.equal(onboardRes.statusCode, 200, onboardRes.body);
+  const onboarded = onboardRes.json();
+  assert.equal(onboarded.isPartner, true);
+  assert.match(onboarded.partner.referralCode, /^[A-Z0-9]{8}$/);
+
+  // 3. Read QR image via GET /api/device/partner/payout-methods/wechat/qr
+  const qrGetRes = await app.inject({
+    method: 'GET',
+    url: '/api/device/partner/payout-methods/wechat/qr',
+    headers: authHeaders,
+  });
+  assert.equal(qrGetRes.statusCode, 200);
+  assert.equal(qrGetRes.headers['content-type'], 'image/png');
+
+  // 4. Add Alipay method & switch default channel
+  const addAlipayRes = await app.inject({
+    method: 'POST',
+    url: '/api/device/partner/payout-methods',
+    headers: authHeaders,
+    payload: {
+      channel: 'alipay',
+      recipientName: '张合伙',
+      accountIdentifier: 'zhang@alipay.test',
+      setAsDefault: false,
+    },
+  });
+  assert.equal(addAlipayRes.statusCode, 200, addAlipayRes.body);
+
+  const switchRes = await app.inject({
+    method: 'PUT',
+    url: '/api/device/partner/default-channel',
+    headers: authHeaders,
+    payload: { channel: 'alipay' },
+  });
+  assert.equal(switchRes.statusCode, 200, switchRes.body);
+  assert.equal(switchRes.json().partner.defaultPayoutChannel, 'alipay');
+
+  // 5. Upload & delete QR avatar via device routes
+  const avatarPutRes = await app.inject({
+    method: 'PUT',
+    url: '/api/device/partner/qr-avatar',
+    headers: authHeaders,
+    payload: {
+      avatarImage: { contentType: 'image/png', dataBase64: qrBase64 },
+    },
+  });
+  assert.equal(avatarPutRes.statusCode, 200, avatarPutRes.body);
+  assert.equal(avatarPutRes.json().partner.hasQrAvatar, true);
+
+  const avatarDelRes = await app.inject({
+    method: 'DELETE',
+    url: '/api/device/partner/qr-avatar',
+    headers: authHeaders,
+  });
+  assert.equal(avatarDelRes.statusCode, 200, avatarDelRes.body);
+  assert.equal(avatarDelRes.json().partner.hasQrAvatar, false);
+
+  // 6. Bind referral via createSession, accrue & settle 1000 CNY recharge -> 100 CNY commission, then query & withdraw
+  await createSession(pool, {
+    issuer,
+    subject: 'dev-buyer-sub',
+    name: '标讯新客',
+    email: 'device-buyer@quukk.test',
+    csrf: 'c2',
+    lifetime: 3600,
+    referralCode: onboarded.partner.referralCode,
+    referralSource: 'device_register',
+  });
+  const buyerUser = [...pool.state.users.values()].find((u) => u.email === 'device-buyer@quukk.test');
+  const buyerAccount = [...pool.state.accounts.values()].find(
+    (a) => a.kind === 'personal' && a.owner_id === buyerUser.id,
+  );
+  const payOrder = pool.seedPaymentOrder({
+    id: randomUUID(),
+    account_id: buyerAccount.id,
+    initiator_user_id: buyerUser.id,
+    device_app_id: tenderAppId,
+    amount_minor: '100000',
+    paid_at: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000),
+  });
+  await recordAffiliateCommissionOnPayment(pool, payOrder);
+  // Mature the pending commission past the 7-day freeze window
+  for (const c of pool.state.commissions.values()) {
+    c.settle_after = new Date(Date.now() - 60_000).toISOString();
+  }
+  await settleMaturedAffiliateCommissions(pool);
+
+  const [refRes, commRes] = await Promise.all([
+    app.inject({ method: 'GET', url: '/api/device/partner/referrals', headers: authHeaders }),
+    app.inject({ method: 'GET', url: '/api/device/partner/commissions', headers: authHeaders }),
+  ]);
+  assert.equal(refRes.statusCode, 200);
+  assert.equal(refRes.json().referrals.length, 1);
+  assert.equal(commRes.statusCode, 200);
+  assert.equal(commRes.json().commissions.length, 1);
+  assert.equal(commRes.json().commissions[0].effectiveCommissionMinor, '10000');
+
+  const wdCreateRes = await app.inject({
+    method: 'POST',
+    url: '/api/device/partner/withdrawals',
+    headers: authHeaders,
+    payload: { channel: 'alipay', amountMinor: '6000' },
+  });
+  assert.equal(wdCreateRes.statusCode, 201, wdCreateRes.body);
+  assert.equal(wdCreateRes.json().withdrawal.amountMinor, '6000');
+
+  const wdListRes = await app.inject({
+    method: 'GET',
+    url: '/api/device/partner/withdrawals',
+    headers: authHeaders,
+  });
+  assert.equal(wdListRes.statusCode, 200);
+  assert.equal(wdListRes.json().withdrawals.length, 1);
+});

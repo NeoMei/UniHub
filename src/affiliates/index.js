@@ -58,9 +58,101 @@ export function registerAffiliateRoutes(app, pool, auth, write, isPlatformOperat
   sessionKey,
   region,
   currency,
+  deviceAuth = null,
 }) {
   const secureCookie = origin?.protocol === 'https:';
   const qrUploadWrite = { ...write, bodyLimit: 4 * 1024 * 1024 };
+
+  async function handleSavePayoutMethod(userId, body, { includeProfileAvatar = false } = {}) {
+    await savePartnerPayoutMethod(pool, {
+      userId,
+      region,
+      currency,
+      channel: body.channel,
+      recipientName: body.recipientName,
+      accountIdentifier: body.accountIdentifier,
+      qrImage: body.qrImage ?? null,
+      setAsDefault: body.setAsDefault !== false,
+    });
+    return buildPartnerOverview(userId, { includeProfileAvatar });
+  }
+
+  async function handleSetDefaultChannel(userId, channel, { includeProfileAvatar = false } = {}) {
+    if (!['wechat', 'alipay'].includes(channel)) {
+      throw new BillingError('invalid_payout_channel', 400);
+    }
+    const { rows: [partner] } = await pool.query(
+      'SELECT id FROM affiliate_partners WHERE user_id = $1',
+      [userId],
+    );
+    if (!partner) throw new BillingError('partner_not_found', 404);
+    const { rowCount: methodExists } = await pool.query(
+      'SELECT 1 FROM affiliate_payout_methods WHERE partner_id = $1 AND channel = $2',
+      [partner.id, channel],
+    );
+    if (!methodExists) throw new BillingError('payout_method_not_configured', 409);
+    await pool.query(
+      'UPDATE affiliate_partners SET default_payout_channel = $2, updated_at = statement_timestamp() WHERE id = $1',
+      [partner.id, channel],
+    );
+    return buildPartnerOverview(userId, { includeProfileAvatar });
+  }
+
+  async function handleSaveQrAvatar(userId, body, { includeProfileAvatar = false } = {}) {
+    await savePartnerQrAvatar(pool, {
+      userId,
+      avatarImage: body.avatarImage ?? null,
+      useProfileAvatar: body.useProfileAvatar === true,
+    });
+    return buildPartnerOverview(userId, { includeProfileAvatar });
+  }
+
+  async function handleDeleteQrAvatar(userId, { includeProfileAvatar = false } = {}) {
+    await deletePartnerQrAvatar(pool, { userId });
+    return buildPartnerOverview(userId, { includeProfileAvatar });
+  }
+
+  async function buildPartnerOverview(userId, { includeProfileAvatar = false } = {}) {
+    const overview = await readPartnerOverview(pool, {
+      userId,
+      origin,
+      region,
+      currency,
+    });
+    if (!includeProfileAvatar) return overview;
+    let profileAvatarAvailable = false;
+    try {
+      const { rows: [avatarRow] } = await pool.query(
+        'SELECT (avatar_bytes IS NOT NULL) AS has_avatar FROM users WHERE id = $1',
+        [userId],
+      );
+      profileAvatarAvailable = Boolean(avatarRow?.has_avatar);
+    } catch {
+      profileAvatarAvailable = false;
+    }
+    return { ...overview, profileAvatarAvailable };
+  }
+
+  async function sendPayoutQr(userId, channel, reply) {
+    if (!['wechat', 'alipay'].includes(channel)) {
+      return reply.code(400).send({ error: 'invalid_payout_channel' });
+    }
+    const { rows: [row] } = await pool.query(
+      `SELECT m.qr_image_bytes AS bytes, m.qr_content_type AS type
+       FROM affiliate_payout_methods m
+       JOIN affiliate_partners p ON p.id = m.partner_id
+       WHERE p.user_id = $1 AND m.channel = $2`,
+      [userId, channel],
+    );
+    if (!row?.bytes || !['image/png', 'image/jpeg'].includes(row.type)) {
+      return reply.code(404).send({ error: 'qr_not_found' });
+    }
+    return reply
+      .type(row.type)
+      .header('content-disposition', 'inline')
+      .header('cache-control', 'private, no-store')
+      .send(row.bytes);
+  }
 
   // Public short referral link: sets 30-day signed HttpOnly cookie & redirects to /register (with optional target product)
   app.get('/r/:code', async (request, reply) => {
@@ -252,6 +344,107 @@ export function registerAffiliateRoutes(app, pool, auth, write, isPlatformOperat
       return sendBillingError(reply, error);
     }
   });
+
+  // Native device / embedded app partner endpoints (Bearer device grant)
+  if (deviceAuth) {
+    const deviceQrUpload = { ...deviceAuth, bodyLimit: 4 * 1024 * 1024 };
+
+    app.get('/api/device/partner/overview', deviceAuth, async (request, reply) => {
+      try {
+        return await buildPartnerOverview(request.deviceGrant.userId, { includeProfileAvatar: true });
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+
+    app.post('/api/device/partner/payout-methods', deviceQrUpload, async (request, reply) => {
+      try {
+        return await handleSavePayoutMethod(request.deviceGrant.userId, request.body ?? {}, {
+          includeProfileAvatar: true,
+        });
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+
+    app.put('/api/device/partner/default-channel', deviceAuth, async (request, reply) => {
+      try {
+        return await handleSetDefaultChannel(request.deviceGrant.userId, request.body?.channel, {
+          includeProfileAvatar: true,
+        });
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+
+    app.put('/api/device/partner/qr-avatar', deviceQrUpload, async (request, reply) => {
+      try {
+        return await handleSaveQrAvatar(request.deviceGrant.userId, request.body ?? {}, {
+          includeProfileAvatar: true,
+        });
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+
+    app.delete('/api/device/partner/qr-avatar', deviceAuth, async (request, reply) => {
+      try {
+        return await handleDeleteQrAvatar(request.deviceGrant.userId, { includeProfileAvatar: true });
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+
+    app.get('/api/device/partner/payout-methods/:channel/qr', deviceAuth, async (request, reply) => (
+      sendPayoutQr(request.deviceGrant.userId, request.params?.channel, reply)
+    ));
+
+    app.get('/api/device/partner/referrals', deviceAuth, async (request, reply) => {
+      try {
+        return await listPartnerReferralsAndProducts(pool, request.deviceGrant.userId, {
+          limit: request.query?.limit,
+        });
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+
+    app.get('/api/device/partner/commissions', deviceAuth, async (request, reply) => {
+      try {
+        const commissions = await listPartnerCommissions(pool, request.deviceGrant.userId, {
+          limit: request.query?.limit,
+        });
+        return { commissions };
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+
+    app.get('/api/device/partner/withdrawals', deviceAuth, async (request, reply) => {
+      try {
+        const withdrawals = await listPartnerWithdrawals(pool, request.deviceGrant.userId, {
+          limit: request.query?.limit,
+        });
+        return { withdrawals };
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+
+    app.post('/api/device/partner/withdrawals', deviceAuth, async (request, reply) => {
+      try {
+        const body = request.body ?? {};
+        const withdrawal = await createPartnerWithdrawal(pool, {
+          userId: request.deviceGrant.userId,
+          channel: body.channel,
+          amountMinor: body.amountMinor,
+        });
+        return reply.code(201).send({ withdrawal });
+      } catch (error) {
+        return sendBillingError(reply, error);
+      }
+    });
+  }
 
   // Platform operator admin endpoints
   app.get('/api/admin/affiliates/summary', auth, async (request, reply) => {

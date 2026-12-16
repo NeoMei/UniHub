@@ -259,7 +259,7 @@ export async function buildApp({
   });
   registerPaymentRoutes(app, pool, auth, write, { region, currency, paymentConfig });
   registerBillingRoutes(app, pool, auth, write, isPlatformOperator, { region, currency, lagoConfig, paymentConfig });
-  registerAffiliateRoutes(app, pool, auth, write, isPlatformOperator, { origin, sessionKey, region, currency });
+  registerAffiliateRoutes(app, pool, auth, write, isPlatformOperator, { origin, sessionKey, region, currency, deviceAuth: deviceBearer });
   registerGatewayKeyRoutes(app, pool, auth, write, { region, currency, routerAdminConfig });
   registerGatewayBillingRoutes(app, pool, {
     region, currency, gatewayServiceToken, allowedGatewayVersions, fxRates,
