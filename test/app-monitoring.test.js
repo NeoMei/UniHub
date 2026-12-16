@@ -5,17 +5,24 @@ import Fastify from 'fastify';
 import pg from 'pg';
 import { migrateDatabase } from '../src/database.js';
 import { requireDeviceGrant } from '../src/device-auth.js';
-import { registerAppMonitoring, deliverMonitoring, readMonitoringConfig } from '../src/integrations/app-monitoring.js';
+import { registerAppMonitoring, readMonitoringConfig } from '../src/integrations/app-monitoring.js';
 
-const config = readMonitoringConfig({
+import { createCollector, readCollectorConfig } from '../src/monitoring/collector.js';
+
+const env = {
+  MONITOR_BRIDGE_KEY: randomBytes(32).toString('hex'),
+  MONITOR_DATABASE: '/unused/test.db',
   POSTHOG_MONITOR_TOKEN: 'phc_' + randomBytes(24).toString('hex'),
   POSTHOG_MONITOR_HASH_KEY: randomBytes(32).toString('hex'),
-});
+};
+const config = readMonitoringConfig(env);
+const settings = { ...readCollectorConfig(env), path: ':memory:' };
 const hash = s => createHash('sha256').update(s).digest();
 
 test('monitoring is opt-in and requires a hash key separate from the analytics token', async t => {
   assert.equal(readMonitoringConfig({}), null);
-  assert.throws(() => readMonitoringConfig({ POSTHOG_MONITOR_TOKEN: config.token }));
+  assert.throws(() => readCollectorConfig({ ...env, POSTHOG_MONITOR_HASH_KEY: env.MONITOR_BRIDGE_KEY }));
+  assert.throws(() => readMonitoringConfig({ ...env, MONITOR_SERVICE_ORIGIN: 'http://example.org' }));
   const app = Fastify();
   t.after(() => app.close());
   registerAppMonitoring(app, null, { config: null });
@@ -59,23 +66,65 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   app.decorateRequest('deviceGrant', null);
   app.decorateRequest('auth', null);
   app.decorate('deviceAppId', appId);
+  app.decorate('nativeAppIds', new Set([appId]));
   let active = owner;
+  let requests = 0;
+  let now = Date.now();
+  let down = false;
+  const proxy = server => async (url, options) => {
+    assert.equal(options.redirect, 'error');
+    const result = await server.inject({ url: new URL(url).pathname, headers: options.headers });
+    return new Response(result.body, { status: result.statusCode });
+  };
+  const collector = createCollector(settings, {
+    clock: () => Math.max(now, Date.now()),
+    fetchImpl: async (url, opts) => {
+      if (url.endsWith('/batch/')) return capture(url, opts);
+      requests++;
+      const response = await proxy(app)(url, opts);
+      const raw = await response.clone().text();
+      for (const value of [userId, accountId, token, secret, owner.email, hash(token).toString('hex')]) {
+        assert.ok(!raw.includes(value));
+      }
+      return response;
+    },
+  });
+  t.after(() => collector.app.close());
   registerAppMonitoring(app, pool, {
+    fetchImpl: async (...args) => {
+      if (down) throw new Error('offline');
+      return proxy(collector.app)(...args);
+    },
     config, owner, deviceBearer: { preHandler: requireDeviceGrant(pool) },
     auth: { preHandler: async req => { req.auth = active; } }, isPlatformOperator: () => true,
   });
   const basic = id => 'Basic ' + Buffer.from(id + ':' + secret).toString('base64');
   const report = { installationId: randomUUID(), platform: 'esp32', version: '1.2.0', fault: null };
-  const send = async (payload = {}, authorization = basic(appId), source = 'apps') => (await app.inject({
+  const send = async (payload = {}, authorization = basic(appId), source = 'apps') => (await collector.app.inject({
     method: 'POST', url: '/api/' + source + '/monitoring/report', headers: { authorization }, payload: { ...report, ...payload },
   })).statusCode;
   const status = () => app.inject('/api/admin/integrations/monitoring');
+  assert.equal((await app.inject('/internal/monitoring/grants')).statusCode, 404);
+  assert.equal((await collector.app.inject('/internal/summary')).statusCode, 404);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/apps/monitoring/report', payload: report })).statusCode, 404);
+  assert.equal(await send(), 503);
+  await collector.refresh();
+  const issue = async (source, authorization) => app.inject({
+    method: 'POST', url: '/api/' + source + '/monitoring/token', headers: { authorization },
+  });
+  assert.equal((await issue('apps', basic(otherId))).statusCode, 401);
+  const appToken = (await issue('apps', basic(appId))).json().token;
+  const phoneToken = (await issue('device', 'Bearer ' + token)).json().token;
+  assert.match(appToken, /^um1[.]/);
+  assert.match(phoneToken, /^um1[.]/);
+  assert.equal(await send({}, 'Bearer ' + phoneToken), 401);
+  assert.equal(await send({}, 'Bearer ' + appToken + 'a'), 401);
   assert.equal(await send({}, basic(otherId)), 401);
   assert.equal(await send({ appId: otherId }), 400);
   assert.equal(await send({ version: owner.email }), 400);
   assert.equal(await send({ fault: 'free text' }), 400);
   assert.equal(await send({}, 'Bearer ' + token, 'device'), 403);
-  assert.deepEqual(await Promise.all([send(), send(), send()]), [204, 204, 204]);
+  assert.deepEqual(await Promise.all([send(), send({}, 'Bearer ' + appToken), send()]), [204, 204, 204]);
   assert.equal((await status()).json().pending, 1);
   assert.equal(await send({ version: '1.3.0', fault: 'WIFI_DOWN' }), 204);
   const first = (await status()).json();
@@ -83,13 +132,23 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   assert.equal(first.applications.find(a => a.id === appId).faults, 1);
   assert.equal(first.applications.find(a => a.id === otherId).total, 0);
   assert.equal(await send({ version: '1.3.0' }), 204);
-  await pool.query("UPDATE app_monitor_instances SET last_seen=now()-interval '16 minutes'");
-  assert.equal((await status()).json().applications.find(a => a.id === appId).recent, 0);
+  now += 16 * 60000;
+  assert.equal(await send(), 503);
+  now = Date.now();
+  await collector.refresh();
+  assert.equal((await status()).json().applications.find(a => a.id === appId).recent, 1);
   assert.equal(await send({ version: '1.3.0' }), 204);
   const mobile = () => send({ platform: 'ios' }, 'Bearer ' + token, 'device');
   assert.equal(await mobile(), 204);
   assert.equal((await status()).json().instances.length, 2);
+  assert.equal(await send({ platform: 'ios' }, 'Bearer ' + phoneToken, 'device'), 204);
+  assert.equal(requests, 2);
+  const old = (await pool.query('SELECT count(*) AS n FROM app_monitor_instances')).rows[0];
+  assert.equal(old.n, '0');
   await pool.query('UPDATE portal_sessions SET revoked_at=now()');
+  await collector.refresh();
+  assert.equal(await send({ platform: 'ios' }, 'Bearer ' + phoneToken, 'device'), 401);
+  assert.equal((await issue('device', 'Bearer ' + token)).statusCode, 401);
   assert.equal(await mobile(), 401);
   active = { ...owner, userId: randomUUID() };
   assert.equal((await status()).statusCode, 403);
@@ -99,21 +158,26 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
     assert.equal(url, 'http://127.0.0.1:18441/batch/');
     assert.equal(options.redirect, 'error');
     const { api_key, batch } = JSON.parse(options.body);
-    assert.equal(api_key, config.token);
+    assert.equal(api_key, settings.token);
     for (const item of [userId, accountId, report.installationId, token, secret, owner.email]) {
       assert.equal(options.body.includes(item), false);
     }
     calls.push(batch);
     return new Response('{}', { status: calls.length === 1 ? 503 : 200 });
   };
-  await assert.rejects(deliverMonitoring(pool, config, capture), /HTTP 503/);
-  assert.equal((await status()).json().pending, 5);
-  await deliverMonitoring(pool, config, capture);
+  await assert.rejects(collector.deliver(), /batch rejected/);
+  assert.equal((await status()).json().pending, 4);
+  await collector.deliver();
   assert.deepEqual(calls[0], calls[1]);
-  for (const key of ['first_seen', 'version_changed', 'recovered', 'reconnected', 'has_fault']) {
+  for (const key of ['first_seen', 'version_changed', 'recovered', 'has_fault']) {
     assert.ok(calls[1].some(item => item.properties[key]), key);
   }
   assert.equal((await status()).json().pending, 0);
   await pool.query('UPDATE apps SET enabled=false WHERE id=$1', [appId]);
+  await collector.refresh();
   assert.equal(await send(), 401);
+  assert.equal(await send({}, 'Bearer ' + appToken), 401);
+  down = true;
+  assert.equal((await status()).statusCode, 503);
+  assert.equal((await issue('apps', basic(otherId))).statusCode, 401);
 });
