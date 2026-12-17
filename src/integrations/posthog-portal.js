@@ -19,9 +19,9 @@ export function readPostHogConfig(env) {
 }
 
 // Never accept an upstream URL, an email or an account selector from the browser.
-async function nativeLogin(config, fetchImpl) {
+export async function nativeLogin(config, fetchImpl, timeout = 12000) {
   const response = await fetchImpl((config.service ?? service) + '/api/login/', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
     headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' },
     body: JSON.stringify({ email: config.email, password: config.password }),
   });

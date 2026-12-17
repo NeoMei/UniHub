@@ -18,6 +18,7 @@ import { AdminProductsPage } from './pages/AdminProducts.jsx';
 import { AdminEnterprisesPage } from './pages/AdminEnterprises.jsx';
 import { AdminApplicationsPage } from './pages/AdminApplications.jsx';
 import { AdminAppMonitoring } from './pages/AdminAppMonitoring.jsx';
+import { AdminApplicationAnalytics } from './pages/AdminApplicationAnalytics.jsx';
 import { AdminPricingPage } from './pages/AdminPricing.jsx';
 import { OperatorUsersPage, OperatorBillingPage } from './pages/OperatorDirectory.jsx';
 import { operatorLoginQuery } from '../../src/integrations/operator-paths.js';
@@ -207,13 +208,13 @@ export default function App({ initialPage, location = window.location }) {
     };
     const pages = {
       manualEntries: AdminManualEntries, overview: AdminOverviewPage, enterprises: AdminEnterprisesPage, apps: AdminApplicationsPage, products: AdminProductsPage,
-      monitoring: AdminAppMonitoring,
+      monitoring: AdminAppMonitoring, analytics: AdminApplicationAnalytics,
       routes: AdminPricingPage, suppliers: AdminSuppliersPage, affiliates: AdminAffiliatesPage, reconciliation: AdminReconciliationPage,
       subsystems: AdminSubsystemsPage, users: OperatorUsersPage, billing: OperatorBillingPage, payments: AdminPaymentsPage,
     };
     const Page = pages[page];
     return (
-      <AdminShell page={page === 'billing' ? 'subsystems' : page === 'monitoring' ? 'apps' : page} session={session} appId={appId || defaultId} kind={kind} onNavigate={navigate}>
+      <AdminShell page={page === 'billing' ? 'subsystems' : ['monitoring', 'analytics'].includes(page) ? 'apps' : page} session={session} appId={appId || defaultId} kind={kind} onNavigate={navigate}>
         {Page ? <Page {...props} /> : (
           <section className="admin-empty">
             <h1 className="admin-title">{page === 'forbidden' ? '无运营管理权限' : '未找到后台页面'}</h1>

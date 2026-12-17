@@ -128,6 +128,7 @@ function MonitoringForm({ data, session, refresh, busy, notice }) {
         <p className="ap-muted">PostHog 项目　UniHub　·　筛选条件　<code>app_id = {data.id}</code></p></div>
       <div className="ap-actions"><button className="admin-action" disabled={busy || saving}
         onClick={() => { if (!changed || window.confirm('刷新会放弃未保存的设置，继续吗？')) refresh(''); }}><RefreshCw size={14} />刷新</button>
+        <a className="admin-action primary" href={`/admin/apps/${data.id}/analytics`}>数据分析</a>
         <a className="admin-action" href="/posthog" target="_blank" rel="noopener noreferrer">打开 PostHog ↗</a></div>
     </header>
     {notice && !changed && <p role="status" className="ap-note good">{notice}</p>}
