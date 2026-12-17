@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import pg from 'pg';
 import { buildApp } from '../src/app.js';
+import { createCollector } from '../src/monitoring/collector.js';
 
 async function testDatabase(t) {
   const connectionString = process.env.UNIHUB_TEST_DATABASE_URL;
@@ -89,7 +90,19 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   t.after(() => new Promise((resolve) => provider.close(resolve)));
   issuer = `http://127.0.0.1:${provider.address().port}/oidc`;
 
+  const key = randomBytes(32).toString('hex');
+  const postHog = { userId: firstOrg, email: 'operator@example.test' };
+  const collector = createCollector({ key, path: ':memory:', hashKey: randomBytes(32).toString('hex'),
+    hub: 'http://hub.test', compatibility: false }, {
+    fetchImpl: async (url, options) => {
+      const result = await app.inject({ url: new URL(url).pathname, headers: options.headers });
+      return new Response(result.body, { status: result.statusCode });
+    },
+  });
+  const collectorOrigin = await collector.app.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => collector.app.close());
   const app = await buildApp({
+    postHog, appMonitoring: { key, origin: collectorOrigin },
     origin: new URL('http://127.0.0.1:14000'), issuer: new URL(issuer), clientId,
     clientSecret: 'fixture-client-secret', sessionKey: randomBytes(32),
     pool, region: 'cn', currency: 'CNY', operatorSubjects: new Set(['operator']),
@@ -149,6 +162,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   const anonymousPage = anonymousBilling.body.split('<template id="portal-data">')[0];
   for (const path of ['/login', '/register']) assert.equal(anonymousPage.split('href="' + path + billingReturn + '"').length - 1, 2);
   const op = await signIn('operator', billPath.slice(1));
+  postHog.userId = op.user.id;
   assert.equal(op.returnTo, billPath);
   assert.equal((await app.inject('/internal/portals/operator')).statusCode, 401);
   const operatorGate = await app.inject({ url: '/internal/portals/operator', cookies: op.cookies });
@@ -218,6 +232,10 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.equal(JSON.parse(special.body.match(/<template id="portal-data">([^<]*)<\/template>/)[1]).publicApps[0].description, 'A&B <团队> $&');
 
   const appId = pubApps.json().apps[0].id;
+  const settingsPath = '/api/admin/apps/' + appId + '/monitoring';
+  assert.equal((await app.inject({ url: settingsPath, cookies: member.cookies })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'PUT', url: settingsPath, cookies: op.cookies, payload: {} })).statusCode, 403);
+  assert.equal((await app.inject({ url: settingsPath, cookies: op.cookies })).statusCode, 200);
   async function markup(url, cookies) {
     const res = await app.inject({ url, cookies });
     assert.equal(res.statusCode, 200, url);
@@ -440,6 +458,9 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   if (process.env.UNIHUB_BROWSER_TEST === '1') {
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
     const { withAdminPage } = await import('../web/e2e/admin-browser.mjs');
+    const { verifyMonitoring } = await import('../web/e2e/app-monitoring.mjs');
+    await t.test('监测配置回读与网页上报', () =>
+      withAdminPage(op, page => verifyMonitoring({ page, origin, appId, collector, collectorOrigin })));
     const { verifyManualEntries } = await import('../web/e2e/manual-entries.mjs');
     await t.test('人工入账复核、钱包明细和整笔冲正', () =>
       withAdminPage(op, page => verifyManualEntries({ page, origin, operator: op })));

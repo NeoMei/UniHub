@@ -211,7 +211,7 @@ export async function buildApp({
   });
   const deviceBearer = { preHandler: requireDeviceGrant(pool) };
   registerAppMonitoring(app, pool, {
-    config: appMonitoring, deviceBearer, auth, owner: postHog, isPlatformOperator,
+    config: appMonitoring, deviceBearer, auth, write, owner: postHog, isPlatformOperator,
   });
   registerSharedProfile(app, pool, deviceBearer, write, auth);
   registerAccountContacts(app, pool, {
@@ -257,6 +257,7 @@ export async function buildApp({
   registerEnterpriseGroups(app, pool, auth, write, isPlatformOperator);
   registerDeviceEnterpriseGroups(app, pool, deviceBearer);
   registerAppRoutes(app, pool, auth, write, isPlatformOperator, {
+    monitoringOwner: appMonitoring && postHog,
     protectedAppIds: allowedNativeAppIds,
     onRevokeModelKeys: (keyIds) => Promise.all(
       keyIds.map((keyId) => notifyRouterKeySync(routerAdminConfig, { action: 'revoke', keyId })),

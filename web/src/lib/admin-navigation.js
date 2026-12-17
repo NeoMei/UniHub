@@ -26,6 +26,8 @@ export function adminRoute(path, session) {
   if (Object.hasOwn(platformPages, path)) return { page: platform ? platformPages[path] : 'forbidden' };
   if (path === '/admin/commerce') return { page: 'products' };
   if (path === '/admin/pricing') return { page: 'routes' };
+  const monitor = /^\/admin\/apps\/([a-f0-9-]{36})\/monitoring$/.exec(path);
+  if (monitor) return platform ? { page: 'monitoring', appId: monitor[1] } : { page: 'forbidden' };
   const scoped = /^\/admin\/apps\/([^/]+)\/(products|routes)$/.exec(path);
   if (!scoped) return { page: 'missing' };
   const [, appId, page] = scoped;

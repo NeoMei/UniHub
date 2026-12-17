@@ -348,7 +348,9 @@ function Registry({ onCreate, onDetail, onNavigate }) {
           <dt>回调地址 ({app.redirectUris.length})</dt><dd><code>{app.redirectUris[0] || '—'}</code></dd>
           <dt>应用运营</dt><dd>{app.operatorCount ? `${app.operatorCount} 人` : '仅平台管理员'}</dd></dl>
         <div className="ap-actions"><span className="ap-tag" data-tone="good">✓ 凭证已签发</span><span className="ap-tag" data-tone={app.publishedVersionCount ? 'good' : 'warn'}>{app.publishedVersionCount ? `已发布 ${app.publishedVersionCount} 个商品版本` : '待发布商品版本'}</span></div>
-        <div className="ap-actions"><button className="admin-action" onClick={() => onDetail(app)}>配置 / 运营 / 联调</button><ProductLink appId={app.id} onNavigate={onNavigate} /></div>
+        <div className="ap-actions"><button className="admin-action" onClick={() => onDetail(app)}>配置 / 运营 / 联调</button>
+          {query.data.canManageMonitoring && <a className="admin-action" href={`/admin/apps/${app.id}/monitoring`}>访问与运行监测</a>}
+          <ProductLink appId={app.id} onNavigate={onNavigate} /></div>
       </article>)}</div>}
   </div>;
 }
@@ -359,7 +361,7 @@ export function AdminApplicationsPage({ session, onNavigate }) {
   const [notice, setNotice] = useState('');
   if (!session?.isPlatformOperator) return <p className="admin-empty" role="alert">接入应用管理仅向平台管理员开放。</p>;
   const back = () => { setEntry(null); setView('list'); };
-  return <div className="admin-page admin-ap ap-stack">
+  return <div className={'admin-page admin-ap ap-stack' + (view === 'list' ? ' mon-registry' : '')}>
     {notice && view === 'list' && <p className="ap-note good" role="status">{notice}</p>}
     {view === 'list' && <Registry onCreate={() => { setNotice(''); setView('wizard'); }} onDetail={app => { setNotice(''); setEntry(app); setView('detail'); }} onNavigate={onNavigate} />}
     {view === 'wizard' && <Wizard session={session} onNavigate={onNavigate} onBack={back} />}
