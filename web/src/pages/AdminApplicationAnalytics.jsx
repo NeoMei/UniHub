@@ -10,7 +10,7 @@ const num = n => n.toLocaleString('zh-CN');
 const isReport = value => value.accounts?.daily?.length === value.days && value.behavior && value.runtime;
 const isRegistry = value => value.canManageMonitoring && Array.isArray(value.apps);
 const titles = {
-  disabled: '行为分析未开启', unavailable: 'PostHog 暂不可用', empty: '暂未查到行为事件', ready: '已收到行为数据',
+  disabled: '行为分析未开启', unavailable: '行为分析暂不可用', empty: '暂未查到行为事件', ready: '已收到行为数据',
 };
 const errors = { app_forbidden: '仅绑定 PostHog 的平台管理员可查看数据分析。', app_not_found: '找不到此应用。',
   invalid_analytics_filter: '事件列表已更改，请恢复默认筛选。' };
@@ -47,7 +47,7 @@ function Onboarding({ enabled, behavior, href }) {
   const { status, lastEventAt } = behavior;
   const reasons = {
     disabled: '开启用户行为分析，在应用里接入 SDK。取得用户同意后，上报页面浏览或应用启动等事件。',
-    unavailable: '授权趋势和终端状态可独立查看。稍后刷新重试，或在 PostHog 控制台查看服务状态。',
+    unavailable: '授权趋势和终端状态可独立查看。请稍后刷新，或在「子系统对接」检查采集服务。',
     empty: lastEventAt ? `采集器最近于 ${time(lastEventAt)} 收到上报。请检查待发送队列或稍后刷新。` :
       '等待 SDK 首次上报。请确认已接入最新代码、用户已同意，且上报事件在允许列表中。',
   };
@@ -82,8 +82,7 @@ function Dashboard({ appId, onAppChange }) {
       </div>
       <div className="ap-actions">
         <a className="admin-action" href="/admin/apps">接入应用管理</a>
-        {data && <><a className="admin-action" href={href}><Settings2 size={15}/>监测设置</a>
-          <a className="admin-action" href="/posthog" target="_blank" rel="noopener noreferrer">PostHog ↗</a></>}
+        {data && <a className="admin-action" href={href}><Settings2 size={15}/>监测设置</a>}
       </div>
     </header>
     <div className="ap-row">
@@ -106,7 +105,7 @@ function Dashboard({ appId, onAppChange }) {
         {result && <Usage behavior={behavior} apply={changeSteps}/>}
         <Runtime data={data.runtime} href={href}/>
         <div className="ap-row ap-muted"><span>{behavior.result && `行为统计更新于 ${time(behavior.result.asOf)} · 最多缓存 1 分钟`}</span>
-          <span>{behavior.pending != null && `待发至 PostHog ${behavior.pending} 条　·　`}项目 UniHub　<code>app_id = {appId}</code></span>
+          <span>{behavior.pending != null && `待同步记录 ${behavior.pending} 条　·　`}{data.name}</span>
         </div>
       </>}
   </div>;
