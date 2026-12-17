@@ -123,8 +123,8 @@
     'There are no matching rows for this query': '没有符合条件的记录', 'Showing one entry': '共 1 条记录',
     'Live events': '实时事件', 'Waiting for events…': '正在等待事件…', 'Pause': '暂停', 'Resume': '继续',
     'Stream live events directly in your terminal with': '在终端中接收实时事件，请使用',
-    'recently active': '最近活跃的', recordings: '录制', 'Filter by event': '按事件筛选',
-    'Filter by property': '按属性筛选', 'Person distinct ID': '用户唯一标识', 'URL / Screen': '网址 / 屏幕',
+    'recently active': '最近活跃的', recordings: '录制', 'Filter by event': '事件',
+    'Filter by property': '属性', 'Person distinct ID': '用户 ID', 'URL / Screen': '网址 / 屏幕',
     'Search insights': '搜索报告', 'Search dashboards...': '搜索看板…', 'Search insights...': '搜索报告…',
     'Search events...': '搜索事件…', 'Search settings': '搜索设置', 'Search settings...': '搜索设置…',
   };
