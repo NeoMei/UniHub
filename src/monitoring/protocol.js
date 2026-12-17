@@ -9,6 +9,8 @@ export const verifier = (key, source, hash, appId = '') =>
   mac(key, ['grant', source, appId, hash.toString('hex')].join(':'));
 export const subject = (key, appId, userId) => mac(key, 'subject:' + appId + ':' + userId);
 export const internalAuth = (key, purpose) => 'Bearer ' + mac(key, 'internal:' + purpose);
+// Public, write-only and bound to one app. Never a device grant or a PostHog project token.
+export const writeKey = (key, id) => 'uaw_' + mac(key, 'public-events:' + id);
 
 export function matches(left, right) {
   if (typeof left !== 'string') return false;

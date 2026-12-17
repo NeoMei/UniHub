@@ -96,6 +96,7 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
       return proxy(collector.app)(...args);
     },
     config, owner, deviceBearer: { preHandler: requireDeviceGrant(pool) },
+    write: { preHandler: async req => { req.auth = active; } },
     auth: { preHandler: async req => { req.auth = active; } }, isPlatformOperator: () => true,
   });
   const basic = id => 'Basic ' + Buffer.from(id + ':' + secret).toString('base64');
@@ -104,11 +105,24 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
     method: 'POST', url: '/api/' + source + '/monitoring/report', headers: { authorization }, payload: { ...report, ...payload },
   })).statusCode;
   const status = () => app.inject('/api/admin/integrations/monitoring');
+  const path = '/api/admin/apps/' + appId + '/monitoring';
+  const read = () => app.inject(path);
+  const save = (policy, revision = 0) => app.inject({ method: 'PUT', url: path, payload: { policy, revision } });
+  const defaults = (await read()).json();
+  assert.equal(defaults.status, 'unavailable');
+  assert.equal(defaults.policy.runtime, false);
+  assert.equal(defaults.policy.analytics, false);
+  assert.equal((await save({ ...defaults.policy, replay: true })).statusCode, 400);
+  const policy = { ...defaults.policy, runtime: true, faults: true, analytics: true };
+  assert.equal((await save({ ...policy, events: ['instance_status'] })).statusCode, 400);
+  assert.equal((await save(policy)).statusCode, 200);
+  assert.equal((await save(policy)).statusCode, 409);
   assert.equal((await app.inject('/internal/monitoring/grants')).statusCode, 404);
   assert.equal((await collector.app.inject('/internal/summary')).statusCode, 404);
   assert.equal((await app.inject({ method: 'POST', url: '/api/apps/monitoring/report', payload: report })).statusCode, 404);
   assert.equal(await send(), 503);
   await collector.refresh();
+  assert.equal((await read()).json().status, 'synced');
   const issue = async (source, authorization) => app.inject({
     method: 'POST', url: '/api/' + source + '/monitoring/token', headers: { authorization },
   });
@@ -152,6 +166,8 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   assert.equal(await mobile(), 401);
   active = { ...owner, userId: randomUUID() };
   assert.equal((await status()).statusCode, 403);
+  assert.equal((await read()).statusCode, 403);
+  assert.equal((await save(policy, 1)).statusCode, 403);
   active = owner;
   const calls = [];
   const capture = async (url, options) => {
@@ -173,6 +189,14 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
     assert.ok(calls[1].some(item => item.properties[key]), key);
   }
   assert.equal((await status()).json().pending, 0);
+  assert.equal((await save({ ...policy, faults: false }, 1)).statusCode, 200);
+  assert.equal((await read()).json().status, 'pending');
+  await collector.refresh();
+  assert.equal(await send({ fault: 'WIFI_DOWN' }), 403);
+  assert.equal((await save(defaults.policy, 2)).statusCode, 200);
+  assert.equal((await issue('apps', basic(appId))).statusCode, 403);
+  await collector.refresh();
+  assert.equal(await send({}, 'Bearer ' + appToken), 403);
   await pool.query('UPDATE apps SET enabled=false WHERE id=$1', [appId]);
   await collector.refresh();
   assert.equal(await send(), 401);

@@ -1,7 +1,8 @@
 import Fastify from 'fastify';
 import { openStore } from './store.js';
+import { validPolicy } from './policy.js';
 import {
-  bridgeKey, internalAuth, internalOrigin, matches, maxAgeMs, maxGrants, reportRef, sha256, verifier,
+  bridgeKey, internalAuth, internalOrigin, matches, maxAgeMs, maxGrants, reportRef, sha256, verifier, writeKey,
 } from './protocol.js';
 
 const platforms = new Set(['web', 'server', 'windows', 'macos', 'linux', 'ios', 'android', 'esp32']);
@@ -54,16 +55,21 @@ function parseSnapshot(snapshot, now) {
   if (!Number.isSafeInteger(at) || at > now + 5000 || now - at >= maxAgeMs ||
       !Array.isArray(grants) || grants.length > maxGrants) throw new Error('Invalid monitoring snapshot');
   const apps = new Map();
+  const settings = new Map();
   const refs = new Map();
   for (const g of grants) {
     if (!idPattern.test(g.appId) || !/^[\w-]{43}$/.test(g.ref) || refs.has(g.ref)) throw new Error('Invalid grant');
-    if (g.source === 'backend' && typeof g.name === 'string') apps.set(g.appId, g.name);
+    if (g.source === 'backend' && typeof g.name === 'string') {
+      if (!validPolicy(g.policy) || !Number.isSafeInteger(g.revision)) throw new Error('Invalid monitoring settings');
+      apps.set(g.appId, g.name);
+      settings.set(g.appId, g);
+    }
     else if (g.source !== 'device' || !Number.isSafeInteger(g.expires) || !/^[\w-]{43}$/.test(g.subject)) {
       throw new Error('Invalid device grant');
     }
     refs.set(g.ref, g);
   }
-  return { apps, refs, at };
+  return { apps, settings, refs, at };
 }
 
 export function createCollector(config, { fetchImpl = fetch, clock = Date.now } = {}) {
@@ -96,9 +102,17 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
     const next = parseSnapshot(await response.json(), clock());
     if (!current || current.at <= next.at) current = next;
   }
-  async function deliver() {
-    if (!fresh() || !store.queued()) return 0;
-    const batch = store.batch(current.apps);
+  async function send(records, analytics) {
+    const dropped = [], batch = [];
+    for (const item of records) {
+      const { app_id: id, has_fault, recovered } = item.properties;
+      const policy = current.settings.get(id)?.policy;
+      const name = item.event === '$pageview' ? 'page_viewed' : item.event;
+      const enabled = analytics ? policy?.analytics && policy.events.includes(name)
+        : policy?.runtime && (policy.faults || !(has_fault || recovered));
+      (enabled ? batch : dropped).push(item);
+    }
+    if (dropped.length) store.acknowledge(dropped, analytics);
     if (!batch.length) return 0;
     const res = await fetchImpl(config.capture + '/batch/', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -107,8 +121,15 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
     });
     await res.body?.cancel();
     if (!res.ok || res.headers.get('content-type')?.includes('text/html')) throw new Error('Monitoring batch rejected');
-    store.acknowledge(batch);
+    store.acknowledge(batch, analytics);
     return batch.length;
+  }
+  async function deliver() {
+    if (!fresh() || !store.queued()) return 0;
+    const results = await Promise.allSettled([send(store.batch(current.apps), false), send(store.events(), true)]);
+    const failed = results.find(r => r.status === 'rejected');
+    if (failed) throw failed.reason;
+    return results[0].value + results[1].value;
   }
 
   // Group concurrent reports without ever acknowledging uncommitted data.
@@ -123,6 +144,7 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
       if (!fresh()) item.resolve(503);
       else if (!current.refs.has(item.grant.ref) || !current.apps.has(item.grant.appId) ||
           item.grant.expires <= now) item.resolve(401);
+      else if (item.snapshot !== current && !permitted(item)) item.resolve(403);
       else valid.push(item);
     }
     if (valid.length) {
@@ -137,10 +159,16 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
     if (writes.length) setImmediate(flush);
     else scheduled = false;
   }
-  function persist(grant, body, now) {
-    if (writes.length >= 512) return 429;
+  function permitted({ grant, analytics, body }) {
+    const policy = current.settings.get(grant.appId).policy;
+    return analytics ? policy.analytics && body.events.every(e => policy.events.includes(e.name))
+      : policy.runtime && (body.fault === null || policy.faults);
+  }
+  function persist(grant, body, now, analytics = false) {
+    if (!permitted({ grant, analytics, body })) return 403;
+    if (writes.length >= (analytics ? 128 : 512)) return 429;
     return new Promise(resolve => {
-      writes.push({ grant, body, now, resolve });
+      writes.push({ grant, body, now, resolve, analytics, snapshot: current });
       if (!scheduled) {
         scheduled = true;
         setTimeout(flush, 5);
@@ -174,10 +202,42 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
       return reply.code(status).send();
     });
   }
+  // Public ingestion has no account cookies, application secrets or device permissions.
+  const cors = async (_req, reply) => {
+    reply.headers({ 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST',
+      'access-control-allow-headers': 'Content-Type', 'access-control-expose-headers': 'Retry-After' });
+  };
+  const path = '/api/monitoring/events';
+  app.options(path, { onRequest: cors }, async (_, reply) => reply.code(204).send());
+  app.post(path, { onRequest: cors }, async (req, reply) => {
+    const now = clock();
+    const { appId, key, anonymousId, platform, version, events } = req.body ?? {};
+    if (typeof appId !== 'string' || !idPattern.test(appId) ||
+        !matches(key, writeKey(config.key, appId))) return reply.code(401).send();
+    if (!fresh()) return unavailable(reply);
+    const grant = current.settings.get(appId);
+    if (!grant?.policy.analytics) return reply.code(403).send();
+    if (!allowed('event:' + appId, 600, now)) return reply.header('retry-after','60').code(429).send();
+    if (req.body.policy === true && Object.keys(req.body).length === 3) {
+      return { replay: grant.policy.replay };
+    }
+    if (Object.keys(req.body).length !== 6 ||
+        !isReport({ installationId: anonymousId, platform, version, fault: null }) ||
+        !Array.isArray(events) || !events.length || events.length > 20 ||
+        !events.every(e => e && Object.keys(e).length === 3 && typeof e.id === 'string'
+          && idPattern.test(e.id) && typeof e.name === 'string' && Number.isSafeInteger(e.at)
+          && Math.abs(now - e.at) < 86400000)) return reply.code(400).send();
+    const status = await persist(grant, { anonymousId, platform, version, events }, now, true);
+    if (status === 503) return unavailable(reply);
+    if (status === 429) reply.header('retry-after','60');
+    return reply.code(status).send();
+  });
   app.get('/internal/summary', async (req, reply) => {
     if (!matches(req.headers.authorization, reader)) return reply.code(404).send();
     if (!fresh()) return unavailable(reply);
-    return store.summary(current.apps, clock());
+    const data = store.summary(current.apps, clock());
+    for (const app of data.applications) app.revision = current.settings.get(app.id).revision;
+    return data;
   });
   app.get('/ready', async (_req, reply) => fresh() ? reply.code(204).send() : unavailable(reply));
   app.addHook('onClose', async () => {

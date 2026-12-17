@@ -24,7 +24,8 @@ test('durable transitions, offline retries, no per-report auth calls, expiry and
         pulls++;
         assert.equal(opts.headers.authorization, internalAuth(key, 'grants'));
         if (offline) throw new Error('offline');
-        return Response.json({ at: now, grants: [{ source: 'backend', appId, ref, name: 'Test' }] });
+        return Response.json({ at: now, grants: [{ source: 'backend', appId, ref, name: 'Test', revision: 1,
+          policy: { runtime: true, faults: true, analytics: false, replay: false, events: [] } }] });
       }
       assert.equal(url, config.capture + '/batch/');
       calls.push(JSON.parse(opts.body).batch);

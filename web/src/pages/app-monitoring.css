@@ -1,0 +1,36 @@
+.mon-page h2, .mon-page .admin-action { display: inline-flex; align-items: center; gap: .45rem; }
+.mon-page h2 svg { color: #087b79; }
+.mon-page .ap-note svg { display: inline-block; vertical-align: -.2rem; margin-right: .25rem; }
+.mon-page .mon-metrics { display:grid; grid-template-columns: 1fr .9fr 1fr 1.6fr 1.6fr; gap:1rem; }
+.mon-page small, .mon-page .mon-metrics strong { display: block; font-size: .78rem; }
+.mon-page .mon-metrics strong { margin-top: .3rem; font-size: .94rem; font-variant-numeric: tabular-nums; }
+.mon-page .mon-control { display:flex; align-items:center; justify-content:space-between; gap:.8rem; cursor:pointer; }
+.mon-page .mon-control small { margin-top:.2rem; }
+.mon-page .mon-control:has(input:disabled) { cursor:auto; color:#60747c; }
+.mon-page .mon-control input[role=switch] { appearance:none; width:2.45rem; height:1.4rem; border-radius:1rem; background:#9aaaae; padding:.18rem; cursor:pointer; }
+.mon-page .mon-control input[role=switch]::before { content:""; display:block; background:#fff; width:1.04rem; height:1.04rem; border-radius:50%; }
+.mon-page .mon-control input[role=switch]:checked { background:#087573; }
+.mon-page .mon-control input[role=switch]:checked::before { transform:translateX(1.05rem); }
+.mon-page .mon-control input[role=switch]:disabled { opacity:.45; cursor:default; }
+.mon-page .mon-control input[role=switch]:focus-visible { outline:2px solid #087573; outline-offset:3px; }
+.mon-page fieldset { min-width:0; }
+.mon-page .ap-panel pre { color:#e1f1f3; background:#173642; line-height:1.65; }
+.mon-page .ap-panel pre code { color:inherit; background:none; }
+@media(max-width:1000px) { .mon-page .mon-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); } .mon-page .ap-grid { grid-template-columns: minmax(0,1fr); } }
+@media(forced-colors: active) { .mon-page .mon-control input[role=switch] { appearance:auto; } }
+
+/* The rest of the desktop operations console keeps its original minimum width. */
+@media (max-width: 1023px) {
+  .operator-shell:has(.mon-page, .mon-registry) {
+    min-width: 0;
+    .operator-body { grid-template-columns: minmax(0, 1fr); }
+    .operator-sidebar { overflow-x: auto; padding: .4rem; }
+    .operator-sidebar nav, .operator-nav-group { display: flex; flex-wrap: nowrap; white-space: nowrap; }
+    .operator-nav-group h2, .operator-brand-meta, .operator-scope span, .operator-scope b { display: none; }
+    .operator-nav-group + .operator-nav-group { border: 0; margin: 0; padding: 0; }
+    .operator-topbar, .operator-content, .operator-footer { padding: .85rem; }
+    .operator-user { max-width: 100%; }
+    .ap-grid { grid-template-columns: minmax(0, 1fr); }
+    .ap-panel { padding: 1rem; }
+  }
+}

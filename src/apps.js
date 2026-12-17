@@ -172,7 +172,7 @@ async function exchange(pool, credentials, body) {
   });
 }
 
-export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { protectedAppIds = [], onRevokeModelKeys } = {}) {
+export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { protectedAppIds = [], onRevokeModelKeys, monitoringOwner } = {}) {
   const protectedIds = new Set([...protectedAppIds].map((id) => String(id).toLowerCase()));
 
   async function readAppBlockingReasons(db, appId, enabled) {
@@ -240,7 +240,9 @@ export function registerAppRoutes(app, pool, auth, write, isPlatformOperator, { 
       WHERE $1 OR EXISTS (SELECT 1 FROM app_operators o WHERE o.app_id = a.id AND o.user_id = $2)
       ORDER BY a.name, a.id`, [platform, request.auth.userId]);
     if (!platform && rows.length === 0) return reply.code(403).send(forbidden);
-    return { apps: rows };
+    const monitor = platform && monitoringOwner && request.auth.userId === monitoringOwner.userId
+      && request.auth.email?.toLowerCase() === monitoringOwner.email;
+    return { apps: rows, ...(monitor && { canManageMonitoring: true }) };
   });
 
   app.post('/api/admin/apps', { ...write, bodyLimit: 32_768 }, async (request, reply) => {

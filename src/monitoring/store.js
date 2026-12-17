@@ -25,6 +25,14 @@ export function openStore(path, key) {
     );
     CREATE INDEX IF NOT EXISTS outbox_created ON outbox(created);
     CREATE INDEX IF NOT EXISTS outbox_app ON outbox(app);
+    CREATE TABLE IF NOT EXISTS activity (
+      app TEXT PRIMARY KEY, last_seen INTEGER NOT NULL, event TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY, app TEXT NOT NULL, created INTEGER NOT NULL, payload TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS events_app ON events(app);
+    CREATE INDEX IF NOT EXISTS events_created ON events(created);
   `);
   const statement = sql => db.prepare(sql);
   const previous = statement('SELECT platform,version,fault,last_seen FROM instances WHERE app=? AND instance=?');
@@ -45,6 +53,37 @@ export function openStore(path, key) {
   const backlog = statement('SELECT count(*) AS n FROM outbox');
   const expireEvents = statement('DELETE FROM outbox WHERE created<?');
   const expireInstances = statement('DELETE FROM instances WHERE last_seen<?');
+  const expireAnalytics = statement('DELETE FROM events WHERE created<?');
+  const expireActivity = statement('DELETE FROM activity WHERE last_seen<?');
+  const latest = statement('SELECT app,last_seen,event FROM activity');
+  const eventCount = statement('SELECT count(*) AS n FROM events WHERE app=?');
+  const eventTotal = statement('SELECT count(*) AS n FROM events');
+  const byApp = statement(`SELECT app,count(*) AS n FROM
+    (SELECT app FROM outbox UNION ALL SELECT app FROM events) GROUP BY app`);
+  const addEvent = statement('INSERT OR IGNORE INTO events VALUES(?,?,?,?)');
+  const touch = statement('INSERT OR REPLACE INTO activity VALUES(?,?,?)');
+  const analyticsBatch = statement('SELECT id,payload FROM events ORDER BY created,rowid LIMIT 100');
+  const clearEvents = statement('DELETE FROM events WHERE id IN (SELECT value FROM json_each(?))');
+  // A public event cannot assert a device status. Keep its storage quota, identifier
+  // namespace and delivery capacity separate from authenticated reports.
+  function recordEvents({ appId }, body, now) {
+    const { anonymousId, platform, version, events } = body;
+    if (eventCount.get(appId).n + events.length > 2000 || eventTotal.get().n + events.length > 20000) return 429;
+    const digest = value => createHmac('sha256', key).update(JSON.stringify([appId, 'public', value])).digest('hex');
+    const distinct = digest(anonymousId);
+    for (const { name, id, at } of events) {
+      const h = digest([anonymousId, id]);
+      const uuid = [h.slice(0, 8), h.slice(8, 12), '4' + h.slice(13, 16), '8' + h.slice(17, 20), h.slice(20, 32)].join('-');
+      const timestamp = new Date(Math.min(now, at)).toISOString();
+      const added = addEvent.run(uuid, appId, now, JSON.stringify({
+        event: name === 'page_viewed' ? '$pageview' : name, timestamp,
+        properties: { distinct_id: distinct, app_id: appId, source: 'public_sdk', platform,
+          app_version: version, $geoip_disable: true, $process_person_profile: false },
+      }));
+      if (added.changes) touch.run(appId, now, name);
+    }
+    return 204;
+  }
   function record(grant, body, now) {
     const { appId, source, subject } = grant;
     const { installationId, platform, version, fault } = body;
@@ -76,7 +115,8 @@ export function openStore(path, key) {
   function recordBatch(items) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const statuses = items.map(({ grant, body, now }) => record(grant, body, now));
+      const statuses = items.map(({ grant, body, now, analytics }) =>
+        (analytics ? recordEvents : record)(grant, body, now));
       db.exec('COMMIT');
       return statuses;
     } catch (error) {
@@ -87,22 +127,33 @@ export function openStore(path, key) {
 
   function summary(apps, now) {
     const totals = new Map(overview.all(now - stale).map(r => [r.app, r]));
+    const seen = new Map(latest.all().map(r => [r.app,r]));
+    const queued = new Map(byApp.all().map(r => [r.app,r.n]));
     const applications = [...apps].map(([id, name]) => {
       const t = totals.get(id);
+      const last = seen.get(id);
       return { id, name, total: t?.total ?? 0, recent: t?.recent ?? 0, faults: t?.faults ?? 0,
+        pending: queued.get(id) ?? 0, lastEvent: last?.event ?? null,
+        lastEventAt: last ? new Date(last.last_seen).toISOString() : null,
         lastSeen: t ? new Date(t.lastSeen).toISOString() : null };
     }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     const instances = list.all(JSON.stringify([...apps.keys()])).map(r =>
       ({ ...r, name: apps.get(r.appId), lastSeen: new Date(r.lastSeen).toISOString() }));
-    return { applications, instances, pending: backlog.get().n };
+    return { applications, instances, pending: backlog.get().n + eventTotal.get().n };
   }
 
   return {
     recordBatch, summary,
-    queued: () => backlog.get().n,
+    queued: () => backlog.get().n + eventTotal.get().n,
     batch: apps => batch.all(JSON.stringify([...apps.keys()])).map(r => ({ uuid: r.id, ...JSON.parse(r.payload) })),
-    acknowledge: events => ack.run(JSON.stringify(events.map(e => e.uuid))),
-    prune(now) { expireEvents.run(now - 7 * day); expireInstances.run(now - 90 * day); },
+    events: () => analyticsBatch.all().map(r => ({ uuid: r.id, ...JSON.parse(r.payload) })),
+    acknowledge: (events, analytics = false) => (analytics ? clearEvents : ack).run(JSON.stringify(events.map(e => e.uuid))),
+    prune(now) {
+      expireEvents.run(now - 7 * day);
+      expireAnalytics.run(now - 7 * day);
+      expireInstances.run(now - 90 * day);
+      expireActivity.run(now - 90 * day);
+    },
     close: () => db.close(),
   };
 }
