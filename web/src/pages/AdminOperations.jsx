@@ -415,6 +415,7 @@ function Monitoring() {
         {data.applications.map(a => <option key={a.id} value={a.id}>{a.name} · {a.recent}/{a.total} 活跃 · {a.faults} 异常</option>)}
       </select>
       <span>待发送至 PostHog {data.pending} 条</span>
+      {filter && <a href={`/admin/apps/${filter}/analytics`} className="admin-action primary">数据分析</a>}
       {filter && <a href={`/admin/apps/${filter}/monitoring`} className="admin-action">配置与接入代码</a>}
     </div>
     {rows.length === 0 && <p className="ops-state">暂无终端上报。接入应用需主动发送版本和运行状态。</p>}

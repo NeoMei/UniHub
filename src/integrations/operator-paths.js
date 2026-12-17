@@ -13,7 +13,8 @@ export function enterpriseIdFromPath(path) {
 }
 
 export function isOperatorPath(path) {
-  return operatorPaths.has(path) || enterpriseIdFromPath(path) !== null;
+  const appPage = /^\/admin\/apps\/([^/]+)\/(analytics|monitoring)$/.exec(path);
+  return operatorPaths.has(path) || enterpriseIdFromPath(path) !== null || isUuid(appPage?.[1]);
 }
 
 export function operatorLoginQuery(path) {

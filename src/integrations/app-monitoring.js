@@ -85,7 +85,7 @@ export function registerAppMonitoring(app, pool, { config, deviceBearer, auth, w
     } catch { /* Report unavailability, not a misleading empty fleet. */ }
     return null;
   }
-  registerMonitoringSettings(app, pool, { auth, write, authorized, key, summary });
+  registerMonitoringSettings(app, pool, { auth, write, authorized, key, summary, owner, fetchImpl });
   app.get('/api/admin/integrations/monitoring', auth, async (req, reply) => {
     if (!authorized(req.auth)) return reply.code(403).send();
     reply.header('cache-control', 'no-store');

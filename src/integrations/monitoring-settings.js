@@ -1,8 +1,9 @@
 import { isUuid } from '../uuid.js';
+import { registerApplicationAnalytics } from './application-analytics.js';
 import { initialPolicy, validPolicy } from '../monitoring/policy.js';
 import { writeKey } from '../monitoring/protocol.js';
 
-export function registerMonitoringSettings(app, pool, { auth, write, authorized, key, summary }) {
+export function registerMonitoringSettings(app, pool, { auth, write, authorized, key, summary, owner, fetchImpl }) {
   const path = '/api/admin/apps/:appId/monitoring';
   async function application(req, reply) {
     reply.header('cache-control', 'no-store');
@@ -14,6 +15,7 @@ export function registerMonitoringSettings(app, pool, { auth, write, authorized,
     if (!row) return reply.code(404).send({ error: 'app_not_found' });
     return row;
   }
+  registerApplicationAnalytics(app, pool, { application, auth, summary, owner, fetchImpl });
   app.get(path, auth, async (req, reply) => {
     const appInfo = await application(req, reply);
     if (reply.sent) return;

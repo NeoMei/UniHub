@@ -349,7 +349,10 @@ function Registry({ onCreate, onDetail, onNavigate }) {
           <dt>应用运营</dt><dd>{app.operatorCount ? `${app.operatorCount} 人` : '仅平台管理员'}</dd></dl>
         <div className="ap-actions"><span className="ap-tag" data-tone="good">✓ 凭证已签发</span><span className="ap-tag" data-tone={app.publishedVersionCount ? 'good' : 'warn'}>{app.publishedVersionCount ? `已发布 ${app.publishedVersionCount} 个商品版本` : '待发布商品版本'}</span></div>
         <div className="ap-actions"><button className="admin-action" onClick={() => onDetail(app)}>配置 / 运营 / 联调</button>
-          {query.data.canManageMonitoring && <a className="admin-action" href={`/admin/apps/${app.id}/monitoring`}>访问与运行监测</a>}
+          {query.data.canManageMonitoring && <>
+            <a className="admin-action primary" href={`/admin/apps/${app.id}/analytics`}>数据分析</a>
+            <a className="admin-action" href={`/admin/apps/${app.id}/monitoring`}>访问与运行监测</a>
+          </>}
           <ProductLink appId={app.id} onNavigate={onNavigate} /></div>
       </article>)}</div>}
   </div>;

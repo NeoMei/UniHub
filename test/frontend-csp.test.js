@@ -1,6 +1,7 @@
 import { mockExperience, startLogin } from '../test-support/experience.js';
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { analyticsFixture } from '../test-support/analytics.js';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
@@ -41,6 +42,16 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
     };
+    if (request.url === '/api/login/') {
+      response.setHeader('Set-Cookie', ['sessionid=analytics-session; HttpOnly', 'posthog_csrftoken=csrf']);
+      return send(200, {});
+    }
+    if (request.url === '/api/projects/1/query/') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const { query } = JSON.parse(Buffer.concat(chunks).toString());
+      return send(200, analyticsFixture(query.query));
+    }
     if (request.url.startsWith('/oidc/private-lago/api/v1/')) {
       const key = request.headers.authorization;
       if (!['Bearer first-key', 'Bearer second-key'].includes(key)) return send(401, {});
@@ -91,7 +102,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   issuer = `http://127.0.0.1:${provider.address().port}/oidc`;
 
   const key = randomBytes(32).toString('hex');
-  const postHog = { userId: firstOrg, email: 'operator@example.test' };
+  const postHog = { userId: firstOrg, email: 'operator@example.test', service: new URL(issuer).origin };
   const collector = createCollector({ key, path: ':memory:', hashKey: randomBytes(32).toString('hex'),
     hub: 'http://hub.test', compatibility: false }, {
     fetchImpl: async (url, options) => {
@@ -195,7 +206,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
   assert.equal(op.region, 'cn');
   assert.equal(op.currency, 'CNY');
 
-  await app.inject({
+  const createdApp = await app.inject({
     method: 'POST', url: '/api/admin/apps', cookies: op.cookies, headers: { 'x-csrf-token': op.csrf },
     payload: { name: 'SuperWagie', description: 'AI Agent Hub', redirectUris: ['https://sw.example.test/cb'] },
   });
@@ -233,6 +244,17 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
 
   const appId = pubApps.json().apps[0].id;
   const settingsPath = '/api/admin/apps/' + appId + '/monitoring';
+  const analytics = '/api/admin/apps/' + appId + '/analytics';
+  assert.equal((await app.inject(analytics)).statusCode, 401);
+  assert.equal((await app.inject({ url: analytics, cookies: member.cookies })).statusCode, 403);
+  const dormant = await app.inject({ url: analytics, cookies: op.cookies });
+  assert.equal(dormant.headers['cache-control'], 'no-store');
+  assert.equal(dormant.json().behavior.status, 'disabled');
+  assert.equal(dormant.json().accounts.daily.length, 30);
+  assert.doesNotMatch(dormant.body, /writeKey|service|sessionid|password|instance/);
+  for (const filter of ['days=0','days=30&days=90','funnel=invalid,app_started','funnel=app_started,app_started']) {
+    assert.equal((await app.inject({ url: analytics + '?' + filter, cookies: op.cookies })).statusCode, 400);
+  }
   assert.equal((await app.inject({ url: settingsPath, cookies: member.cookies })).statusCode, 403);
   assert.equal((await app.inject({ method: 'PUT', url: settingsPath, cookies: op.cookies, payload: {} })).statusCode, 403);
   assert.equal((await app.inject({ url: settingsPath, cookies: op.cookies })).statusCode, 200);
@@ -242,7 +264,7 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     return res.body.split('<template id="portal-data">')[0];
   }
   const detailPath = '/admin/enterprises/' + member.activeAccountId;
-  for (const url of ['/admin/enterprises', detailPath, '/admin/manual-entries']) {
+  for (const url of ['/admin/enterprises', detailPath, '/admin/manual-entries', analytics.slice(4), settingsPath.slice(4)]) {
     const anonymous = await markup(url, {});
     const portal = '?portal=' + encodeURIComponent(url.slice(1));
     assert.ok(anonymous.includes('href="/login' + portal + '"'));
@@ -459,8 +481,27 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
     const { withAdminPage } = await import('../web/e2e/admin-browser.mjs');
     const { verifyMonitoring } = await import('../web/e2e/app-monitoring.mjs');
+    const { verifyAnalytics } = await import('../web/e2e/application-analytics.mjs');
+    await t.test('应用尚未开启行为分析时保留授权增长', () =>
+      withAdminPage(op, page => verifyAnalytics({ page, origin, appId, empty: true })));
     await t.test('监测配置回读与网页上报', () =>
       withAdminPage(op, page => verifyMonitoring({ page, origin, appId, collector, collectorOrigin })));
+    await t.test('数据分析、留存、调整漏斗与终端摘要', async () => {
+      const basic = 'Basic ' + Buffer.from(appId + ':' + createdApp.json().clientSecret).toString('base64');
+      const issued = await app.inject({ method: 'POST', url: '/api/apps/monitoring/token', headers: { authorization: basic } });
+      await collector.refresh();
+      for (const platform of ['esp32', 'server', 'android']) {
+        const report = await collector.app.inject({ method: 'POST', url: '/api/apps/monitoring/report',
+          headers: { authorization: 'Bearer ' + issued.json().token },
+          payload: { installationId: randomUUID(), platform, version: '1.2.0', fault: platform === 'esp32' ? 'WIFI_DOWN' : null } });
+        assert.equal(report.statusCode, 204);
+      }
+      const otherId = randomUUID();
+      await pool.query("INSERT INTO apps (id,name,client_secret_hash,redirect_uris) VALUES ($1,'Second app',$2,$3)",
+        [otherId, randomBytes(32), ['https://second.example.test/']]);
+      try { await withAdminPage(op, page => verifyAnalytics({ page, origin, appId, otherId })); }
+      finally { await pool.query('DELETE FROM apps WHERE id=$1', [otherId]); }
+    });
     const { verifyManualEntries } = await import('../web/e2e/manual-entries.mjs');
     await t.test('人工入账复核、钱包明细和整笔冲正', () =>
       withAdminPage(op, page => verifyManualEntries({ page, origin, operator: op })));

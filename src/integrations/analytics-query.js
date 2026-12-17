@@ -1,0 +1,133 @@
+import { isUuid } from '../uuid.js';
+import { validPolicy } from '../monitoring/policy.js';
+import { nativeLogin } from './posthog-portal.js';
+
+const dayMs = 86_400_000;
+export const shanghaiDay = time => Math.floor((time + 8 * 3600_000) / dayMs);
+export const dayLabel = day => new Date(day * dayMs).toISOString().slice(0, 10);
+const eventName = name => name === 'page_viewed' ? '$pageview' : name;
+const epoch = day => day * 86400 - 8 * 3600;
+
+export function analyticsQuery({ id, policy, steps, days, today }) {
+  // HogQL literals are constructed only from canonical IDs, bounded integers
+  // and policy-validated event identifiers. Never accept a browser expression.
+  if (!isUuid(id) || !validPolicy(policy) || !policy.analytics || ![7, 30, 90].includes(days)
+    || !Number.isSafeInteger(today) || steps.length > 3 || new Set(steps).size !== steps.length
+    || steps.some(step => !policy.events.includes(step))) throw new Error('Invalid analytics scope');
+  const start = today - days + 1;
+  const scope = `FROM events WHERE properties.app_id = '${id}' AND properties.source = 'public_sdk'
+    AND coalesce(properties.environment, '') != 'verification' AND event != 'instance_status'
+    AND timestamp < toDateTime(${epoch(today + 1)})`;
+  const period = `${scope} AND timestamp >= toDateTime(${epoch(start)})`;
+  const day = 'intDiv(toUnixTimestamp(timestamp) + 28800, 86400)';
+  // Collapse all older activity into one bucket per installation. It must
+  // still participate in the window so returning visitors are never new.
+  const parts = [
+    `SELECT 'daily', '', d, count(), sum(pv), countIf(pv > 0), countIf(d = firstDay),
+      countIf(d = firstDay + 1), countIf(d = firstDay + 7), countIf(d = firstDay + 30)
+    FROM (SELECT distinct_id, greatest(${day}, ${start - 1}) AS d,
+      countIf(event = '$pageview') AS pv, min(min(${day})) OVER (PARTITION BY distinct_id) AS firstDay
+      ${scope} GROUP BY distinct_id, d)
+    WHERE d >= ${start} GROUP BY d`,
+    `SELECT 'total', '', 0, uniqExactIf(distinct_id, ${day} >= ${start}),
+      uniqExactIf(distinct_id, ${day} >= ${today - 29}),
+      countIf(event = '$pageview' AND ${day} >= ${start}),
+      uniqExactIf(distinct_id, event = '$pageview' AND ${day} >= ${start}), 0, 0, 0
+    ${scope} AND timestamp >= toDateTime(${epoch(Math.min(today - 29, start))})`,
+    `SELECT 'event', event, 0, count(), uniqExact(distinct_id), 0, 0, 0, 0, 0
+    ${period} AND event IN (${policy.events.map(name => `'${eventName(name)}'`).join(', ')}) GROUP BY event`,
+    ...['platform', 'app_version'].map(key => `SELECT '${key}', label, 0, count(), 0, 0, 0, 0, 0, 0
+      FROM (SELECT distinct_id, argMax(properties.${key}, timestamp) AS label ${period} GROUP BY distinct_id)
+      GROUP BY label ORDER BY count() DESC, label LIMIT 10`),
+  ];
+  // abs returns the unsigned millisecond value required by windowFunnel.
+  if (steps.length >= 2) parts.push(`SELECT 'funnel', '', 0,
+    countIf(level >= 1), countIf(level >= 2), countIf(level >= 3), 0, 0, 0, 0
+    FROM (SELECT distinct_id, windowFunnel(${days * dayMs}, 'strict_increase')(
+      abs(toUnixTimestamp64Milli(timestamp)), ${steps.map(name => `event = '${eventName(name)}'`).join(', ')}) AS level
+      ${period} GROUP BY distinct_id)`);
+  return parts.join('\nUNION ALL\n');
+}
+
+function decode({ results, hasMore }, { today, days, steps, policy }) {
+  const start = today - days + 1;
+  const daily = Array.from({ length: days }, (_, i) => ({
+    date: dayLabel(start + i), active: 0, pv: 0, uv: 0, fresh: 0, returns: [0, 0, 0],
+  }));
+  const groups = { event: [], platform: [], app_version: [] };
+  let totals, funnel;
+  const invalid = () => { throw new Error('Invalid analytics response'); };
+  if (hasMore || !Array.isArray(results) || results.length > days + 62) invalid();
+  for (const row of results) {
+    if (!Array.isArray(row) || row.length !== 10 || !row.slice(2).every(n => Number.isSafeInteger(n) && n >= 0)) invalid();
+    const [kind, label, day, a, b, c, d, ...returns] = row;
+    if (kind === 'total') totals = { active: a, mau: b, pv: c, uv: d };
+    else if (kind === 'daily' && daily[day - start]) {
+      Object.assign(daily[day - start], { active: a, pv: b, uv: c, fresh: d, returns });
+    } else if (kind === 'funnel') funnel = steps.map((name, i) => ({ name, count: row[3 + i] }));
+    else if (kind === 'event') {
+      const name = policy.events.find(e => eventName(e) === label);
+      if (!name) invalid();
+      groups.event.push({ name, count: a, visitors: b });
+    } else if (kind === 'platform' || kind === 'app_version') {
+      groups[kind].push({ name: typeof label === 'string' && /^[\w.+-]{1,48}$/.test(label) ? label : '未知', count: a });
+    } else invalid();
+  }
+  if (!totals || (steps.length >= 2 && !funnel)) invalid();
+  // Only include first visits and exact N-day returns inside the selected
+  // interval. Today's partial return day is not eligible for either side.
+  const retention = [1, 7, 30].map((offset, i) => {
+    let eligible = 0, retained = 0;
+    for (let j = 0; j + offset < days - 1; j++) {
+      eligible += daily[j].fresh;
+      retained += daily[j + offset].returns[i];
+    }
+    return { offset, eligible, retained };
+  });
+  return { totals, daily, funnel, retention, ...groups };
+}
+
+export function createAnalyticsReader(owner, fetchImpl = fetch) {
+  const cache = new Map();
+  const running = new Map();
+  let session, signingIn;
+  async function read(scope) {
+    const query = analyticsQuery(scope);
+    if (!session || session.expires <= Date.now()) {
+      signingIn ??= nativeLogin(owner, fetchImpl, 4000).finally(() => { signingIn = null; });
+      const login = await signingIn;
+      const pairs = login?.cookies.map(cookie => cookie.split(';')[0]);
+      const csrf = pairs?.find(pair => pair.startsWith('posthog_csrftoken='))?.split('=')[1];
+      if (!csrf) throw new Error('Analytics session unavailable');
+      session = { csrf, cookie: pairs.join('; '), expires: Date.now() + 900_000 };
+    }
+    const current = session;
+    const response = await fetchImpl(owner.service + '/api/projects/1/query/', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https',
+        Origin: 'https://analytics.quukk.com', Referer: 'https://analytics.quukk.com/',
+        Cookie: current.cookie, 'X-CSRFToken': current.csrf },
+      body: JSON.stringify({ query: { kind: 'HogQLQuery', query }, refresh: 'force_blocking' }),
+    });
+    if (!response.ok) {
+      if ([401, 403].includes(response.status) && session === current) session = null;
+      await response.body?.cancel();
+      throw new Error('Analytics unavailable');
+    }
+    return { ...decode(await response.json(), scope), asOf: new Date().toISOString() };
+  }
+  return scope => {
+    const key = JSON.stringify([scope.id, scope.revision, scope.today, scope.days, scope.steps]);
+    if (cache.get(key)?.expires > Date.now()) return cache.get(key).value;
+    if (running.has(key)) return running.get(key);
+    if (running.size >= 4) return null;
+    const job = read(scope).catch(() => null).then(value => {
+      if (cache.size >= 64) cache.delete(cache.keys().next().value);
+      cache.set(key, { value, expires: Date.now() + (value ? 60_000 : 5000) });
+      running.delete(key);
+      return value;
+    });
+    running.set(key, job);
+    return job;
+  };
+}

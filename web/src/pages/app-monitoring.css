@@ -21,7 +21,7 @@
 
 /* The rest of the desktop operations console keeps its original minimum width. */
 @media (max-width: 1023px) {
-  .operator-shell:has(.mon-page, .mon-registry) {
+  .operator-shell:has(.mon-page, .mon-registry, .an-page) {
     min-width: 0;
     .operator-body { grid-template-columns: minmax(0, 1fr); }
     .operator-sidebar { overflow-x: auto; padding: .4rem; }

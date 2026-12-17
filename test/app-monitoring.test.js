@@ -6,6 +6,7 @@ import pg from 'pg';
 import { migrateDatabase } from '../src/database.js';
 import { requireDeviceGrant } from '../src/device-auth.js';
 import { registerAppMonitoring, readMonitoringConfig } from '../src/integrations/app-monitoring.js';
+import { authorizations } from '../src/integrations/application-analytics.js';
 
 import { createCollector, readCollectorConfig } from '../src/monitoring/collector.js';
 
@@ -106,6 +107,17 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   })).statusCode;
   const status = () => app.inject('/api/admin/integrations/monitoring');
   const path = '/api/admin/apps/' + appId + '/monitoring';
+  const analytics = (id = appId) => app.inject('/api/admin/apps/' + id + '/analytics?days=7');
+  assert.equal((await analytics()).json().accounts.current, 1);
+  assert.equal((await analytics(otherId)).json().accounts.current, 0);
+  await pool.query(`INSERT INTO user_app_authorizations (user_id, app_id, first_authorized_at, revoked_at)
+    VALUES ($1,$2,'2026-12-17 16:00:00Z',now())`, [userId, otherId]);
+  const counts = await authorizations(pool, otherId, 20805, 7);
+  assert.equal(counts.daily.at(-1).date, '2026-12-18');
+  assert.equal(counts.daily.at(-1).count, 1);
+  assert.equal(counts.current, 0);
+  assert.equal(counts.total, 1);
+  await pool.query('DELETE FROM user_app_authorizations WHERE app_id=$1', [otherId]);
   const read = () => app.inject(path);
   const save = (policy, revision = 0) => app.inject({ method: 'PUT', url: path, payload: { policy, revision } });
   const defaults = (await read()).json();
@@ -145,6 +157,11 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   assert.equal(first.pending, 2);
   assert.equal(first.applications.find(a => a.id === appId).faults, 1);
   assert.equal(first.applications.find(a => a.id === otherId).total, 0);
+  const dashboard = (await analytics()).json();
+  assert.equal(dashboard.behavior.status, 'unavailable');
+  assert.equal(dashboard.runtime.faults, 1);
+  assert.deepEqual(dashboard.runtime.issues, [{ name: 'WIFI_DOWN', count: 1 }]);
+  assert.equal(dashboard.runtime.versions[0].name, '1.3.0');
   assert.equal(await send({ version: '1.3.0' }), 204);
   now += 16 * 60000;
   assert.equal(await send(), 503);
@@ -165,6 +182,7 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   assert.equal((await issue('device', 'Bearer ' + token)).statusCode, 401);
   assert.equal(await mobile(), 401);
   active = { ...owner, userId: randomUUID() };
+  assert.equal((await analytics()).statusCode, 403);
   assert.equal((await status()).statusCode, 403);
   assert.equal((await read()).statusCode, 403);
   assert.equal((await save(policy, 1)).statusCode, 403);
