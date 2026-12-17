@@ -485,8 +485,9 @@ function Subsystems({ session, onNavigate }) {
         ['计量目录', '可在路由与售价页的 APIRouter 分区按 API 品牌管理'],
       ]} />
     </Panel>}
-    {data?.postHog && <Panel title="PostHog" note="查看网站、应用和设备的接入情况、活跃趋势与留存" action={<PortalLink href="/posthog">打开 PostHog</PortalLink>}>
-      {data.monitoring ? <Monitoring /> : <p>使用当前 UniHub 管理员身份登录分析后台。</p>}
+    {data?.postHog && <Panel title="PostHog" note={data.monitoring ? '采集网站、应用和设备事件。选择应用，在 UniHub 查看分析结果。' : '事件采集与分析服务'}
+      action={data.monitoring ? <Link href="/admin/apps" onNavigate={onNavigate} className="admin-action primary">按应用查看数据</Link> : null}>
+      {data.monitoring ? <Monitoring /> : <p>可从下方「原生后台」进入管理控制台。</p>}
     </Panel>}
     <Panel title="Lago OSS" note="企业账单异步出账" action={<Link href="/admin/integrations/subsystems/billing" onNavigate={onNavigate} className="admin-action primary">管理组织账单</Link>}>
       <Fields entries={[
@@ -500,6 +501,7 @@ function Subsystems({ session, onNavigate }) {
     </Panel>
     <details className="ops-inset"><summary>原生后台</summary>
       <div className="ops-actions ops-pad"><PortalLink href="/auth">打开 Logto 原后台</PortalLink>
+        {data?.postHog && <PortalLink href="/posthog">PostHog 高级管理</PortalLink>}
         <PortalLink href="/llmrouter">打开 LLMRouter 原后台</PortalLink>
         <PortalLink href="/apirouter">打开 APIRouter 原后台</PortalLink>
         <PortalLink href="/paylab/auth/unihub">打开 Lago 原后台</PortalLink></div>

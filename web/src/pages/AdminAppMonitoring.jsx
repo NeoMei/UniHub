@@ -125,17 +125,16 @@ function MonitoringForm({ data, session, refresh, busy, notice }) {
     <header className="ap-row">
       <div className="ap-stack-small"><div className="ap-row"><h1 className="admin-title">{data.name} · 访问与运行监测</h1>
         <span className="ap-tag" data-tone={status === 'synced' && received ? 'good' : sync[status] ? 'warn' : ''}>{badge}</span></div>
-        <p className="ap-muted">PostHog 项目　UniHub　·　筛选条件　<code>app_id = {data.id}</code></p></div>
+        <p className="ap-muted">在这里设置采集范围，接入后点击「数据分析」查看本应用的访问、留存和终端状态。</p></div>
       <div className="ap-actions"><button className="admin-action" disabled={busy || saving}
         onClick={() => { if (!changed || window.confirm('刷新会放弃未保存的设置，继续吗？')) refresh(''); }}><RefreshCw size={14} />刷新</button>
-        <a className="admin-action primary" href={`/admin/apps/${data.id}/analytics`}>数据分析</a>
-        <a className="admin-action" href="/posthog" target="_blank" rel="noopener noreferrer">打开 PostHog ↗</a></div>
+        <a className="admin-action primary" href={`/admin/apps/${data.id}/analytics`}>数据分析</a></div>
     </header>
     {notice && !changed && <p role="status" className="ap-note good">{notice}</p>}
     {status === 'unavailable' && <p className="ap-note warning">暂时无法读取上报数据，仍可保存设置。请在采集器恢复后刷新。</p>}
     <section className="ap-panel mon-metrics" aria-label="当前上报情况">
       {[[ '近 15 分钟活跃', s ? s.recent + ' / ' + s.total : '—' ], ['异常终端', s?.faults ?? '—'],
-        ['待发至 PostHog', s?.pending ?? '—'], ['最近状态上报', s?.lastSeen ? formatDateTime(s.lastSeen) : '—'],
+        ['待同步记录', s?.pending ?? '—'], ['最近状态上报', s?.lastSeen ? formatDateTime(s.lastSeen) : '—'],
         ['最近行为事件', s?.lastEvent || '—']].map(([title, value]) => <div key={title}><small>{title}</small><strong>{value}</strong>
           {title === '最近行为事件' && s?.lastEventAt && <small>{formatDateTime(s.lastEventAt)}</small>}</div>)}
     </section>

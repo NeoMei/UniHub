@@ -9,6 +9,7 @@ export async function verifyAnalytics({ page, origin, appId, otherId, empty = fa
   await page.locator(`a[href="${path}"]`).click();
   await page.getByRole('heading', { name: '每日趋势' }).waitFor();
   assert.equal(page.url(), origin + path);
+  assert.equal(await page.locator('a[href="/posthog"]').count(), 0);
   assert.equal(await page.getByLabel('选择应用').inputValue(), appId);
   assert.ok(await page.title());
   const button = name => page.getByRole('button', { name, exact: true });
@@ -52,5 +53,9 @@ export async function verifyAnalytics({ page, origin, appId, otherId, empty = fa
   }
   await page.getByRole('link', { name: '监测设置' }).click();
   await page.getByRole('link', { name: '数据分析' }).waitFor();
+  assert.equal(await page.locator('a[href="/posthog"]').count(), 0);
+  await page.getByRole('link', { name: '数据分析' }).click();
+  await page.getByRole('heading', { name: '每日趋势' }).waitFor();
+  assert.equal(page.url(), origin + '/admin/apps/' + (otherId ?? appId) + '/analytics');
   assert.deepEqual(problems, []);
 }
