@@ -395,7 +395,7 @@ test('credit_pack checkout blocks rapid duplicate charges across fresh idempoten
     userId: grant.userId,
     region: 'cn',
     currency: 'CNY',
-    input: { appId: grant.appId, versionId: catalog.versionId, tierId: 'pack', quantity: 2, orderType: 'credit_pack', idempotencyKey: portalKey },
+    input: { appId: grant.appId, versionId: catalog.versionId, tierId: 'pro', quantity: 1, orderType: 'subscribe', idempotencyKey: portalKey },
   }), (err) => err.code === 'idempotency_conflict' && err.status === 409);
 
   await assert.rejects(() => createCheckout(pool, {
