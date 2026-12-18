@@ -18,6 +18,11 @@ export async function verifyAnalytics({ page, origin, appId, otherId, empty = fa
     assert.equal(await page.getByText(/今日浏览量/).count(), 0);
   } else {
     await page.getByText('WIFI_DOWN', { exact: true }).waitFor();
+    await page.getByRole('button', { name: /展开全部 .* 项/ }).click();
+    for (const name of ['创建会话', '发送消息', '切换模型', '启动任务', '任务执行成功',
+      '读取设备屏幕', '单步操作成功', '批量操作成功']) {
+      await page.locator('.an-rank > span').filter({ hasText: name }).first().waitFor();
+    }
     await page.getByLabel('网站可用性').getByText('正常', { exact: true }).waitFor();
     assert.equal(await page.getByText('1.0.0-probe').count(), 0);
     await page.getByText('50.0%', { exact: true }).first().waitFor();
