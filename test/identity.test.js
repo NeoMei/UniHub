@@ -348,7 +348,7 @@ test('企业撤权立即约束旧会话和付款账户，用户仍可切回个�
     method: 'POST', url: '/api/session/account', cookies: owner.cookies, payload: { accountId: companyId },
   })).statusCode, 403);
   const memberUrl = `/api/accounts/${companyId}/members/${member.user.id}`;
-  const update = (hasSeat) => change(app, owner, 'PUT', memberUrl, { role: 'member', canRecharge: false, canPurchase: true, hasSeat });
+  const update = (hasSeat, extra = {}) => change(app, owner, 'PUT', memberUrl, { role: 'member', canRecharge: false, canPurchase: true, hasSeat, ...extra });
   assert.equal((await update(true)).statusCode, 204);
   assert.equal((await change(app, outsider, 'POST', '/api/session/account', { accountId: companyId })).statusCode, 403);
   assert.equal((await change(app, member, 'POST', '/api/session/account', { accountId: companyId })).statusCode, 200);
@@ -362,8 +362,10 @@ test('企业撤权立即约束旧会话和付款账户，用户仍可切回个�
   assert.equal((await can('issue-key')).statusCode, 200);
   assert.equal((await update(false)).statusCode, 204);
   assert.equal((await can('issue-key')).statusCode, 403);
+  assert.equal((await can('purchase')).statusCode, 200);
+  assert.equal((await update(false, { accessTier: 'free' })).statusCode, 204);
   assert.equal((await can('purchase')).statusCode, 403);
-  assert.equal((await update(true)).statusCode, 204);
+  assert.equal((await update(true, { accessTier: 'paid' })).statusCode, 204);
   assert.equal((await can('purchase')).statusCode, 200);
   assert.equal((await change(app, owner, 'DELETE', memberUrl)).statusCode, 204);
   assert.equal((await can('purchase')).statusCode, 403);

@@ -198,12 +198,13 @@ test('enterprise subscription totals, retry quantity, permissions and seat grant
   const { pool, grant, store, checkout, input } = await fixture(t);
   const accountId = randomUUID();
   await pool.query("INSERT INTO accounts VALUES ($1,'enterprise','Team',$2)", [accountId, grant.userId]);
-  await pool.query("INSERT INTO enterprise_members (account_id,user_id,role,can_purchase) VALUES ($1,$2,'admin',true)", [accountId, grant.userId]);
+  await pool.query("INSERT INTO enterprise_members (account_id,user_id,role,can_purchase,access_tier) VALUES ($1,$2,'member',true,'paid')", [accountId, grant.userId]);
   await pool.query(`INSERT INTO commerce_versions
     (id,version_code,app_id,account_kind,region,currency,effective_at,cards_snapshot,change_summary,published_by)
     SELECT $1,'enterprise-fixture',app_id,'enterprise',region,currency,statement_timestamp(),cards_snapshot,'fixture',published_by
     FROM commerce_versions WHERE id = $2`, [randomUUID(), input.versionId]);
   grant.accountId = accountId;
+  assert.equal((await store()).account.canPurchase, true);
   const body = { ...input, versionId: (await store()).catalog.versionId, quantity: 3 };
   await pool.query('UPDATE wallet_accounts SET available_minor = 1000 WHERE account_id = $1', [accountId]);
   const first = await checkout(body);
@@ -217,15 +218,19 @@ test('enterprise subscription totals, retry quantity, permissions and seat grant
   assert.equal(granted.credits.availableUnits, '9000000');
   assert.equal(granted.wallet.availableMinor, '700');
   const subscriptionId = granted.memberships[0].id;
-  await pool.query(`INSERT INTO enterprise_app_seats (account_id, app_id, subscription_id, user_id, assigned_by)
-    VALUES ($1, $2, $3, $4, $4) ON CONFLICT DO NOTHING`, [accountId, grant.appId, subscriptionId, grant.userId]);
-  await pool.query("UPDATE enterprise_members SET role = 'member' WHERE account_id = $1", [accountId]);
-  assert.equal((await store()).account.canPurchase, true);
+  const assignedSeats = await pool.query(
+    'SELECT user_id FROM enterprise_app_seats WHERE account_id = $1 AND app_id = $2 AND subscription_id = $3',
+    [accountId, grant.appId, subscriptionId],
+  );
+  assert.deepEqual(assignedSeats.rows.map((r) => r.user_id), [grant.userId]);
   await pool.query("UPDATE app_subscriptions SET status = 'superseded' WHERE id = $1", [subscriptionId]);
+  assert.equal((await store()).account.canPurchase, true);
+  await pool.query("UPDATE enterprise_members SET access_tier = 'free' WHERE account_id = $1", [accountId]);
   assert.equal((await store()).account.canPurchase, false);
   assert.equal((await checkout({ ...body, tierId: 'pack', quantity: 1, idempotencyKey: randomUUID() })).statusCode, 403);
-  await pool.query('UPDATE enterprise_members SET can_purchase = false WHERE account_id = $1', [accountId]);
-  assert.equal((await checkout(body)).statusCode, 403);
+  await pool.query("UPDATE enterprise_members SET access_tier = 'paid', can_purchase = false WHERE account_id = $1", [accountId]);
+  assert.equal((await store()).account.canPurchase, false);
+  assert.equal((await checkout({ ...body, idempotencyKey: randomUUID() })).statusCode, 403);
 });
 
 test('personal upgrade uses a live quote, full wallet charge and one old-plan credit', async t => {

@@ -1242,6 +1242,7 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
   const [statusMsg, setStatusMsg] = useState(null);
 
   const isEnt = session.activeAccount?.kind === 'enterprise';
+  const isOwner = isEnt && session.activeAccount?.role === 'owner';
   const canManageEnt = isEnt && ['owner', 'admin'].includes(session.activeAccount?.role);
   const entId = session.activeAccountId;
 
@@ -1423,6 +1424,7 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
           <div className="rounded-2xl border border-[#DEE8EC] bg-white p-5 space-y-4">
             <div className="space-y-3">
               <div className="text-sm font-bold">应用席位分配（{activeAppSub ? `已订 ${activeAppSub.seatCount} 席 / 已分 ${seats.length} 席` : '当前应用无订阅'}）</div>
+              <p className="text-xs text-[#142B35]/65">开启「购买」权限的付费成员或企业管理员可直接使用企业余额购买应用席位（在应用内首次开通时会自动为购买人分配 1 席）。</p>
               <ConnectedAppSwitcher
                 variant="pills"
                 apps={publicApps}
@@ -1459,15 +1461,37 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
                 <tbody className="divide-y divide-[#DEE8EC]">
                   {members.map((m) => {
                     const seat = seats.find((s) => s.userId === m.id);
+                    const canEditRole = isOwner && m.role !== 'owner';
+                    const canEditMember = isOwner || m.role === 'member';
                     return (
                       <tr key={m.id}>
                         <td className="py-2.5 pr-3 font-medium">{m.name || m.id.slice(0, 8)}</td>
-                        <td className="py-2.5 pr-3 text-xs">{ROLE_LABELS[m.role] ?? m.role}</td>
-                        <td className="py-2.5 pr-3"><select aria-label={'成员类型 ' + (m.name || m.id)} value={m.accessTier ?? 'paid'} onChange={e => updateMember(m, { accessTier: e.target.value })} className="rounded-lg border border-[#DEE8EC] px-2 py-1 text-xs"><option value="paid">付费成员</option><option value="free">免费成员</option></select></td>
+                        <td className="py-2.5 pr-3 text-xs">
+                          {canEditRole ? (
+                            <select
+                              aria-label={'角色 ' + (m.name || m.id)}
+                              value={m.role}
+                              onChange={e => updateMember(m, { role: e.target.value })}
+                              className="rounded-lg border border-[#DEE8EC] px-2 py-1 text-xs"
+                            >
+                              <option value="member">{ROLE_LABELS.member}</option>
+                              <option value="admin">{ROLE_LABELS.admin}</option>
+                            </select>
+                          ) : (
+                            ROLE_LABELS[m.role] ?? m.role
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          {canEditMember ? (
+                            <select aria-label={'成员类型 ' + (m.name || m.id)} value={m.accessTier ?? 'paid'} onChange={e => updateMember(m, { accessTier: e.target.value })} className="rounded-lg border border-[#DEE8EC] px-2 py-1 text-xs"><option value="paid">付费成员</option><option value="free">免费成员</option></select>
+                          ) : (
+                            <span className="text-xs text-[#142B35]/70">{(m.accessTier ?? 'paid') === 'free' ? '免费成员' : '付费成员'}</span>
+                          )}
+                        </td>
                         <td className="py-2.5 pr-3 space-x-1.5 text-xs">
                           {m.role === 'owner' ? (
                             <span className="text-[#142B35]/65">全权限</span>
-                          ) : (
+                          ) : canEditMember ? (
                             <>
                               <button type="button" onClick={() => updateMember(m, { canRecharge: !m.canRecharge })} className={`rounded px-2 py-0.5 border ${m.canRecharge ? 'border-[#087F8C] text-[#087F8C]' : 'border-[#DEE8EC] text-[#142B35]/50'}`}>
                                 充值:{m.canRecharge ? '开' : '关'}
@@ -1476,6 +1500,10 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
                                 购买:{m.canPurchase ? '开' : '关'}
                               </button>
                             </>
+                          ) : (
+                            <span className="text-[#142B35]/65">
+                              充值:{m.canRecharge ? '开' : '关'} / 购买:{m.canPurchase ? '开' : '关'}
+                            </span>
                           )}
                         </td>
                         <td className="py-2.5 pr-3">
@@ -1505,7 +1533,7 @@ export function EnterprisePage({ session, publicApps, onRefreshSession }) {
                           </div>
                         </td>
                         <td className="py-2.5">
-                          {m.role !== 'owner' && (
+                          {m.role !== 'owner' && canEditMember && (
                             <button type="button" onClick={() => removeMember(m.id)} className="rounded-lg border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50">
                               移除
                             </button>

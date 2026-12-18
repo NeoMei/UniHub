@@ -73,6 +73,7 @@ function orderNo() {
 export async function readPurchaseAccount(connection, accountId, userId, appId) {
   const { rows: [account] } = await connection.query(`
     SELECT a.id, a.kind, m.role, COALESCE(m.can_purchase, false) AS can_purchase,
+      COALESCE(m.access_tier, 'paid') AS access_tier,
       EXISTS (
         SELECT 1 FROM enterprise_app_seats e
         JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
@@ -85,7 +86,7 @@ export async function readPurchaseAccount(connection, accountId, userId, appId) 
   [accountId, userId, appId]);
   if (!account) throw new BillingError('account_forbidden', 403);
   return { ...account, canPurchase: account.kind === 'personal'
-    || (account.can_purchase && (account.role !== 'member' || account.has_app_seat)) };
+    || (account.can_purchase && (account.role !== 'member' || account.access_tier === 'paid')) };
 }
 
 function cardFromVersion(version, tierId) {

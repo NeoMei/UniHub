@@ -8,7 +8,7 @@ const accountPermissions = new Map([
 const accountQuery = `
   SELECT a.id, a.kind, a.name, m.role, COALESCE(m.access_tier, 'paid') AS "accessTier",
     (a.kind = 'personal' OR COALESCE(m.can_recharge, false)) AS "canRecharge",
-    (a.kind = 'personal' OR COALESCE(m.can_purchase AND (m.role IN ('owner', 'admin') OR m.has_seat), false)) AS "canPurchase",
+    (a.kind = 'personal' OR COALESCE(m.can_purchase AND (m.role IN ('owner', 'admin') OR COALESCE(m.access_tier, 'paid') = 'paid'), false)) AS "canPurchase",
     (a.kind = 'personal' OR COALESCE(m.access_tier = 'paid' AND m.has_seat, false)) AS "canIssueKey"
   FROM accounts a
   LEFT JOIN enterprise_members m ON a.id = m.account_id AND m.user_id = $1

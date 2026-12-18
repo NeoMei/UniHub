@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { queryProviderRefund, refundProviderPayment, refundRequestNo } from '../src/payments/providers.js';
+import { readPurchaseAccount } from '../src/billing/orders.js';
 import {
   allocateCreditUnits,
   creditsToUnits,
@@ -129,4 +130,38 @@ test('统一结账输入固定应用、商品、数量和订单类型', () => {
   assert.equal(normalizeCheckoutInput({
     appId: '123e4567-e89b-12d3-a456-426614174000', tierId: 'x', quantity: 0,
   }), null);
+});
+
+test('readPurchaseAccount allows authorized paid enterprise members to buy seats before holding a seat', async () => {
+  const mockConn = (row) => ({
+    query: async (sql) => {
+      assert.match(sql, /COALESCE\(m\.access_tier, 'paid'\) AS access_tier/);
+      return { rows: row ? [row] : [] };
+    },
+  });
+
+  const paidMemberWithPurchase = await readPurchaseAccount(mockConn({
+    id: 'acc-1', kind: 'enterprise', role: 'member', can_purchase: true, access_tier: 'paid', has_app_seat: false,
+  }), 'acc-1', 'user-1', 'app-1');
+  assert.equal(paidMemberWithPurchase.canPurchase, true);
+
+  const freeMemberWithPurchase = await readPurchaseAccount(mockConn({
+    id: 'acc-1', kind: 'enterprise', role: 'member', can_purchase: true, access_tier: 'free', has_app_seat: false,
+  }), 'acc-1', 'user-1', 'app-1');
+  assert.equal(freeMemberWithPurchase.canPurchase, false);
+
+  const paidMemberWithoutPurchase = await readPurchaseAccount(mockConn({
+    id: 'acc-1', kind: 'enterprise', role: 'member', can_purchase: false, access_tier: 'paid', has_app_seat: true,
+  }), 'acc-1', 'user-1', 'app-1');
+  assert.equal(paidMemberWithoutPurchase.canPurchase, false);
+
+  const adminWithPurchase = await readPurchaseAccount(mockConn({
+    id: 'acc-1', kind: 'enterprise', role: 'admin', can_purchase: true, access_tier: 'free', has_app_seat: false,
+  }), 'acc-1', 'user-1', 'app-1');
+  assert.equal(adminWithPurchase.canPurchase, true);
+
+  const personal = await readPurchaseAccount(mockConn({
+    id: 'acc-2', kind: 'personal', role: null, can_purchase: false, access_tier: 'paid', has_app_seat: false,
+  }), 'acc-2', 'user-1', 'app-1');
+  assert.equal(personal.canPurchase, true);
 });
