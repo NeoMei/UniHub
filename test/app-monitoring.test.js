@@ -74,7 +74,8 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   let down = false;
   const proxy = server => async (url, options) => {
     assert.equal(options.redirect, 'error');
-    const result = await server.inject({ url: new URL(url).pathname, headers: options.headers });
+    const target = new URL(url);
+    const result = await server.inject({ url: target.pathname + target.search, headers: options.headers });
     return new Response(result.body, { status: result.statusCode });
   };
   const collector = createCollector(settings, {
@@ -168,6 +169,18 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   assert.equal(dashboard.runtime.faults, 1);
   assert.deepEqual(dashboard.runtime.issues, [{ name: 'WIFI_DOWN', count: 1 }]);
   assert.equal(dashboard.runtime.versions[0].name, '1.3.0');
+  const devices = (await app.inject('/api/admin/apps/' + appId + '/analytics?view=devices')).json();
+  assert.equal(devices.behavior, undefined);
+  assert.equal(devices.runtime.offline, 0);
+  assert.equal(devices.runtime.devices.length, 1);
+  assert.equal(devices.runtime.devices[0].online, true);
+  assert.equal(devices.runtime.devices[0].fault, 'WIFI_DOWN');
+  assert.deepEqual(devices.runtime.firmware, [{ name: '1.3.0', count: 1 }]);
+  assert.ok(!JSON.stringify(devices).includes(report.installationId));
+  for (const query of ['view=invalid','view=app&view=web','view=devices&funnel=app_started,app_updated',
+    'view=app&funnel=page_viewed,app_started']) {
+    assert.equal((await app.inject('/api/admin/apps/' + appId + '/analytics?' + query)).statusCode, 400);
+  }
   assert.equal(await send({ version: '1.3.0' }), 204);
   now += 16 * 60000;
   assert.equal(await send(), 503);

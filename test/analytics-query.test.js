@@ -100,3 +100,43 @@ test('partial, malformed and failed analytics queries do not look like zero usag
   assert.equal(stats.faults, null);
   assert.doesNotMatch(JSON.stringify(stats), /HIDDEN|web/);
 });
+
+test('website and app queries isolate installations, first starts, foreground time and cached results', async () => {
+  const input = { ...scope, steps: [] };
+  const app = analyticsQuery({ ...input, view: 'app' });
+  const web = analyticsQuery({ ...input, view: 'web' });
+  assert.ok(web.split('UNION ALL').every(part => part.includes("AND properties.platform = 'web'")));
+  assert.ok(app.split('UNION ALL').every(part => part.includes("AND properties.platform IN (")));
+  assert.match(app, /min\(min\(if\(event = 'app_started'/);
+  assert.match(app, /foreground_seconds/);
+  assert.doesNotMatch(web, /foreground_seconds/);
+  assert.throws(() => analyticsQuery({ ...input, view: 'devices' }));
+  let calls = 0;
+  const reader = createAnalyticsReader(owner, async (url, options) => {
+    if (url.endsWith('/api/login/')) return login();
+    calls++;
+    const isApp = JSON.parse(options.body).query.query.includes("SELECT 'usage'");
+    return Response.json({ results: isApp ? [
+      ['daily', '', 20800, 3, 0, 0, 2, 0, 0, 0],
+      ['daily', '', 20801, 1, 0, 0, 0, 1, 0, 0],
+      ['usage', '', 20800, 4, 250, 2, 0, 0, 0, 0],
+      ['usage', '', 20801, 0, 80, 1, 0, 0, 0, 0],
+      ['total', '', 0, 3, 5, 0, 0, 0, 0, 0],
+    ] : [
+      ['total', '', 0, 0, 0, 0, 0, 0, 0, 0],
+      ['counts', '', 20800, 65, 75, 0, 0, 0, 0, 0],
+    ] });
+  });
+  const website = await reader({ ...input, view: 'web' });
+  const client = await reader({ ...input, view: 'app' });
+  assert.equal(calls, 2);
+  assert.equal(website.totals.pv, 65);
+  assert.equal(website.totals.active, 0);
+  assert.equal(client.totals.pv, 0);
+  assert.equal(client.totals.fresh, 2);
+  assert.equal(client.totals.starts, 4);
+  assert.equal(client.totals.seconds, 330);
+  assert.equal(client.totals.intervals, 3);
+  assert.equal(client.totals.mau, 5);
+  assert.deepEqual(client.retention[0], { offset: 1, eligible: 2, retained: 1 });
+});

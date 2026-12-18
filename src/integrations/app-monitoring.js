@@ -74,9 +74,9 @@ export function registerAppMonitoring(app, pool, { config, deviceBearer, auth, w
   // connection while waiting for it or attach its health to core readiness.
   const authorized = session => isPlatformOperator(session) && session.userId === owner.userId
     && session.email?.toLowerCase() === owner.email;
-  async function summary() {
+  async function summary(appId) {
     try {
-      const response = await fetchImpl(origin + '/internal/summary', {
+      const response = await fetchImpl(origin + '/internal/summary' + (appId ? '?appId=' + encodeURIComponent(appId) : ''), {
         redirect: 'error', signal: AbortSignal.timeout(1800),
         headers: { authorization: internalAuth(key, 'summary') },
       });

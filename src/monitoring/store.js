@@ -78,14 +78,15 @@ export function openStore(path, key) {
     if (eventCount.get(appId).n + events.length > 2000 || eventTotal.get().n + events.length > 20000) return 429;
     const digest = value => createHmac('sha256', key).update(JSON.stringify([appId, 'public', value])).digest('hex');
     const distinct = digest(anonymousId);
-    for (const { name, id, at } of events) {
+    for (const { name, id, at, seconds } of events) {
       const h = digest([anonymousId, id]);
       const uuid = [h.slice(0, 8), h.slice(8, 12), '4' + h.slice(13, 16), '8' + h.slice(17, 20), h.slice(20, 32)].join('-');
       const timestamp = new Date(Math.min(now, at)).toISOString();
       const added = addEvent.run(uuid, appId, now, JSON.stringify({
         event: name === 'page_viewed' ? '$pageview' : name, timestamp,
         properties: { distinct_id: distinct, app_id: appId, source: 'public_sdk', platform,
-          app_version: version, $geoip_disable: true, $process_person_profile: false },
+          app_version: version, ...(name === 'app_foreground' && { foreground_seconds: seconds }),
+          $geoip_disable: true, $process_person_profile: false },
       }));
       if (added.changes) touch.run(appId, now, name);
     }
@@ -149,7 +150,7 @@ export function openStore(path, key) {
         lastSeen: t ? new Date(t.lastSeen).toISOString() : null };
     }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     const instances = list.all(JSON.stringify([...apps.keys()]), siteProbeVersion).map(r =>
-      ({ ...r, name: apps.get(r.appId), lastSeen: new Date(r.lastSeen).toISOString() }));
+      ({ ...r, name: apps.get(r.appId), online: r.lastSeen >= now - stale, lastSeen: new Date(r.lastSeen).toISOString() }));
     return { applications, instances, pending: backlog.get().n + eventTotal.get().n };
   }
 
