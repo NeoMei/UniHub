@@ -125,7 +125,20 @@ test('统一结账输入固定应用、商品、数量和订单类型', () => {
     quantity: 2,
     orderType: 'seat_expand',
     autoRenew: true,
+    idempotencyKey: null,
   });
+  const withKey = normalizeCheckoutInput({
+    appId: '123e4567-e89b-12d3-a456-426614174000',
+    tierId: 'pack_1000',
+    orderType: 'credit_pack',
+    idempotencyKey: 'ABCDEF12-3456-4789-ABCD-EF1234567890',
+  });
+  assert.equal(withKey.idempotencyKey, 'abcdef12-3456-4789-abcd-ef1234567890');
+  assert.equal(normalizeCheckoutInput({
+    appId: '123e4567-e89b-12d3-a456-426614174000',
+    tierId: 'pack_1000',
+    idempotencyKey: 'not-a-uuid',
+  }), null);
   assert.equal(normalizeCheckoutInput({ appId: 'bad', tierId: 'x', quantity: 1 }), null);
   assert.equal(normalizeCheckoutInput({
     appId: '123e4567-e89b-12d3-a456-426614174000', tierId: 'x', quantity: 0,

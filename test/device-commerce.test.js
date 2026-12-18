@@ -324,3 +324,86 @@ test('store returns the published SuperWagie catalog descriptions, perks and eli
   assert.equal(enterprisePack.rule.validMonths, 6);
   assert.equal(enterprisePack.rule.packEligibility, 'active_member');
 });
+
+test('credit_pack checkout blocks rapid duplicate charges across fresh idempotency keys while preserving idempotent replay', async t => {
+  const { pool, grant, store, checkout } = await fixture(t);
+  const { createCheckout } = await import('../src/billing/orders.js');
+  await pool.query('UPDATE wallet_accounts SET available_minor = 1000 WHERE account_id = $1', [grant.accountId]);
+  const { catalog } = await store();
+
+  // First device checkout for credit_pack succeeds
+  const firstKey = randomUUID();
+  const first = await checkout({ tierId: 'pack', versionId: catalog.versionId, idempotencyKey: firstKey });
+  assert.equal(first.statusCode, 201, first.body);
+  assert.equal((await store()).wallet.availableMinor, '950');
+
+  // Replaying with the SAME idempotencyKey returns 200 duplicate without debiting again
+  const replay = await checkout({ tierId: 'pack', versionId: catalog.versionId, idempotencyKey: firstKey });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal(replay.json().order.id, first.json().order.id);
+  assert.equal((await store()).wallet.availableMinor, '950');
+
+  // Rapid second click with a NEW idempotencyKey is blocked (409 duplicate_checkout_cooldown)
+  const rapidSecond = await checkout({ tierId: 'pack', versionId: catalog.versionId, idempotencyKey: randomUUID() });
+  assert.equal(rapidSecond.statusCode, 409, rapidSecond.body);
+  assert.equal(rapidSecond.json().error, 'duplicate_checkout_cooldown');
+  assert.equal(rapidSecond.json().recentOrderId, first.json().order.id);
+  assert.ok(rapidSecond.json().retryAfterSeconds >= 1);
+  assert.equal((await store()).wallet.availableMinor, '950');
+
+  // Even after outbox fulfills the order, a fresh key within the 15s cooldown is still blocked
+  await processPendingOutbox(pool);
+  const stillInCooldown = await checkout({ tierId: 'pack', versionId: catalog.versionId, idempotencyKey: randomUUID() });
+  assert.equal(stillInCooldown.statusCode, 409, stillInCooldown.body);
+  assert.equal(stillInCooldown.json().error, 'duplicate_checkout_cooldown');
+  assert.equal((await store()).wallet.availableMinor, '950');
+
+  // After the cooldown window passes and previous order is fulfilled, a new purchase succeeds
+  await pool.query("UPDATE commerce_orders SET created_at = statement_timestamp() - interval '20 seconds' WHERE id = $1", [first.json().order.id]);
+  const afterCooldown = await checkout({ tierId: 'pack', versionId: catalog.versionId, idempotencyKey: randomUUID() });
+  assert.equal(afterCooldown.statusCode, 201, afterCooldown.body);
+  assert.notEqual(afterCooldown.json().order.id, first.json().order.id);
+  assert.equal((await store()).wallet.availableMinor, '900');
+
+  // Portal checkout also supports idempotencyKey replay & conflict detection, plus duplicate cooldown
+  await processPendingOutbox(pool);
+  await pool.query("UPDATE commerce_orders SET created_at = statement_timestamp() - interval '20 seconds' WHERE id = $1", [afterCooldown.json().order.id]);
+  const portalKey = randomUUID();
+  const portalFirst = await createCheckout(pool, {
+    accountId: grant.accountId,
+    userId: grant.userId,
+    region: 'cn',
+    currency: 'CNY',
+    input: { appId: grant.appId, versionId: catalog.versionId, tierId: 'pack', quantity: 1, orderType: 'credit_pack', idempotencyKey: portalKey },
+  });
+  assert.equal(Boolean(portalFirst.duplicate), false);
+  assert.equal(portalFirst.wallet.availableMinor, '850');
+
+  const portalReplay = await createCheckout(pool, {
+    accountId: grant.accountId,
+    userId: grant.userId,
+    region: 'cn',
+    currency: 'CNY',
+    input: { appId: grant.appId, versionId: catalog.versionId, tierId: 'pack', quantity: 1, orderType: 'credit_pack', idempotencyKey: portalKey },
+  });
+  assert.equal(portalReplay.duplicate, true);
+  assert.equal(portalReplay.order.id, portalFirst.order.id);
+  assert.equal((await store()).wallet.availableMinor, '850');
+
+  await assert.rejects(() => createCheckout(pool, {
+    accountId: grant.accountId,
+    userId: grant.userId,
+    region: 'cn',
+    currency: 'CNY',
+    input: { appId: grant.appId, versionId: catalog.versionId, tierId: 'pro', quantity: 1, orderType: 'subscribe', idempotencyKey: portalKey },
+  }), (err) => err.code === 'idempotency_conflict' && err.status === 409);
+
+  await assert.rejects(() => createCheckout(pool, {
+    accountId: grant.accountId,
+    userId: grant.userId,
+    region: 'cn',
+    currency: 'CNY',
+    input: { appId: grant.appId, versionId: catalog.versionId, tierId: 'pack', quantity: 1, orderType: 'credit_pack', idempotencyKey: randomUUID() },
+  }), (err) => err.code === 'duplicate_checkout_cooldown' && err.status === 409);
+  assert.equal((await store()).wallet.availableMinor, '850');
+});

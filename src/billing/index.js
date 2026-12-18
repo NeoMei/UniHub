@@ -120,7 +120,7 @@ export function registerBillingRoutes(app, pool, auth, write, isPlatformOperator
         input: request.body,
         lagoEnabled: await readLagoEnabled(pool, lagoConfig),
       });
-      return writeResult(reply, result, 201);
+      return writeResult(reply, result, result.duplicate ? 200 : 201);
     } catch (error) {
       if (error instanceof BillingError && error.code === 'insufficient_funds') {
         try {
