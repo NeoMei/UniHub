@@ -5,6 +5,12 @@ export function analyticsFixture(sql) {
   const today = shanghaiDay(Date.now());
   const days = Number(/windowFunnel\((\d+)/.exec(sql)[1]) / 86400000;
   const results = [];
+  if (days === 7) return { results: [
+    ['counts', '', today, 13, 13, 0, 0, 0, 0, 0],
+    ['total', '', 0, 0, 0, 0, 0, 0, 0, 0],
+    ['event', '$pageview', 0, 13, 0, 0, 0, 0, 0, 0],
+    ['funnel', '', 0, 0, 0, 0, 0, 0, 0, 0],
+  ] };
   let pv = 0;
   for (let i = 0; i < days; i++) {
     const active = 115 + 3 * i + Math.round(32 * Math.sin(i * 1.1));

@@ -40,10 +40,11 @@ Content-Type: application/json
 }`;
   const active = policy.analytics;
   const status = policy.runtime && !web;
+  const counts = web && !policy.replay && policy.events.includes('page_viewed');
   const event = web ? 'page_viewed' : 'app_started';
   const options = [
-    `appId: '${id}'`, `platform: '${platform}'`, "version: '1.0.0'", `origin: '${url}'`,
-    'consent: hasMonitoringConsent()',
+    `appId: '${id}'`, `platform: '${platform}'`, `origin: '${url}'`,
+    ...(counts ? ["mode: 'counts'"] : ["version: '1.0.0'", 'consent: hasMonitoringConsent()']),
     ...(active ? [`writeKey: '${writeKey}'`] : []),
     ...(status ? ['installationId: loadOrCreateInstallationId()', device
       ? 'getDeviceToken: () => getActiveDeviceToken()' : 'getAppSecret: () => process.env.UNIHUB_CLIENT_SECRET'] : []),
@@ -56,7 +57,7 @@ Content-Type: application/json
   if (status) lines.push('monitor.status()');
   if (active) lines.push(`monitor.track('${policy.events.includes(event) ? event : policy.events[0]}')`);
   if (status && policy.faults) lines.push("// 发生故障时调用 monitor.status('NETWORK_TIMEOUT')，恢复时调用 monitor.status()");
-  lines.push('// 用户撤回同意或退出账号时调用 monitor.stop()');
+  if (!counts) lines.push('// 用户撤回同意或退出账号时调用 monitor.stop()');
   return lines.join('\n');
 }
 
@@ -82,7 +83,9 @@ function Instructions({ data }) {
         {Object.entries(channels).map(([k, text]) => <option key={k} value={k}>{text}</option>)}
       </select></label></div>
     {message ? <p className="ap-inset">{message}</p> : <>
-      <p className="ap-muted">{web ? '使用 ES 模块，接入应用自己的同意判断。公开写入码只用于行为事件。'
+      <p className="ap-muted">{web ? (!data.policy.replay && data.policy.events.includes('page_viewed')
+        ? '匿名计数模式无需弹窗，不保存访客标识。已部署网站探针时无需重复接入。'
+        : '自定义行为和录制示例使用应用自己的同意判断。公开写入码只用于行为事件。')
         : mobile ? '设备令牌按 expiresAt 缓存。按实际平台填写 ios 或 android，在前台上报。'
         : '下载 SDK 到可信的 Node.js 进程，接入同意判断、实际版本和持久化安装标识。'}
         {channel === 'device' && ' 使用当前应用的设备授权，切换账号前须停止旧实例。'}
@@ -167,7 +170,7 @@ function MonitoringForm({ data, session, refresh, busy, notice }) {
             <small>最多 40 个，逗号分隔。每个名称用 2 至 48 个小写字母、数字或下划线，以字母开头。不能使用 instance_status。</small>
           </label>}
           {draft.replay && <p className="ap-note warning">仅对接实现了脱敏和停止接口的录制器。不得录制聊天、文档内容或密码。</p>}
-          <div className="ap-note"><ShieldCheck size={15}/> 客户端获得同意后才可采集，撤回同意时须停止上报。</div>
+          <div className="ap-note"><ShieldCheck size={15}/> 网站默认匿名计数。会话录制和跨次访问分析仍需单独授权。</div>
           {!valid && <p className="ap-error" role="alert">请检查事件名，去掉重复项和保留名称。</p>}
           {error && <p className="ap-error" role="alert">{error}</p>}
           <div className="ap-actions end"><button className="admin-action primary" disabled={!changed || !valid}

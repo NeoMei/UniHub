@@ -14,7 +14,16 @@ const num = n => n == null ? '—' : n.toLocaleString('zh-CN');
 const percent = (n, total) => total ? (n * 100 / total).toFixed(1) + '%' : '—';
 export const time = date => date ? new Date(date).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—';
 
-export function Retention({ retention }) {
+export function Retention({ retention, counts }) {
+  if (counts) {
+    const rows = ['visit_under_10s', 'visit_10_to_60s', 'visit_over_60s'].map(name =>
+      ({ name, count: counts.find(e => e.name === name)?.count ?? 0 }));
+    return <section className="ap-panel ap-stack">
+      <h2><Activity size={18}/>页面停留时长</h2>
+      <Ranking rows={rows} total={rows.reduce((sum, row) => sum + row.count, 0)} title="按页面可见时间统计"/>
+      <p className="ap-muted">离开页面时记录一次。直接关闭浏览器可能漏报。</p>
+    </section>;
+  }
   return <section className="ap-panel ap-stack an-retention">
     <h2><Repeat2 size={18}/>新访客留存</h2>
     {retention.map(({ offset, eligible, retained }) => <div key={offset} className="ap-stack-small">
@@ -77,26 +86,28 @@ export function Usage({ behavior, apply }) {
   const events = result.event.slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   const [more, expand] = useState(false);
   return <>
-    <div className="ap-grid">
+    <div className={result.countsOnly ? 'ap-stack' : 'ap-grid'}>
       <section className="ap-panel ap-stack"><h2><ArrowDownWideNarrow size={18}/>功能使用排行</h2>
-        <div className="an-rank ap-muted"><span>当前允许的事件</span><span>触发次数</span><span>访客数</span></div>
+        <div className="an-rank ap-muted"><span>当前允许的事件</span><span>触发次数</span>
+          <span>{result.countsOnly ? '占比' : '访客数'}</span></div>
         {events.slice(0, more ? events.length : 6).map(({ name, count, visitors }) => <div key={name} className="an-rank">
           <span>{label(name)}{label(name) !== name && <small>{name}</small>}</span>
-          <div>{num(count)}<progress max={events[0].count} value={count} aria-label={name}/></div><b>{num(visitors)}</b>
+          <div>{num(count)}<progress max={events[0].count} value={count} aria-label={name}/></div>
+          <b>{result.countsOnly ? percent(count, result.totals.anonymousEvents) : num(visitors)}</b>
         </div>)}
         {!events.length && <p className="ap-muted">此期间没有匹配当前事件列表的记录。</p>}
         {events.length > 6 && <button className="admin-action" onClick={() => expand(!more)}>{more ? '收起' : `展开全部 ${events.length} 项`}</button>}
       </section>
-      <Funnel key={behavior.steps.join()} behavior={behavior} apply={apply}/>
+      {!result.countsOnly && <Funnel key={behavior.steps.join()} behavior={behavior} apply={apply}/>}
     </div>
-    <section className="ap-panel ap-stack">
+    {!result.countsOnly && <section className="ap-panel ap-stack">
       <div className="ap-row"><h2><MonitorSmartphone size={18}/>访客环境</h2>
         <span className="ap-muted">按访客期内最后一次上报统计，显示前 10 项</span></div>
       <div className="ap-grid">
         <Ranking rows={result.platform} title="平台与系统" total={result.totals.active}/>
         <Ranking rows={result.app_version} title="应用版本" total={result.totals.active}/>
       </div>
-    </section>
+    </section>}
   </>;
 }
 
@@ -110,7 +121,7 @@ export function SiteStatus({ site }) {
         <span className="ap-tag" data-tone={site.recent && !site.fault ? 'good' : 'warn'}>{label}</span></div>
       <span className="ap-muted">最近检查于 {time(site.lastSeen)}</span>
     </div>
-    <p className="ap-muted">每 5 分钟检查一次首页。检查不计入访客、浏览量或终端数。网页访问需访客同意后才会记录。</p>
+    <p className="ap-muted">每 5 分钟检查一次首页。检查不计入访客、浏览量或终端数。网站探针默认匿名计数，不保存访客标识。</p>
   </section>;
 }
 

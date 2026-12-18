@@ -67,7 +67,8 @@ export function registerApplicationAnalytics(app, pool, { application, auth, sum
       id, name, enabled, days, accounts,
       runtime: runtime ? runtimeSnapshot(data, id, revision, policy.faults) : { status: 'disabled' },
       behavior: {
-        status: !behavior ? 'disabled' : !result ? 'unavailable' : result.totals.mau || result.totals.active ? 'ready' : 'empty',
+        status: !behavior ? 'disabled' : !result ? 'unavailable'
+          : result.totals.anonymousEvents || result.totals.mau || result.totals.active ? 'ready' : 'empty',
         events, steps, pending: stats?.pending ?? null, lastEventAt: stats?.lastEventAt ?? null, result,
       },
     };

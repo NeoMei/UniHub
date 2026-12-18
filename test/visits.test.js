@@ -17,7 +17,7 @@ test('each static bundle has one host list and one public key only', async () =>
   }
 });
 
-test('visits require consent, omit content, deduplicate routes and stop across tabs',
+test('automatic counts use no prompt or visitor storage, deduplicate routes and respect opt-out across tabs',
   { skip: process.env.UNIHUB_BROWSER_TEST !== '1' }, async t => {
     const { chromium } = await import('../web/node_modules/playwright/index.mjs');
     const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
@@ -38,12 +38,7 @@ test('visits require consent, omit content, deduplicate routes and stop across t
       });
       const page = await context.newPage();
       await page.goto(origin + '/?personal=secret');
-      const click = name => page.getByRole('button', { name, exact: true }).click({ timeout: 3000 });
-      await click('不允许');
-      assert.equal(await page.evaluate(() => Object.keys(localStorage).length), 1);
-      assert.equal(batches.length, 0);
-      await click('统计设置');
-      await click('允许');
+      assert.equal(await page.locator('aside,button').count(), 0);
       await page.evaluate(() => {
         history.pushState(null, '', '/#/docs/secret');
         history.replaceState(null, '', '/#/docs/secret?private=secret');
@@ -57,19 +52,56 @@ test('visits require consent, omit content, deduplicate routes and stop across t
       assert.equal(batch.referrer, undefined);
       assert.ok(!JSON.stringify(batch).includes('secret'));
       assert.equal(batch.body.appId, site.appId);
+      assert.equal(batch.body.version, '1.1.0-counts');
+      assert.equal(batch.body.anonymousId, batch.body.events[0].id);
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, '']);
       assert.deepEqual(batch.body.events.map(e => e.name),
         ['page_viewed', 'home_viewed', 'visit_under_10s', 'page_viewed', 'docs_viewed', 'page_error']);
+      await page.evaluate(() => history.pushState(null, '', '/pricing'));
+      await page.waitForTimeout(1500);
+      assert.equal(batches.length, 2);
+      assert.notEqual(batches[1].body.anonymousId, batch.body.anonymousId);
       const other = await context.newPage();
       await other.goto(origin);
-      if (site.sameOrigin) await page.evaluate(() => {
-        Storage.prototype.setItem = () => { throw new Error('quota'); };
-      });
-      await click('统计设置');
-      await click('不允许');
+      await page.evaluate(id => localStorage.setItem('unihub-visits:v1:' + id, 'off'), site.appId);
       await other.evaluate(() => history.pushState(null, '', '/pricing'));
+      await page.reload();
       await page.waitForTimeout(1450);
-      assert.equal(batches.length, 1);
-      assert.equal(await page.evaluate(() => Object.keys(localStorage).length), site.sameOrigin ? 0 : 1);
+      assert.equal(batches.length, 2);
+      assert.equal(await page.evaluate(() => localStorage.length), 1);
       await context.close();
     }
+  });
+
+test('privacy signals and explicit refusal prevent automatic counting; recording is unavailable',
+  { skip: process.env.UNIHUB_BROWSER_TEST !== '1' }, async t => {
+    const { chromium } = await import('../web/node_modules/playwright/index.mjs');
+    const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+    t.after(() => browser.close());
+    const site = sites[0];
+    const js = await bundle(site, key);
+    const page = await browser.newPage();
+    const requests = [];
+    await page.route('**/*', route => {
+      if (route.request().method() === 'POST') requests.push(route.request().url());
+      return route.fulfill(route.request().url().endsWith('/probe.js') ? { contentType: 'text/javascript', body: js }
+        : { contentType: 'text/html', body: '<body></body>' });
+    });
+    await page.goto('https://' + site.host);
+    const statuses = await page.evaluate(async appId => {
+      Object.defineProperty(navigator, 'doNotTrack', { configurable: true, value: '1' });
+      const { init } = await import('/probe.js');
+      const opts = { platform: 'web', appId, mode: 'counts', writeKey: 'public' };
+      const track = options => init({ ...opts, ...options }).track('page_viewed');
+      const results = [track({})];
+      Object.defineProperty(navigator, 'doNotTrack', { configurable: true, value: '0' });
+      Object.defineProperty(navigator, 'globalPrivacyControl', { configurable: true, value: true });
+      results.push(track({}));
+      Object.defineProperty(navigator, 'globalPrivacyControl', { value: false });
+      results.push(track({ consent: false }), track({ recordingConsent: true, startRecording() {} }),
+        track({ installationId: crypto.randomUUID() }), init(opts).track('login_succeeded'));
+      return results;
+    }, site.appId);
+    assert.deepEqual(statuses, Array(6).fill(false));
+    assert.deepEqual(requests, []);
   });

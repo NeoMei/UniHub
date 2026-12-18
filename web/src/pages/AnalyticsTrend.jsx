@@ -50,10 +50,11 @@ function Timeline({ rows, series }) {
 }
 
 export function AnalyticsTrend({ accounts, result }) {
-  const [selected, choose] = useState('active');
-  const key = result ? selected : 'authorized';
+  const [selected, choose] = useState(null);
+  const columns = !result ? ['authorized'] : result.countsOnly ? ['pv', 'authorized'] : Object.keys(labels);
+  const fallback = !result ? 'authorized' : result.totals.anonymousEvents ? 'pv' : 'active';
+  const key = columns.includes(selected) ? selected : fallback;
   const rows = accounts.daily.map(({ date, count }, i) => ({ date, authorized: count, ...result?.daily[i] }));
-  const columns = result ? Object.keys(labels) : ['authorized'];
   return <section className="ap-panel ap-stack an-trend">
     <div className="ap-row"><h2><ChartNoAxesCombined size={18}/>每日趋势</h2>
       {result ? <select aria-label="趋势指标" value={key} onChange={e => choose(e.target.value)}>

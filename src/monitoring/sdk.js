@@ -4,6 +4,18 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 const eventName = /^[a-z][a-z0-9_]{1,47}$/;
 const randomId = () => globalThis.crypto.randomUUID();
 const inactive = Object.freeze({ track: () => false, status: () => false, flush: async () => false, stop() {} });
+// Counts are scoped to a batch. Never resolve a persistent installation, a
+// credential or a recorder for this mode, even if the caller supplied one.
+const counterEvents = new Set(['page_viewed', 'home_viewed', 'docs_viewed', 'pricing_viewed',
+  'download_viewed', 'console_viewed', 'workspace_viewed', 'page_error',
+  'visit_under_10s', 'visit_10_to_60s', 'visit_over_60s']);
+
+function countsAllowed(appId) {
+  if (typeof window === 'undefined' || window !== window.top || location.protocol !== 'https:' ||
+      navigator.globalPrivacyControl || navigator.doNotTrack === '1') return false;
+  try { return localStorage.getItem('unihub-visits:v1:' + appId) !== 'off'; }
+  catch { return false; }
+}
 
 function installId(appId, supplied) {
   if (supplied !== undefined) {
@@ -21,8 +33,13 @@ function installId(appId, supplied) {
 }
 
 export function init(options = {}) {
-  if (options.consent !== true) return inactive;
-  const { appId, platform, version, writeKey, getAppSecret, getDeviceToken } = options;
+  const counts = options.mode === 'counts';
+  const { appId, platform, writeKey, getAppSecret, getDeviceToken } = options;
+  if (counts) {
+    if (options.consent === false || platform !== 'web' || !writeKey || getAppSecret || getDeviceToken ||
+        options.installationId || options.recordingConsent || options.startRecording || !countsAllowed(appId)) return inactive;
+  } else if (options.consent !== true) return inactive;
+  const version = counts ? '1.1.0-counts' : options.version;
   const origin = new URL(options.origin ?? 'https://unihub.quukk.com');
   if (origin.username || origin.password || origin.href !== origin.origin + '/' ||
       !(origin.protocol === 'https:' || (origin.protocol === 'http:' && origin.hostname === '127.0.0.1'))) {
@@ -38,7 +55,7 @@ export function init(options = {}) {
   if (source && (typeof window !== 'undefined' || !options.installationId)) {
     throw new TypeError('Send status from a trusted process with a persistent installationId');
   }
-  const installationId = installId(appId, options.installationId);
+  const installationId = counts ? undefined : installId(appId, options.installationId);
   const abort = new AbortController();
   let grant, stopped = false;
   const eventsPath = '/api/monitoring/events';
@@ -117,9 +134,13 @@ export function init(options = {}) {
       clear() { clearTimeout(timer); queue.length = 0; },
     };
   }
-  const activity = channel(events => post(eventsPath, {
-    appId, key: writeKey, anonymousId: installationId, platform, version, events,
-  }), 20);
+  const activity = channel(events => {
+    if (counts && !countsAllowed(appId)) return { status: 403 };
+    // First event UUID is stable on retry but never reused for a new batch.
+    return post(eventsPath, {
+      appId, key: writeKey, anonymousId: counts ? events[0].id : installationId, platform, version, events,
+    });
+  }, 20);
   const state = channel(([body]) => report(body), 1);
   function onHidden() {
     if (document.visibilityState === 'hidden') void activity.flush();
@@ -154,6 +175,7 @@ export function init(options = {}) {
 
   return {
     track(name) {
+      if (counts && (!counterEvents.has(name) || !countsAllowed(appId))) return false;
       if (!writeKey || typeof name !== 'string' || !eventName.test(name) || name === 'instance_status') return false;
       return activity.add({ name, at: Date.now(), id: randomId() });
     },
