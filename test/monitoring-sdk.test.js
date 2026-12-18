@@ -26,6 +26,9 @@ test('public SDK cannot claim device status, leak arbitrary properties or write 
   t.after(() => c.app.close());
   await c.refresh();
   const origin = await c.app.listen({ host: '127.0.0.1', port: 0 });
+  const preflight = await c.app.inject({ method: 'OPTIONS', url: '/api/monitoring/events' });
+  assert.equal(preflight.statusCode, 204);
+  assert.equal(preflight.headers['access-control-max-age'], '600');
   const summary = async () => (await c.app.inject({ url: '/internal/summary',
     headers: { authorization: internalAuth(key, 'summary') } })).json();
   const anonymousId = randomUUID();
@@ -105,6 +108,8 @@ test('native and server SDK cache grants, retain the latest state and stop on wi
   t.after(() => sdk.stop());
   assert.equal(sdk.status('private text'), false);
   sdk.status();
+  sdk.status('NETWORK_TIMEOUT');
+  assert.ok(await sdk.flush());
   sdk.status('NETWORK_TIMEOUT');
   assert.ok(await sdk.flush());
   sdk.status();
