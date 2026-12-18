@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Activity, AlignLeft, Copy, RefreshCw, ShieldCheck, Terminal } from 'lucide-react';
 import { apiRequest, formatDateTime } from '../lib/api.js';
 import { validPolicy } from '../../../src/monitoring/policy.js';
+import { SiteStatus } from './AnalyticsBreakdown.jsx';
 import './app-monitoring.css';
 
 const fields = [
@@ -93,6 +94,18 @@ function Instructions({ data }) {
   </section>;
 }
 
+function AppId({ id }) {
+  const [message, setMessage] = useState('');
+  async function copy() {
+    try { await navigator.clipboard.writeText(id); setMessage('已复制'); }
+    catch { setMessage('请手动复制'); }
+  }
+  return <div className="ap-actions mon-app-id"><span>应用 ID</span><code>{id}</code>
+    <button type="button" className="admin-action" onClick={copy}><Copy size={13}/>复制应用 ID</button>
+    {message && <small role="status">{message}</small>}
+  </div>;
+}
+
 function MonitoringForm({ data, session, refresh, busy, notice }) {
   const [draft, set] = useState(data.policy);
   const [names, edit] = useState(data.policy.events.join(', '));
@@ -105,7 +118,8 @@ function MonitoringForm({ data, session, refresh, busy, notice }) {
   const off = !data.policy.runtime && !data.policy.analytics;
   const sync = { disabled: '应用已停用', pending: '等待同步', unavailable: '采集器暂不可用' };
   const received = (data.policy.runtime && s?.lastSeen) || (data.policy.analytics && s?.lastEventAt);
-  const badge = sync[status] ?? (off ? '未开启' : received ? '已收到上报' : '等待首次上报');
+  const site = status === 'synced' && data.policy.runtime && data.policy.faults ? s?.site : null;
+  const badge = sync[status] ?? (off ? '未开启' : received ? '已收到上报' : site ? '等待访客或终端上报' : '等待首次上报');
   function toggle(k) {
     set(prev => ({ ...prev, [k]: !prev[k], ...(k === 'runtime' && { faults: false }), ...(k === 'analytics' && { replay: false }) }));
     showError('');
@@ -125,13 +139,14 @@ function MonitoringForm({ data, session, refresh, busy, notice }) {
     <header className="ap-row">
       <div className="ap-stack-small"><div className="ap-row"><h1 className="admin-title">{data.name} · 访问与运行监测</h1>
         <span className="ap-tag" data-tone={status === 'synced' && received ? 'good' : sync[status] ? 'warn' : ''}>{badge}</span></div>
-        <p className="ap-muted">在这里设置采集范围，接入后点击「数据分析」查看本应用的访问、留存和终端状态。</p></div>
+        <AppId key={data.id} id={data.id}/></div>
       <div className="ap-actions"><button className="admin-action" disabled={busy || saving}
         onClick={() => { if (!changed || window.confirm('刷新会放弃未保存的设置，继续吗？')) refresh(''); }}><RefreshCw size={14} />刷新</button>
         <a className="admin-action primary" href={`/admin/apps/${data.id}/analytics`}>数据分析</a></div>
     </header>
     {notice && !changed && <p role="status" className="ap-note good">{notice}</p>}
     {status === 'unavailable' && <p className="ap-note warning">暂时无法读取上报数据，仍可保存设置。请在采集器恢复后刷新。</p>}
+    <SiteStatus site={site}/>
     <section className="ap-panel mon-metrics" aria-label="当前上报情况">
       {[[ '近 15 分钟活跃', s ? s.recent + ' / ' + s.total : '—' ], ['异常终端', s?.faults ?? '—'],
         ['待同步记录', s?.pending ?? '—'], ['最近状态上报', s?.lastSeen ? formatDateTime(s.lastSeen) : '—'],

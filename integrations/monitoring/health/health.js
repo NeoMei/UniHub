@@ -1,6 +1,6 @@
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { bridgeKey, internalAuth, issueToken, internalOrigin } from '../../../src/monitoring/protocol.js';
+import { bridgeKey, internalAuth, issueToken, internalOrigin, siteProbeVersion } from '../../../src/monitoring/protocol.js';
 
 const statusPath = '/run/unihub-probes/results.json';
 const faults = [null, 'SITE_HTTP_ERROR', 'SITE_UNREACHABLE', 'SITE_NOT_HTML'];
@@ -39,7 +39,7 @@ export async function submit(sites, results, key, ids, request = fetch) {
       const result = await request(collector + '/api/apps/monitoring/report', {
         ...timeout(), method: 'POST',
         headers: { authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ installationId: ids[appId], platform: 'web', version: '1.0.0-probe', fault }),
+        body: JSON.stringify({ installationId: ids[appId], platform: 'web', version: siteProbeVersion, fault }),
       });
       await result.body?.cancel();
       if (result.status !== 204) failed++;

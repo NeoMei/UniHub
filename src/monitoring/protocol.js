@@ -1,5 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
+// Reserved marker for the authenticated website check, independent of client versions.
+export const siteProbeVersion = '1.0.0-probe';
 export const refreshMs = 30_000;
 export const maxAgeMs = 90_000;
 export const maxGrants = 25_000;

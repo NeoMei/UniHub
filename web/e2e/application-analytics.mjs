@@ -18,6 +18,8 @@ export async function verifyAnalytics({ page, origin, appId, otherId, empty = fa
     assert.equal(await page.getByText(/今日浏览量/).count(), 0);
   } else {
     await page.getByText('WIFI_DOWN', { exact: true }).waitFor();
+    await page.getByLabel('网站可用性').getByText('正常', { exact: true }).waitFor();
+    assert.equal(await page.getByText('1.0.0-probe').count(), 0);
     await page.getByText('50.0%', { exact: true }).first().waitFor();
     await button('近 90 天').click();
     await page.getByText('18.8%', { exact: true }).first().waitFor();
@@ -50,6 +52,7 @@ export async function verifyAnalytics({ page, origin, appId, otherId, empty = fa
     await page.getByText('当前授权账号', { exact: true }).waitFor();
     assert.equal(page.url(), origin + '/admin/apps/' + otherId + '/analytics');
     assert.equal(await page.getByText('WIFI_DOWN').count(), 0);
+    assert.equal(await page.getByLabel('网站可用性').count(), 0);
   }
   await page.getByRole('link', { name: '监测设置' }).click();
   await page.getByRole('link', { name: '数据分析' }).waitFor();

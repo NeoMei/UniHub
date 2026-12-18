@@ -16,6 +16,8 @@ export async function verifyMonitoring({ page, origin, appId, collector, collect
   assert.equal(await toggle('异常监测').isDisabled(), true);
   assert.equal(await toggle('用户会话录制').isDisabled(), true);
   assert.equal(await behavior.isChecked(), false);
+  assert.equal(await page.locator('.mon-app-id code').innerText(), appId);
+  assert.ok(await page.getByRole('button', { name: '复制应用 ID' }).isVisible());
   await toggle('应用运行监测').click();
   await toggle('异常监测').click();
   await behavior.click();

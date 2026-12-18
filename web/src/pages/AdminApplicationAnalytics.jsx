@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Activity, CalendarDays, ChartNoAxesCombined, Eye, RefreshCw, Settings2, UserPlus, Users } from 'lucide-react';
 import { useRead } from './AdminOperations.jsx';
 import { AnalyticsTrend } from './AnalyticsTrend.jsx';
-import { Retention, Runtime, Usage, time } from './AnalyticsBreakdown.jsx';
+import { Retention, Runtime, SiteStatus, Usage, time } from './AnalyticsBreakdown.jsx';
 import './app-monitoring.css';
 import './application-analytics.css';
 
@@ -103,6 +103,7 @@ function Dashboard({ appId, onAppChange }) {
           {result ? <Retention retention={result.retention}/> : <Onboarding enabled={enabled} behavior={behavior} href={href}/>}
         </div>
         {result && <Usage behavior={behavior} apply={changeSteps}/>}
+        <SiteStatus site={data.runtime.site}/>
         <Runtime data={data.runtime} href={href}/>
         <div className="ap-row ap-muted"><span>{behavior.result && `行为统计更新于 ${time(behavior.result.asOf)} · 最多缓存 1 分钟`}</span>
           <span>{behavior.pending != null && `待同步记录 ${behavior.pending} 条　·　`}{data.name}</span>

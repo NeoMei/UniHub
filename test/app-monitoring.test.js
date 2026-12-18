@@ -157,7 +157,13 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   assert.equal(first.pending, 2);
   assert.equal(first.applications.find(a => a.id === appId).faults, 1);
   assert.equal(first.applications.find(a => a.id === otherId).total, 0);
+  assert.equal(await send({ installationId: randomUUID(), platform: 'web', version: '1.0.0-probe', fault: 'SITE_UNREACHABLE' }), 204);
   const dashboard = (await analytics()).json();
+  assert.equal(dashboard.runtime.total, 1);
+  assert.equal(dashboard.runtime.site.fault, 'SITE_UNREACHABLE');
+  assert.equal(dashboard.runtime.site.recent, true);
+  assert.deepEqual((await read()).json().stats.site, dashboard.runtime.site);
+  assert.equal((await analytics(otherId)).json().runtime.site, undefined);
   assert.equal(dashboard.behavior.status, 'unavailable');
   assert.equal(dashboard.runtime.faults, 1);
   assert.deepEqual(dashboard.runtime.issues, [{ name: 'WIFI_DOWN', count: 1 }]);
@@ -200,7 +206,7 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
     return new Response('{}', { status: calls.length === 1 ? 503 : 200 });
   };
   await assert.rejects(collector.deliver(), /batch rejected/);
-  assert.equal((await status()).json().pending, 4);
+  assert.equal((await status()).json().pending, 5);
   await collector.deliver();
   assert.deepEqual(calls[0], calls[1]);
   for (const key of ['first_seen', 'version_changed', 'recovered', 'has_fault']) {
@@ -210,6 +216,7 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   assert.equal((await save({ ...policy, faults: false }, 1)).statusCode, 200);
   assert.equal((await read()).json().status, 'pending');
   await collector.refresh();
+  assert.equal((await read()).json().stats.site, undefined);
   assert.equal(await send({ fault: 'WIFI_DOWN' }), 403);
   assert.equal((await save(defaults.policy, 2)).statusCode, 200);
   assert.equal((await issue('apps', basic(appId))).statusCode, 403);
