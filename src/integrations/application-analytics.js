@@ -22,12 +22,18 @@ function ranking(rows, key) {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 10);
 }
 
-export function runtimeSnapshot(data, id, revision, faults) {
+export function runtimeSnapshot(data, id, revision, faults, devices = false) {
   const stats = data?.applications.find(app => app.id === id);
   if (!stats || stats.revision !== revision) return { status: data ? 'syncing' : 'unavailable' };
   const rows = data.instances.filter(row => row.appId === id);
   return {
     status: 'ready', total: stats.total, recent: stats.recent, lastSeen: stats.lastSeen,
+    ...(devices && {
+      offline: stats.total - stats.recent,
+      firmware: ranking(rows.filter(r => r.platform === 'esp32'), 'version'),
+      devices: rows.map(({ instance, platform, version, lastSeen, online, fault }) =>
+        ({ instance, platform, version, lastSeen, online, ...(faults && { fault }) })),
+    }),
     ...(faults && stats.site && { site: stats.site }),
     faults: faults ? stats.faults : null, covered: rows.length,
     platforms: ranking(rows, 'platform'), versions: ranking(rows, 'version'),
@@ -42,34 +48,49 @@ export function registerApplicationAnalytics(app, pool, { application, auth, sum
     if (reply.sent) return;
     const { id, name, enabled, revision } = info;
     const policy = info.policy ?? initialPolicy;
-    const { days: range = '30', funnel } = req.query;
-    const events = policy.events;
-    const preferred = ['page_viewed', 'login_succeeded', 'workspace_opened'];
+    const { days: range = '30', funnel, view = 'all' } = req.query;
+    if (!['web','app','devices','all'].includes(view) || !['7', '30', '90'].includes(range) ||
+        (view === 'devices' && funnel !== undefined)) {
+      return reply.code(400).send({ error: 'invalid_analytics_filter' });
+    }
+    const runtime = enabled && policy.runtime;
+    if (view === 'devices') {
+      return { id, name, enabled, view, runtime: runtime
+        ? runtimeSnapshot(await summary(id), id, revision, policy.faults, true) : { status: 'disabled' } };
+    }
+    const siteEvents = ['page_viewed','home_viewed','pricing_viewed','docs_viewed','download_viewed',
+      'console_viewed','workspace_viewed','page_error','visit_under_10s','visit_10_to_60s','visit_over_60s'];
+    const events = policy.events.filter(event => view === 'all' || (view === 'web'
+      ? !['app_started','app_resumed','app_foreground','app_error','app_updated'].includes(event)
+      : !siteEvents.includes(event) && event !== 'app_foreground'));
+    const preferred = view === 'app' ? ['app_started','workspace_opened','message_sent','task_started','task_succeeded']
+      : view === 'web' ? ['page_viewed','home_viewed','console_viewed','login_succeeded']
+        : ['page_viewed', 'login_succeeded', 'workspace_opened'];
     const steps = funnel === undefined
       ? [...new Set([...preferred.filter(e => events.includes(e)), ...events])].slice(0, 3)
       : typeof funnel === 'string' ? funnel.split(',') : [];
-    if (!['7', '30', '90'].includes(range) || (funnel !== undefined && (steps.length < 2 ||
-      steps.length > 3 || new Set(steps).size !== steps.length || steps.some(e => !events.includes(e))))) {
+    if (funnel !== undefined && (steps.length < 2 ||
+      steps.length > 3 || new Set(steps).size !== steps.length || steps.some(e => !events.includes(e)))) {
       return reply.code(400).send({ error: 'invalid_analytics_filter' });
     }
     const days = Number(range);
     const today = shanghaiDay(Date.now());
     const behavior = enabled && policy.analytics;
-    const runtime = enabled && policy.runtime;
     // Independent reads, no transaction or pooled connection held for external I/O.
     const [accounts, data, result] = await Promise.all([
       authorizations(pool, id, today, days),
-      runtime || behavior ? summary() : null,
-      behavior ? read({ id, policy, revision, today, days, steps }) : null,
+      runtime || behavior ? summary(id) : null,
+      behavior ? read({ id, policy, revision, today, days, steps, view }) : null,
     ]);
     const stats = data?.applications.find(a => a.id === id);
     return {
-      id, name, enabled, days, accounts,
+      id, name, enabled, days, accounts, view,
       runtime: runtime ? runtimeSnapshot(data, id, revision, policy.faults) : { status: 'disabled' },
       behavior: {
         status: !behavior ? 'disabled' : !result ? 'unavailable'
-          : result.totals.anonymousEvents || result.totals.mau || result.totals.active ? 'ready' : 'empty',
-        events, steps, pending: stats?.pending ?? null, lastEventAt: stats?.lastEventAt ?? null, result,
+          : result.totals.anonymousEvents || result.totals.mau || result.totals.active || result.gateway.length ? 'ready' : 'empty',
+        events, steps, durationEnabled: policy.events.includes('app_foreground'),
+        pending: stats?.pending ?? null, lastEventAt: stats?.lastEventAt ?? null, result,
       },
     };
   });

@@ -124,3 +124,43 @@ test('native and server SDK cache grants, retain the latest state and stop on wi
   assert.equal(calls[3][1], 'Basic ' + btoa(appId + ':secret'));
   assert.equal(calls[4][0], 'Bearer report-only');
 });
+
+test('only bounded foreground seconds from app clients reach PostHog', async t => {
+  const appId = randomUUID();
+  const key = randomBytes(32).toString('hex');
+  const policy = { ...initialPolicy, analytics: true };
+  const sent = [];
+  const c = createCollector({ key, hashKey: key, path: ':memory:', hub: 'http://hub.invalid',
+    capture: 'http://capture.invalid', token: 'test' }, { fetchImpl: async (path, options) => {
+    if (path.endsWith('/grants')) return Response.json({ at: Date.now(), grants: [
+      { source: 'backend', appId, ref: randomBytes(32).toString('base64url'), name: 'example', policy, revision: 1 },
+    ] });
+    sent.push(...JSON.parse(options.body).batch);
+    return Response.json({});
+  } });
+  t.after(() => c.app.close());
+  await c.refresh();
+  const origin = await c.app.listen({ host: '127.0.0.1', port: 0 });
+  const opts = { origin, appId, writeKey: writeKey(key, appId), installationId: randomUUID(),
+    consent: true, platform: 'webapp', version: '1.0.0' };
+  const item = { id: randomUUID(), at: Date.now(), name: 'app_foreground', seconds: 65 };
+  for (const [platform, change] of [['web', {}], ['server', {}], ['esp32', {}], ['ios', { seconds: 0 }],
+    ['android', { seconds: 86401 }], ['linux', { seconds: '123' }], ['windows', { text: 'secret' }],
+    ['macos', { name: 'message_sent' }]]) {
+    const res = await c.app.inject({ method: 'POST', url: '/api/monitoring/events',
+      payload: { appId, key: opts.writeKey, platform, anonymousId: opts.installationId,
+        version: opts.version, events: [{ ...item, ...change }] } });
+    assert.equal(res.statusCode, 400);
+  }
+  const monitor = UniHubMonitor.init(opts);
+  t.after(() => monitor.stop());
+  assert.equal(monitor.track('app_foreground'), false);
+  assert.equal(monitor.foreground(1.5), false);
+  assert.equal(monitor.track('app_started'), true);
+  assert.equal(monitor.foreground(65), true);
+  assert.equal(await monitor.flush(), true);
+  assert.equal(await c.deliver(), 2);
+  assert.equal(sent[0].properties.foreground_seconds, undefined);
+  assert.equal(sent[1].properties.foreground_seconds, 65);
+  assert.equal(sent[1].properties.platform, 'webapp');
+});

@@ -6,6 +6,7 @@ import {
 } from './protocol.js';
 
 const platforms = new Set(['web', 'server', 'windows', 'macos', 'linux', 'ios', 'android', 'esp32']);
+const clients = new Set(['webapp', 'windows', 'macos', 'linux', 'ios', 'android']);
 const fields = new Set(['installationId', 'platform', 'version', 'fault']);
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -223,9 +224,11 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
       return { replay: grant.policy.replay };
     }
     if (Object.keys(req.body).length !== 6 ||
-        !isReport({ installationId: anonymousId, platform, version, fault: null }) ||
+        !isReport({ installationId: anonymousId, platform: platform === 'webapp' ? 'web' : platform, version, fault: null }) ||
         !Array.isArray(events) || !events.length || events.length > 20 ||
-        !events.every(e => e && Object.keys(e).length === 3 && typeof e.id === 'string'
+        !events.every(e => e && (e.name === 'app_foreground'
+          ? clients.has(platform) && Object.keys(e).length === 4 && Number.isSafeInteger(e.seconds) && e.seconds >= 1 && e.seconds <= 86400
+          : Object.keys(e).length === 3) && typeof e.id === 'string'
           && idPattern.test(e.id) && typeof e.name === 'string' && Number.isSafeInteger(e.at)
           && Math.abs(now - e.at) < 86400000)) return reply.code(400).send();
     const status = await persist(grant, { anonymousId, platform, version, events }, now, true);
@@ -236,7 +239,10 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
   app.get('/internal/summary', async (req, reply) => {
     if (!matches(req.headers.authorization, reader)) return reply.code(404).send();
     if (!fresh()) return unavailable(reply);
-    const data = store.summary(current.apps, clock());
+    const { appId } = req.query;
+    if (appId !== undefined && (typeof appId !== 'string' || !idPattern.test(appId))) return reply.code(400).send();
+    const selected = appId ? new Map([...current.apps].filter(([id]) => id === appId)) : current.apps;
+    const data = store.summary(selected, clock());
     for (const app of data.applications) {
       const { revision, policy } = current.settings.get(app.id);
       app.revision = revision;

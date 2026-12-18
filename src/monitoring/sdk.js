@@ -3,7 +3,7 @@
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const eventName = /^[a-z][a-z0-9_]{1,47}$/;
 const randomId = () => globalThis.crypto.randomUUID();
-const inactive = Object.freeze({ track: () => false, status: () => false, flush: async () => false, stop() {} });
+const inactive = Object.freeze({ track: () => false, foreground: () => false, status: () => false, flush: async () => false, stop() {} });
 // Counts are scoped to a batch. Never resolve a persistent installation, a
 // credential or a recorder for this mode, even if the caller supplied one.
 const counterEvents = new Set(['page_viewed', 'home_viewed', 'docs_viewed', 'pricing_viewed',
@@ -46,7 +46,7 @@ export function init(options = {}) {
     throw new TypeError('Expected a secure UniHub origin');
   }
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(appId) ||
-      !['web','macos','windows','linux','server','esp32','android','ios'].includes(platform) ||
+      !['web','webapp','macos','windows','linux','server','esp32','android','ios'].includes(platform) ||
       typeof version !== 'string' || !/^\d{1,5}(?:\.\d{1,5}){1,3}(?:[-+][a-zA-Z0-9.-]{1,16})?$/.test(version)) {
     throw new TypeError('Expected appId, platform and version');
   }
@@ -209,12 +209,17 @@ export function init(options = {}) {
   return {
     track(name) {
       if (counts && (!counterEvents.has(name) || !countsAllowed(appId))) return false;
-      if (!writeKey || typeof name !== 'string' || !eventName.test(name) || name === 'instance_status') return false;
+      if (!writeKey || typeof name !== 'string' || !eventName.test(name) || ['instance_status','app_foreground'].includes(name)) return false;
       return activity.add({ name, at: Date.now(), id: randomId() });
+    },
+    foreground(seconds) {
+      if (!writeKey || counts || ['web', 'server', 'esp32'].includes(platform) ||
+          !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86400) return false;
+      return activity.add({ name: 'app_foreground', seconds, at: Date.now(), id: randomId() });
     },
     status(fault = null) {
       if (!source || (fault !== null && (typeof fault !== 'string' || !/^[A-Z][A-Z0-9_]{1,39}$/.test(fault)))) return false;
-      return state.add({ installationId, platform, version, fault });
+      return state.add({ installationId, platform: platform === 'webapp' ? 'web' : platform, version, fault });
     },
     async flush() { return (await Promise.all([state.flush(), activity.flush()])).every(Boolean); },
     stop() {

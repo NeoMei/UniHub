@@ -1,7 +1,7 @@
 export const initialPolicy = {
   runtime: false, faults: false, analytics: false, replay: false,
   events: ['page_viewed', 'app_started', 'login_succeeded', 'workspace_opened',
-    'session_created', 'message_sent', 'model_switched', 'app_updated'],
+    'session_created', 'message_sent', 'model_switched', 'app_updated', 'app_foreground'],
 };
 
 export function validPolicy(value) {

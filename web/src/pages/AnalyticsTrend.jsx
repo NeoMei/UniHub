@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ChartNoAxesCombined } from 'lucide-react';
 
-const labels = { authorized: '首次授权', active: '活跃访客', fresh: '新增访客', pv: '浏览量', uv: '独立访客' };
+const labels = { authorized: '首次授权', active: '日活跃安装', fresh: '安装激活', starts: '启动次数', seconds: '使用时长（秒）', pv: '浏览量', uv: '独立访客' };
 const short = date => date.slice(5).replace('-', '/');
 const format = n => n.toLocaleString('zh-CN');
 
@@ -49,10 +49,11 @@ function Timeline({ rows, series }) {
   </>;
 }
 
-export function AnalyticsTrend({ accounts, result }) {
+export function AnalyticsTrend({ accounts, result, web }) {
   const [selected, choose] = useState(null);
-  const columns = !result ? ['authorized'] : result.countsOnly ? ['pv', 'authorized'] : Object.keys(labels);
-  const fallback = !result ? 'authorized' : result.totals.anonymousEvents ? 'pv' : 'active';
+  const columns = !result ? ['authorized'] : web ? (result.countsOnly ? ['pv'] : ['pv','uv'])
+    : ['active','fresh','starts', ...(result.totals.intervals ? ['seconds'] : []), 'authorized'];
+  const fallback = !result ? 'authorized' : web ? 'pv' : 'active';
   const key = columns.includes(selected) ? selected : fallback;
   const rows = accounts.daily.map(({ date, count }, i) => ({ date, authorized: count, ...result?.daily[i] }));
   return <section className="ap-panel ap-stack an-trend">
@@ -61,7 +62,7 @@ export function AnalyticsTrend({ accounts, result }) {
         {columns.map(k => <option key={k} value={k}>{labels[k]}</option>)}
       </select> : <span className="ap-tag">首次授权账号</span>}
     </div>
-    <Timeline key={rows.length} rows={rows} series={key}/>
+    <Timeline key={rows.length + key} rows={rows} series={key}/>
     <details><summary>逐日明细</summary><div className="ap-table-scroll">
       <table><thead><tr><th>日期</th>{columns.map(k => <th key={k}>{labels[k]}</th>)}</tr></thead>
         <tbody>{rows.slice().reverse().map(row => <tr key={row.date}><td>{row.date}</td>

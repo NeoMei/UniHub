@@ -62,3 +62,46 @@
   .an-page .an-strip > div span { white-space: normal; }
   .an-page .an-strip > div b { display: block; font-size: 1rem; margin-left: 0; }
 }
+
+.an-page {
+  .an-toolbar { border-bottom: 1px solid #cfdddf; align-items: end; }
+  .an-toolbar > .ap-actions { margin-bottom: .55rem; }
+  .an-toolbar nav { display: flex; gap: 1.5rem; }
+  .an-toolbar nav button { display: flex; gap: .42rem; align-items: center; padding: .85rem .2rem;
+    border-bottom: 3px solid transparent; color: #526873; font-weight: 600; cursor: pointer; }
+  .an-toolbar nav button[aria-pressed=true] { color: #086e78; border-color: #07827f; }
+  .an-toolbar nav button:hover { color: #086e78; }
+  .an-devices button.ap-panel { text-align: left; cursor: pointer; }
+  .an-devices button.ap-panel:not([aria-pressed=true]) { background: white; border-color: #d5e1e4; color: #455f69; }
+  .an-devices button.ap-panel:not([aria-pressed=true]) strong { color: #13303b; }
+  .an-devices button.ap-panel:not([aria-pressed=true]) svg { color: #008182; }
+  .an-devices button[aria-pressed=true].ap-panel { background: #0a555e; color: #d4f2f3; border-color: #0a555e; }
+  .an-devices button[aria-pressed=true].ap-panel strong { color: white; }
+  .an-devices button[aria-pressed=true].ap-panel svg { color: #80e7d6; }
+  .an-devices button.ap-panel:hover:enabled { border-color: #008182; }
+  .an-devices button:disabled { cursor: default; }
+  .an-device-row { display: grid; grid-template-columns: 1fr .6fr 1fr 1fr 1.3fr; align-items: center;
+    padding: .85rem .25rem; gap: .5rem; border-top: 1px solid #e1ebec; overflow-wrap: anywhere; }
+  .an-device-row small { display: block; color: #5b727c; font-family: monospace; }
+  .an-fault { color: #a34b23; font-weight: 600; }
+  input[type=search] { width: min(100%, 17rem); min-width: 0; background: white; border: 1px solid #bfced2;
+    border-radius: .5rem; padding: .55rem .7rem; }
+  .an-rank { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; overflow-wrap: anywhere; }
+  .an-tiles strong { overflow-wrap: anywhere; }
+}
+@media(max-width: 800px) {
+  .an-page {
+    .an-toolbar nav { width: 100%; gap: 0; justify-content: space-between; }
+    .an-toolbar nav button { font-size: .87rem; gap: .3rem; padding: .7rem .1rem; }
+    .an-toolbar > .ap-actions { width: 100%; justify-content: space-between; }
+    .an-device-row { grid-template-columns: 1fr auto; font-size: .85rem; }
+    .an-device-row[aria-hidden] { display: none; }
+    .an-device-row > :last-child { grid-column: 1/-1; color: #526873; }
+    .an-device-row > :last-child::before { content: '最后在线 '; }
+    .an-device-row > :nth-child(even) { justify-self: end; }
+    .an-tiles .ap-panel > span { font-size: .76rem; }
+    .an-strip > div { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .an-strip > div span:nth-child(3) { grid-column: 1/-1; }
+    .an-rank { gap: .55rem; }
+  }
+}

@@ -25,7 +25,9 @@ function example({ id, policy, writeKey }, channel) {
   const device = channel === 'device';
   const platform = device ? 'windows' : channel;
   const url = window.location.origin;
-  if (channel === 'mobile') return `POST ${url}/api/device/monitoring/token
+  if (channel === 'mobile') {
+    const snippets = [];
+    if (policy.runtime) snippets.push(`POST ${url}/api/device/monitoring/token
 Authorization: Bearer <本应用的设备授权>
 
 POST ${url}/api/device/monitoring/report
@@ -37,7 +39,22 @@ Content-Type: application/json
   "platform": "ios",
   "version": "1.0.0",
   "fault": null
-}`;
+}`);
+    if (policy.analytics && policy.events.includes('app_started')) snippets.push(`POST ${url}/api/monitoring/events
+Content-Type: application/json
+
+{
+  "appId": "${id}",
+  "key": "${writeKey}",
+  "anonymousId": "<本次安装持久化的 UUID v4>",
+  "platform": "android",
+  "version": "1.0.0",
+  "events": [
+    {"id": "<事件 UUID>", "name": "app_started", "at": <启动时间戳毫秒>}${policy.events.includes('app_foreground') ? ',\n    {"id": "<另一事件 UUID>", "name": "app_foreground", "at": <结束时间戳毫秒>, "seconds": 75}' : ''}
+  ]
+}`);
+    return snippets.join('\n\n');
+  }
   const active = policy.analytics;
   const status = policy.runtime && !web;
   const counts = web && !policy.replay && policy.events.includes('page_viewed');
@@ -55,7 +72,10 @@ Content-Type: application/json
     '', 'const monitor = UniHubMonitor.init({', ...options.map(x => '  ' + x + ','), '})', '',
   ];
   if (status) lines.push('monitor.status()');
-  if (active) lines.push(`monitor.track('${policy.events.includes(event) ? event : policy.events[0]}')`);
+  if (active && (web || device) && policy.events.includes(event)) lines.push(`monitor.track('${event}')`);
+  if (device && active && policy.events.includes('app_foreground')) {
+    lines.push('// 进入后台时，上报刚结束的前台可见时长（整秒）', 'monitor.foreground(elapsedSeconds)');
+  }
   if (status && policy.faults) lines.push("// 发生故障时调用 monitor.status('NETWORK_TIMEOUT')，恢复时调用 monitor.status()");
   if (!counts) lines.push('// 用户撤回同意或退出账号时调用 monitor.stop()');
   return lines.join('\n');
@@ -71,7 +91,7 @@ function Instructions({ data }) {
   const message = disabled ? '先开启需要的监测项并保存，再获取接入代码。'
     : web && !data.policy.analytics ? '网站示例需要开启用户行为分析。网站后台可使用服务端示例。'
     : needsNative ? '此应用还未配置 UniHub 原生设备授权。请先配置原生应用 ID。'
-    : mobile && !data.policy.runtime ? '手机状态示例需要开启应用运行监测。' : '';
+    : mobile && !data.policy.runtime && !data.policy.events.includes('app_started') ? '请先允许 app_started 事件。' : '';
   const code = message ? '' : example(data, channel);
   async function copyExample() {
     try { await navigator.clipboard.writeText(code); copied('已复制'); }
@@ -86,7 +106,7 @@ function Instructions({ data }) {
       <p className="ap-muted">{web ? (!data.policy.replay && data.policy.events.includes('page_viewed')
         ? '匿名计数模式无需弹窗，不保存访客标识。已部署网站探针时无需重复接入。'
         : '自定义行为和录制示例使用应用自己的同意判断。公开写入码只用于行为事件。')
-        : mobile ? '设备令牌按 expiresAt 缓存。按实际平台填写 ios 或 android，在前台上报。'
+        : mobile ? '按实际平台填写 ios 或 android。设备令牌只用于状态上报。行为事件单独合批，启动时记录一次，转入后台时记录可见秒数。'
         : '下载 SDK 到可信的 Node.js 进程，接入同意判断、实际版本和持久化安装标识。'}
         {channel === 'device' && ' 使用当前应用的设备授权，切换账号前须停止旧实例。'}
         {channel === 'esp32' && ' 每台设备单独认证、分配随机标识，固件不保存应用密钥。'}</p>
@@ -168,6 +188,7 @@ function MonitoringForm({ data, session, refresh, busy, notice }) {
           {draft.analytics && <label className="admin-field"><span>允许的行为事件</span>
             <textarea rows={3} value={names} onChange={e => { edit(e.target.value); showError(''); }} />
             <small>最多 40 个，逗号分隔。每个名称用 2 至 48 个小写字母、数字或下划线，以字母开头。不能使用 instance_status。</small>
+            <small>应用分析使用 app_started 统计启动和激活，使用 app_foreground 统计前台时长（1 至 86,400 秒）。</small>
           </label>}
           {draft.replay && <p className="ap-note warning">仅对接实现了脱敏和停止接口的录制器。不得录制聊天、文档内容或密码。</p>}
           <div className="ap-note"><ShieldCheck size={15}/> 网站默认匿名计数。会话录制和跨次访问分析仍需单独授权。</div>
