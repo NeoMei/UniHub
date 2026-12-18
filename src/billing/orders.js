@@ -391,14 +391,14 @@ export async function createCheckout(pool, {
     if (orderType === 'credit_pack' && Number.isFinite(creditPackCooldownSeconds) && creditPackCooldownSeconds > 0) {
       const { rows: [recentPack] } = await connection.query(`
         SELECT id, order_no, status,
-          GREATEST(0, CEIL($7 - EXTRACT(EPOCH FROM (statement_timestamp() - created_at))))::int AS retry_after_seconds
+          GREATEST(0, CEIL($8 - EXTRACT(EPOCH FROM (statement_timestamp() - created_at))))::int AS retry_after_seconds
         FROM commerce_orders
         WHERE account_id = $1 AND buyer_user_id = $2 AND app_id = $3
-          AND order_type = 'credit_pack' AND card_tier_id = $4
-          AND quantity = $5 AND paid_minor = $6
-          AND (status = 'confirmed' OR created_at > statement_timestamp() - make_interval(secs => $7))
+          AND order_type = 'credit_pack' AND commerce_version_id = $4 AND card_tier_id = $5
+          AND quantity = $6 AND paid_minor = $7
+          AND (status = 'confirmed' OR created_at > statement_timestamp() - make_interval(secs => $8))
         ORDER BY created_at DESC LIMIT 1`, [
-        accountId, userId, normalized.appId, normalized.tierId, normalized.quantity, total.toString(), creditPackCooldownSeconds,
+        accountId, userId, normalized.appId, version.id, normalized.tierId, normalized.quantity, total.toString(), creditPackCooldownSeconds,
       ]);
       if (recentPack) {
         throw new BillingError('duplicate_checkout_cooldown', 409, {

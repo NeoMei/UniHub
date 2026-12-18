@@ -328,6 +328,7 @@ test('store returns the published SuperWagie catalog descriptions, perks and eli
 test('credit_pack checkout blocks rapid duplicate charges across fresh idempotency keys while preserving idempotent replay', async t => {
   const { pool, grant, store, checkout } = await fixture(t);
   const { createCheckout } = await import('../src/billing/orders.js');
+  await pool.query('UPDATE wallet_accounts SET available_minor = 1000 WHERE account_id = $1', [grant.accountId]);
   const { catalog } = await store();
 
   // First device checkout for credit_pack succeeds
