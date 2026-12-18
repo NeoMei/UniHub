@@ -169,6 +169,10 @@ test('app scope, state transitions, privacy, revocation and retriable delivery',
   assert.equal(dashboard.runtime.faults, 1);
   assert.deepEqual(dashboard.runtime.issues, [{ name: 'WIFI_DOWN', count: 1 }]);
   assert.equal(dashboard.runtime.versions[0].name, '1.3.0');
+  const appView = '/api/admin/apps/' + appId + '/analytics?view=app';
+  assert.deepEqual((await app.inject(appView)).json().behavior.steps, ['app_started', 'session_created', 'message_sent']);
+  assert.deepEqual((await app.inject(appView + '&funnel=workspace_opened,message_sent')).json().behavior.steps,
+    ['workspace_opened', 'message_sent']);
   const devices = (await app.inject('/api/admin/apps/' + appId + '/analytics?view=devices')).json();
   assert.equal(devices.behavior, undefined);
   assert.equal(devices.runtime.offline, 0);

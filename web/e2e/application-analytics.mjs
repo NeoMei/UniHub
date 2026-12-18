@@ -59,6 +59,9 @@ export async function verifyAnalytics({ page, origin, appId, otherId, empty = fa
     await heading('版本分布');
     await page.getByText('480', { exact: true }).first().waitFor();
     await page.getByText(/单次前台平均/).waitFor();
+    await page.getByText(/1\s+启动应用/).waitFor();
+    await page.getByText(/2\s+创建会话/).waitFor();
+    await page.getByText(/3\s+发送消息/).waitFor();
     assert.equal(await page.getByText(/今日浏览量/).count(), 0);
     await capture('application');
     await page.getByRole('button', { name: /展开全部 .* 项/ }).click();
