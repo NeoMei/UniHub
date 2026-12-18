@@ -52,6 +52,7 @@ export function computeSeatExpansionProration({
 async function lockEnterpriseManagerOrPurchaser(connection, accountId, userId, appId) {
   const { rows: [account] } = await connection.query(`
     SELECT a.id, a.kind, m.role, COALESCE(m.can_purchase, false) AS can_purchase,
+      COALESCE(m.access_tier, 'paid') AS access_tier,
       EXISTS (
         SELECT 1 FROM enterprise_app_seats e
         JOIN app_subscriptions s ON s.id = e.subscription_id AND s.account_id = e.account_id AND s.app_id = e.app_id
@@ -64,7 +65,7 @@ async function lockEnterpriseManagerOrPurchaser(connection, accountId, userId, a
   if (!account || (!account.can_purchase && account.role !== 'owner')) {
     throw new BillingError('purchase_forbidden', 403);
   }
-  if (account.role === 'member' && !account.has_app_seat) {
+  if (account.role === 'member' && account.access_tier !== 'paid') {
     throw new BillingError('purchase_forbidden', 403);
   }
   return account;
