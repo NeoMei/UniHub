@@ -14,5 +14,5 @@ PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
 TimeoutStartSec=100
-WorkingDirectory=/opt/unihub/v2/integrations/monitoring
+WorkingDirectory=/opt/unihub/probes/current/integrations/monitoring
 ExecStart=/opt/unihub/monitor/current/node health/health.js report web/sites.json
