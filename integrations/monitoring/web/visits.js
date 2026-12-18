@@ -47,6 +47,8 @@ export function installVisits({ appId, writeKey, hosts, sameOrigin }) {
       visit();
     }
   }
+  // Finish first so the SDK's pagehide flush can include the final duration.
+  window.addEventListener('pagehide', finish);
   refresh();
   window.addEventListener('storage', e => {
     if (e.key === preference || e.key === null) refresh();
@@ -56,7 +58,6 @@ export function installVisits({ appId, writeKey, hosts, sameOrigin }) {
     else { refresh(); visit(); }
   });
   window.addEventListener('pageshow', () => { refresh(); visit(); });
-  window.addEventListener('pagehide', () => { finish(); void monitor?.flush(); });
   function error() {
     if (monitor && !failed && route !== undefined) {
       failed = true;

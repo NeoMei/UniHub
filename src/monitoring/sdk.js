@@ -83,55 +83,82 @@ export function init(options = {}) {
     return result;
   }
 
-  // Separate retries so a rejected event cannot block fault recovery. Keep only
-  // the latest status and bounded event batches. Retries reuse event UUIDs.
+  // Arm one timer on demand. A full queue or a reconnect must not turn into a
+  // burst of back-to-back requests. Status and analytics have separate clocks.
   function channel(send, limit) {
     const queue = [];
-    let timer, job, next = 0, retries = 0;
-    function schedule(delay) {
-      if (!timer && !job && !stopped) timer = setTimeout(flush, delay);
+    const activity = limit > 1;
+    let timer, job, retryBatch, retryAt = 0, retries = 0, next = 0;
+    function schedule() {
+      if (timer || job || stopped || !queue.length) return;
+      const now = Date.now();
+      // Accumulate for 30–45s, or 12–18s for a full batch. Do not push the
+      // deadline back as new events arrive. Waiting clients wake up spread out.
+      const due = !activity || retryBatch ? now
+        : queue[0].at + (queue.length >= limit ? 12000 + Math.random() * 6000 : 30000 + Math.random() * 15000);
+      const delay = Math.ceil(Math.max(due, next, retryAt) - now);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void flush();
+      }, Math.max(0, Math.min(delay, 2147483647)));
     }
     async function drain() {
-      while (queue.length && !stopped) {
-        if (Date.now() < next) return false;
-        const batch = queue.slice(0, limit);
-        let result;
-        try { result = await send(batch); } catch { result = { status: 503 }; }
-        if (stopped) return false;
-        const { status } = result;
-        if (status === 429 || status === 401 || status >= 500) {
-          if (retries < (status === 401 ? 1 : 5)) {
-            const hint = Number(result.headers?.get('retry-after')) || (status === 401 ? 31 : 0);
-            next = Date.now() + Math.max(2 ** retries, hint) * 1000 + Math.random() * 1000;
-            retries++;
-            return false;
-          }
+      const batch = retryBatch ?? queue.slice(0, limit);
+      if (activity) next = Date.now() + 12000 + Math.random() * 6000;
+      let result;
+      try { result = await send(batch); } catch { result = { status: 503 }; }
+      if (stopped) return false;
+      const { status } = result;
+      if (status === 429 || status === 401 || status >= 500) {
+        const hint = Number(result.headers?.get('retry-after'));
+        const base = Math.max(15 * 2 ** retries, status === 401 ? 31 : 0,
+          Number.isFinite(hint) ? hint : 0);
+        retryAt = Date.now() + (base + Math.random() * Math.min(base, 60)) * 1000;
+        if (retries < (status === 401 ? 1 : 3)) {
+          // Keep event IDs and batch membership stable. Only the latest
+          // status is relevant when a terminal comes back online.
+          if (activity) retryBatch = batch;
+          retries++;
+          return false;
         }
-        if (queue[0] === batch[0]) queue.splice(0, batch.length);
-        retries = 0;
-        if (status !== 204) return false;
+      } else if (status === 403) {
+        retryAt = Date.now() + 60000;
       }
-      return !stopped;
+      if (queue[0] === batch[0]) queue.splice(0, batch.length);
+      retryBatch = undefined;
+      retries = 0;
+      return status === 204 && !queue.length;
     }
-    function flush() {
+    function flush(leaving = false) {
+      if (job) return job;
+      if (stopped || !queue.length) return Promise.resolve(!stopped);
+      // Page exit can send one final batch, never bypass a server backoff.
+      if (Date.now() < retryAt || (!leaving && Date.now() < next)) {
+        schedule();
+        return Promise.resolve(false);
+      }
       clearTimeout(timer);
       timer = undefined;
-      if (!job) job = drain().finally(() => {
+      job = drain().finally(() => {
         job = null;
-        if (queue.length) schedule(Math.max(100, next - Date.now()));
+        schedule();
       });
       return job;
     }
     return {
       add(item) {
         if (stopped || queue.length >= 100) return false;
-        if (limit === 1) queue.length = 0;
+        if (!activity) queue.length = 0;
         queue.push(item);
-        schedule(limit === 1 ? 0 : 1200);
+        if (activity && queue.length === limit && !retryBatch) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        schedule();
         return true;
       },
       flush,
-      clear() { clearTimeout(timer); queue.length = 0; },
+      clear() { clearTimeout(timer); queue.length = 0; retryBatch = undefined; },
     };
   }
   const activity = channel(events => {
@@ -141,12 +168,18 @@ export function init(options = {}) {
       appId, key: writeKey, anonymousId: counts ? events[0].id : installationId, platform, version, events,
     });
   }, 20);
-  const state = channel(([body]) => report(body), 1);
-  function onHidden() {
-    if (document.visibilityState === 'hidden') void activity.flush();
-  }
-  if (writeKey && typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', onHidden, { signal: abort.signal });
+  let lastStatus;
+  const state = channel(async ([body]) => {
+    const started = Date.now();
+    if (lastStatus?.fault === body.fault && started < lastStatus.until) return { status: 204 };
+    // A lost response may still have committed a change on the server.
+    lastStatus = undefined;
+    const response = await report(body);
+    if (response.status === 204) lastStatus = { fault: body.fault, until: started + 300000 };
+    return response;
+  }, 1);
+  if (writeKey && typeof window !== 'undefined') {
+    window.addEventListener('pagehide', () => { void activity.flush(true); }, { signal: abort.signal });
   }
 
   // Recording requires a separately installed recorder, separate consent and a

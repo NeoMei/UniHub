@@ -208,7 +208,8 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
       'access-control-allow-headers': 'Content-Type', 'access-control-expose-headers': 'Retry-After' });
   };
   const path = '/api/monitoring/events';
-  app.options(path, { onRequest: cors }, async (_, reply) => reply.code(204).send());
+  app.options(path, { onRequest: cors }, async (_, reply) =>
+    reply.header('access-control-max-age', '600').code(204).send());
   app.post(path, { onRequest: cors }, async (req, reply) => {
     const now = clock();
     const { appId, key, anonymousId, platform, version, events } = req.body ?? {};
