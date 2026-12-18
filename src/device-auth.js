@@ -347,13 +347,21 @@ export function registerDeviceAuth(app, pool, { deviceAppId, nativeAppIds, origi
   });
 
   const bearer = { preHandler: requireDeviceGrant(pool) };
-  app.get('/api/device/session', bearer, async request => {
+  app.get('/api/device/session', bearer, async (request, reply) => {
+    // A relying backend must be able to verify the audience before accepting a
+    // device credential. Keep the original response for existing native clients.
+    const expected = request.query.appId;
+    if (expected !== undefined && (!isUuid(expected) || expected.toLowerCase() !== request.deviceGrant.appId
+      || !request.deviceGrant.appAuthorized)) {
+      return reply.code(403).send({ error: 'app_forbidden' });
+    }
     const {
       userId: id, name, email, phone = '', accountId,
       accountKind = null, accountName = '', memberRole = null,
       accessTier, expiresAt, provider,
     } = request.deviceGrant;
     return {
+      ...(expected === undefined ? {} : { appId: request.deviceGrant.appId }),
       user: { id, name, email, phone }, accountId, accountKind, accountName, memberRole, accessTier,
       usageMode: accessTier === 'free' ? 'included' : 'paid', provider, expiresAt,
     };

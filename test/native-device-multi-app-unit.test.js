@@ -45,6 +45,7 @@ test("registerNativeDeviceAuth and requireDeviceGrant honor multi-app nativeAppI
     [tenderId, { name: "Tender Radar", enabled: true }],
     [biddingId, { name: "BiddingInfo", enabled: false }],
   ]);
+  let authorized = true;
   const tenderToken = randomBytes(32).toString("base64url");
   const tenderTokenHash = createHash("sha256").update(tenderToken).digest();
 
@@ -75,10 +76,10 @@ test("registerNativeDeviceAuth and requireDeviceGrant honor multi-app nativeAppI
               name: "Alice",
               email: "alice@example.com",
               phone: "8613800138000",
-              expiresAt: new Date(Date.now() + 3600_000),
+              expiresAt: new Date("2099-01-01T00:00:00Z"),
               accessTier: "paid",
               profileSharing: true,
-              appAuthorized: true,
+              appAuthorized: authorized,
             }],
           };
         }
@@ -147,6 +148,19 @@ test("registerNativeDeviceAuth and requireDeviceGrant honor multi-app nativeAppI
   const sessBody = sessRes.json();
   assert.equal(sessBody.user.email, "alice@example.com");
   assert.deepEqual(sessBody.provider, { id: "tender-radar", name: "Tender Radar" });
+  assert.equal(sessBody.appId, undefined);
+  const scoped = appId => app.inject({
+    method: "GET", url: "/api/device/session?appId=" + appId,
+    headers: { authorization: `Bearer ${tenderToken}` },
+  });
+  assert.deepEqual((await scoped(tenderId.toUpperCase())).json(), { ...sessBody, appId: tenderId });
+  for (const appId of [superwagieId, "", "invalid", tenderId + "&appId=" + superwagieId]) {
+    const mismatch = await scoped(appId);
+    assert.equal(mismatch.statusCode, 403);
+    assert.deepEqual(mismatch.json(), { error: "app_forbidden" });
+  }
+  authorized = false;
+  assert.equal((await scoped(tenderId)).statusCode, 403);
 });
 
 test("POST /api/device/exchange mints an independent target-app device token and isolates logout & store appId", async (t) => {
