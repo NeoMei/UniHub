@@ -45,8 +45,8 @@ test('visits require consent, omit content, deduplicate routes and stop across t
       await click('统计设置');
       await click('允许');
       await page.evaluate(() => {
-        history.pushState(null, '', '/docs/secret');
-        history.replaceState(null, '', '?private=secret');
+        history.pushState(null, '', '/#/docs/secret');
+        history.replaceState(null, '', '/#/docs/secret?private=secret');
         window.dispatchEvent(new ErrorEvent('error', { message: 'secret' }));
         window.dispatchEvent(new ErrorEvent('error'));
       });
@@ -61,12 +61,15 @@ test('visits require consent, omit content, deduplicate routes and stop across t
         ['page_viewed', 'home_viewed', 'visit_under_10s', 'page_viewed', 'docs_viewed', 'page_error']);
       const other = await context.newPage();
       await other.goto(origin);
+      if (site.sameOrigin) await page.evaluate(() => {
+        Storage.prototype.setItem = () => { throw new Error('quota'); };
+      });
       await click('统计设置');
       await click('不允许');
       await other.evaluate(() => history.pushState(null, '', '/pricing'));
       await page.waitForTimeout(1450);
       assert.equal(batches.length, 1);
-      assert.equal(await page.evaluate(() => Object.keys(localStorage).length), 1);
+      assert.equal(await page.evaluate(() => Object.keys(localStorage).length), site.sameOrigin ? 0 : 1);
       await context.close();
     }
   });

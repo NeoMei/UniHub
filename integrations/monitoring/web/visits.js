@@ -6,7 +6,9 @@ export function installVisits({ appId, writeKey, hosts, sameOrigin }) {
 
   const preference = 'unihub-visits:v1:' + appId;
   const identity = 'unihub-monitor:v1:' + appId;
+  let blocked = false;
   const read = () => {
+    if (blocked) return 'off';
     try { return localStorage.getItem(preference); } catch { return 'off'; }
   };
   const english = /^\/en(\/|$)/.test(location.pathname) || document.documentElement.lang === 'en';
@@ -52,7 +54,8 @@ export function installVisits({ appId, writeKey, hosts, sameOrigin }) {
       route = next;
       failed = false;
       monitor.track('page_viewed');
-      const category = next.replace(/^\/en\//, '/').split('/')[1];
+      const effective = next.includes('#/') ? next.slice(next.indexOf('#/') + 1) : next;
+      const category = effective.replace(/^\/en\//, '/').split('/')[1];
       if (!category) monitor.track('home_viewed');
       else if (['docs', 'pricing', 'download', 'console', 'workspace'].includes(category)) {
         monitor.track(category + '_viewed');
@@ -74,7 +77,13 @@ export function installVisits({ appId, writeKey, hosts, sameOrigin }) {
     }
   }
   function choose(value) {
-    try { localStorage.setItem(preference, value); } catch { host.hidden = true; }
+    try {
+      localStorage.setItem(preference, value);
+      blocked = false;
+    } catch {
+      blocked = true;
+      try { localStorage.removeItem(preference); } catch { /* Stop in this tab regardless. */ }
+    }
     refresh();
     render(false);
   }

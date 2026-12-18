@@ -50,5 +50,9 @@
   {
     "host": "knowisp.quukk.com",
     "appId": "d5d870f8-71d9-4195-8ec6-42f56cb11082"
+  },
+  {
+    "host": "touchlink.quukk.com",
+    "appId": "d68c0fb2-2465-4d8d-bb69-8db65d921602"
   }
 ]
