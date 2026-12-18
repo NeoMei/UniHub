@@ -10,6 +10,7 @@ location = /api/monitoring/events {
     proxy_set_header Host unihub.quukk.com;
     proxy_set_header Content-Type $content_type;
     proxy_ssl_server_name on;
+    proxy_ssl_session_reuse off;
     proxy_ssl_name unihub.quukk.com;
     proxy_ssl_verify on;
     proxy_ssl_verify_depth 4;
