@@ -21,6 +21,9 @@ export async function verifyMonitoring({ page, origin, appId, collector, collect
   await toggle('应用运行监测').click();
   await toggle('异常监测').click();
   await behavior.click();
+  const events = page.getByLabel('允许的行为事件');
+  await events.fill((await events.inputValue()) +
+    ', task_started, task_succeeded, mobile_observed, mobile_action_succeeded, mobile_batch_succeeded');
   await page.getByRole('button', { name: '保存设置' }).click();
   await page.getByText(/已保存。设置/).waitFor();
   const snippet = await page.locator('.mon-page pre').innerText();

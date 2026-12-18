@@ -24,6 +24,9 @@ export function analyticsFixture(sql) {
     ['event', '$pageview', pv, visitors - 35], ['event', 'login_succeeded', 1897, 247],
     ['event', 'workspace_opened', 922, 142], ['event', 'session_created', 745, 112],
     ['event', 'message_sent', 2715, 95], ['event', 'model_switched', 239, 67],
+    ['event', 'task_started', 426, 132], ['event', 'task_succeeded', 309, 109],
+    ['event', 'mobile_observed', 271, 102], ['event', 'mobile_action_succeeded', 183, 72],
+    ['event', 'mobile_batch_succeeded', 68, 47],
     ['platform', 'web', visitors - 180], ['platform', 'macos', 120], ['platform', 'ios', 60],
     ['app_version', '1.2.0', visitors - 124], ['app_version', '1.1.0', 124],
   ]) results.push([key, name, 0, count, unique, 0, 0, 0, 0, 0]);

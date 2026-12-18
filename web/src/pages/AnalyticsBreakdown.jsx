@@ -3,6 +3,8 @@ import { Activity, ArrowDownWideNarrow, ListFilter, MonitorSmartphone, Repeat2 }
 
 const names = { page_viewed: '浏览页面', login_succeeded: '登录成功', workspace_opened: '打开工作区',
   message_sent: '发送消息', session_created: '创建会话', app_updated: '更新应用', model_switched: '切换模型',
+  task_started: '启动任务', task_succeeded: '任务执行成功', mobile_observed: '读取设备屏幕',
+  mobile_action_succeeded: '单步操作成功', mobile_batch_succeeded: '批量操作成功',
   app_started: '启动应用', web: 'Web', macos: 'macOS', windows: 'Windows', linux: 'Linux', server: '服务端',
   android: 'Android', ios: 'iOS', esp32: 'ESP32', home_viewed: '浏览首页', docs_viewed: '浏览文档',
   pricing_viewed: '查看价格', download_viewed: '查看下载页', console_viewed: '浏览控制台',
