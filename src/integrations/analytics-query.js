@@ -15,9 +15,14 @@ export function analyticsQuery({ id, policy, steps, days, today }) {
     || !Number.isSafeInteger(today) || steps.length > 3 || new Set(steps).size !== steps.length
     || steps.some(step => !policy.events.includes(step))) throw new Error('Invalid analytics scope');
   const start = today - days + 1;
-  const scope = `FROM events WHERE properties.app_id = '${id}' AND properties.source = 'public_sdk'
+  const all = `FROM events WHERE properties.app_id = '${id}' AND properties.source = 'public_sdk'
     AND coalesce(properties.environment, '') != 'verification' AND event != 'instance_status'
     AND timestamp < toDateTime(${epoch(today + 1)})`;
+  // Count-only batches have no visitor identity. Filter before grouping by
+  // distinct_id, including the historical first-visit and funnel windows.
+  const counts = "(properties.platform = 'web' AND properties.app_version = '1.1.0-counts')";
+  const scope = `${all} AND NOT ${counts}`;
+  const allPeriod = `${all} AND timestamp >= toDateTime(${epoch(start)})`;
   const period = `${scope} AND timestamp >= toDateTime(${epoch(start)})`;
   const day = 'intDiv(toUnixTimestamp(timestamp) + 28800, 86400)';
   // Collapse all older activity into one bucket per installation. It must
@@ -34,8 +39,10 @@ export function analyticsQuery({ id, policy, steps, days, today }) {
       countIf(event = '$pageview' AND ${day} >= ${start}),
       uniqExactIf(distinct_id, event = '$pageview' AND ${day} >= ${start}), 0, 0, 0
     ${scope} AND timestamp >= toDateTime(${epoch(Math.min(today - 29, start))})`,
-    `SELECT 'event', event, 0, count(), uniqExact(distinct_id), 0, 0, 0, 0, 0
-    ${period} AND event IN (${policy.events.map(name => `'${eventName(name)}'`).join(', ')}) GROUP BY event`,
+    `SELECT 'counts', '', ${day} AS d, countIf(event = '$pageview'), count(), 0, 0, 0, 0, 0
+    ${allPeriod} AND ${counts} GROUP BY d`,
+    `SELECT 'event', event, 0, count(), uniqExactIf(distinct_id, NOT ${counts}), 0, 0, 0, 0, 0
+    ${allPeriod} AND event IN (${policy.events.map(name => `'${eventName(name)}'`).join(', ')}) GROUP BY event`,
     ...['platform', 'app_version'].map(key => `SELECT '${key}', label, 0, count(), 0, 0, 0, 0, 0, 0
       FROM (SELECT distinct_id, argMax(properties.${key}, timestamp) AS label ${period} GROUP BY distinct_id)
       GROUP BY label ORDER BY count() DESC, label LIMIT 10`),
@@ -56,14 +63,17 @@ function decode({ results, hasMore }, { today, days, steps, policy }) {
   }));
   const groups = { event: [], platform: [], app_version: [] };
   let totals, funnel;
+  const anonymous = new Map();
   const invalid = () => { throw new Error('Invalid analytics response'); };
-  if (hasMore || !Array.isArray(results) || results.length > days + 62) invalid();
+  if (hasMore || !Array.isArray(results) || results.length > days * 2 + 62) invalid();
   for (const row of results) {
     if (!Array.isArray(row) || row.length !== 10 || !row.slice(2).every(n => Number.isSafeInteger(n) && n >= 0)) invalid();
     const [kind, label, day, a, b, c, d, ...returns] = row;
     if (kind === 'total') totals = { active: a, mau: b, pv: c, uv: d };
     else if (kind === 'daily' && daily[day - start]) {
       Object.assign(daily[day - start], { active: a, pv: b, uv: c, fresh: d, returns });
+    } else if (kind === 'counts' && daily[day - start] && !anonymous.has(day) && b >= a) {
+      anonymous.set(day, { pv: a, events: b });
     } else if (kind === 'funnel') funnel = steps.map((name, i) => ({ name, count: row[3 + i] }));
     else if (kind === 'event') {
       const name = policy.events.find(e => eventName(e) === label);
@@ -74,6 +84,14 @@ function decode({ results, hasMore }, { today, days, steps, policy }) {
     } else invalid();
   }
   if (!totals || (steps.length >= 2 && !funnel)) invalid();
+  totals.anonymousPv = 0;
+  totals.anonymousEvents = 0;
+  for (const [day, { pv, events }] of anonymous) {
+    daily[day - start].pv += pv;
+    totals.pv += pv;
+    totals.anonymousPv += pv;
+    totals.anonymousEvents += events;
+  }
   // Only include first visits and exact N-day returns inside the selected
   // interval. Today's partial return day is not eligible for either side.
   const retention = [1, 7, 30].map((offset, i) => {
@@ -84,7 +102,8 @@ function decode({ results, hasMore }, { today, days, steps, policy }) {
     }
     return { offset, eligible, retained };
   });
-  return { totals, daily, funnel, retention, ...groups };
+  return { totals, daily, funnel, retention, ...groups,
+    countsOnly: totals.anonymousEvents > 0 && totals.active === 0 };
 }
 
 export function createAnalyticsReader(owner, fetchImpl = fetch) {

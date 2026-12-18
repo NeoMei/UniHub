@@ -25,6 +25,8 @@ export async function verifyMonitoring({ page, origin, appId, collector, collect
   await page.getByText(/已保存。设置/).waitFor();
   const snippet = await page.locator('.mon-page pre').innerText();
   assert.match(snippet, /page_viewed/);
+  assert.match(snippet, /mode: 'counts'/);
+  assert.doesNotMatch(snippet, /hasMonitoringConsent/);
   assert.doesNotMatch(snippet, /phc_|clientSecret|password/);
   await collector.refresh();
   await page.reload();

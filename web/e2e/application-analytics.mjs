@@ -24,6 +24,16 @@ export async function verifyAnalytics({ page, origin, appId, otherId, empty = fa
     await button('近 90 天').click();
     await page.getByText('18.8%', { exact: true }).first().waitFor();
     await button('近 7 天').click();
+    await page.getByText(/期内含 13 次匿名网页浏览/).waitFor();
+    assert.equal(await page.getByText(/今日独立访客/).count(), 0);
+    assert.equal(await page.getByRole('heading', { name: '转化漏斗' }).count(), 0);
+    assert.equal(await page.getByLabel('趋势指标').inputValue(), 'pv');
+    await page.getByRole('heading', { name: '页面停留时长' }).waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    if (process.env.MONITOR_QA_DIR) await page.screenshot({
+      path: process.env.MONITOR_QA_DIR + '/anonymous-390.png', fullPage: true,
+    });
     await page.getByRole('slider').waitFor();
     await page.getByLabel('趋势指标').selectOption('pv');
     await page.getByRole('slider').press('ArrowLeft');

@@ -27,6 +27,9 @@ test('HogQL restricts all aggregates to this app and validated SDK events', () =
     assert.match(part, /event != 'instance_status'/);
   }
   assert.match(query, /strict_increase/);
+  assert.ok(query.includes("SELECT 'counts'"));
+  assert.ok(query.split('UNION ALL').filter(p => !p.includes("SELECT 'counts'")).every(
+    p => p.includes("NOT (properties.platform = 'web' AND properties.app_version = '1.1.0-counts')")));
   assert.match(query, /event = '\$pageview'/);
   for (const invalid of [{ id: "' OR 1" }, { steps: ["a'b"] }, { steps: ['constructor'] }, { days: 15 },
     { policy: { ...scope.policy, events: ["a'b"] }, steps: [] }]) {
@@ -45,6 +48,7 @@ test('same-scope reads coalesce and retention excludes incomplete cohorts', asyn
     assert.equal(options.headers['X-CSRFToken'], 'token');
     assert.ok(options.signal);
     return Response.json({ results: [
+      ['counts', '', 20800, 9, 15, 0, 0, 0, 0, 0],
       ['daily', '', 20800, 2, 2, 2, 1, 0, 0, 0],
       ['daily', '', 20801, 1, 0, 0, 0, 1, 0, 0],
       ['daily', '', 20804, 1, 0, 0, 1, 0, 0, 0],
@@ -62,6 +66,12 @@ test('same-scope reads coalesce and retention excludes incomplete cohorts', asyn
   assert.equal(a.daily.length, 7);
   assert.equal(a.daily[0].active, 0);
   assert.equal(a.totals.mau, 4);
+  assert.equal(a.totals.pv, 12);
+  assert.equal(a.totals.uv, 2);
+  assert.equal(a.totals.anonymousEvents, 15);
+  assert.equal(a.daily[1].pv, 11);
+  assert.equal(a.daily[1].uv, 2);
+  assert.equal(a.countsOnly, false);
   assert.equal(a.event[0].name, 'page_viewed');
   assert.deepEqual(a.funnel.map(r => r.count), [2, 1]);
   assert.deepEqual(a.retention.map(r => [r.eligible, r.retained]), [[1, 1], [0, 0], [0, 0]]);
