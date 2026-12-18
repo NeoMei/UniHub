@@ -1,0 +1,58 @@
+[
+  {
+    "host": "agentwiki.quukk.com",
+    "appId": "fae72367-e7b4-433c-a26e-dad7b6a8231f"
+  },
+  {
+    "host": "www.superwagie.com",
+    "appId": "909e1319-20f9-492c-a659-5d3d24bdcf9a",
+    "aliases": [
+      "superwagie.com",
+      "superwagie.quukk.com"
+    ]
+  },
+  {
+    "host": "tender.quukk.com",
+    "appId": "2bb25304-cd2a-48a8-9a98-2671adcd53be"
+  },
+  {
+    "host": "badaimao.quukk.com",
+    "appId": "65110dc2-0ead-4055-b75f-b73d49c44882",
+    "sameOrigin": true
+  },
+  {
+    "host": "biddinginfo.quukk.com",
+    "appId": "a31542d1-3f55-4b1c-b8ad-22b714bd0e24"
+  },
+  {
+    "host": "agentsbb.quukk.com",
+    "appId": "7fbf453e-8967-402b-93c8-6919483adc4d",
+    "aliases": [
+      "clawmessenger.quukk.com"
+    ]
+  },
+  {
+    "host": "www.xuangene.com",
+    "appId": "44b9d50e-5d24-42e4-9fd6-b9ed91a48cec",
+    "aliases": [
+      "xuangene.com",
+      "xuangene.quukk.com"
+    ]
+  },
+  {
+    "host": "apirouter.quukk.com",
+    "appId": "c8d4e520-7a1b-4c9f-8e34-6b2d91f428cd"
+  },
+  {
+    "host": "llmrouter.quukk.com",
+    "appId": "b4e9c210-6f3a-4d8e-9a12-7c5f80e319ab"
+  },
+  {
+    "host": "knowisp.quukk.com",
+    "appId": "d5d870f8-71d9-4195-8ec6-42f56cb11082"
+  },
+  {
+    "host": "touchlink.quukk.com",
+    "appId": "d68c0fb2-2465-4d8d-bb69-8db65d921602"
+  }
+]
