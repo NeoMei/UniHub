@@ -63,7 +63,9 @@ export function registerApplicationAnalytics(app, pool, { application, auth, sum
     const events = policy.events.filter(event => view === 'all' || (view === 'web'
       ? !['app_started','app_resumed','app_foreground','app_error','app_updated'].includes(event)
       : !siteEvents.includes(event) && event !== 'app_foreground'));
-    const preferred = view === 'app' ? ['app_started','workspace_opened','message_sent','task_started','task_succeeded']
+    // First workspace visibility and launch can share a timestamp. The funnel
+    // requires strictly increasing times, so prefer separately confirmed actions.
+    const preferred = view === 'app' ? ['app_started','session_created','message_sent','task_started','task_succeeded','workspace_opened']
       : view === 'web' ? ['page_viewed','home_viewed','console_viewed','login_succeeded']
         : ['page_viewed', 'login_succeeded', 'workspace_opened'];
     const steps = funnel === undefined
