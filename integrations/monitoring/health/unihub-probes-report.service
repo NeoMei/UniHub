@@ -1,0 +1,18 @@
+[Unit]
+Description=UniHub website report
+After=network-online.target
+
+[Service]
+StateDirectory=unihub-site-reports
+EnvironmentFile=/etc/unihub-monitor/bridge.env
+IPAddressDeny=any
+IPAddressAllow=localhost
+Type=oneshot
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+TimeoutStartSec=100
+WorkingDirectory=/opt/unihub/v2/integrations/monitoring
+ExecStart=/opt/unihub/monitor/current/node health/health.js report web/sites.json

@@ -1,0 +1,17 @@
+[Unit]
+Description=UniHub website check
+After=network-online.target
+OnSuccess=unihub-probes-report.service
+
+[Service]
+RuntimeDirectory=unihub-probes
+RuntimeDirectoryPreserve=yes
+Type=oneshot
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+TimeoutStartSec=100
+WorkingDirectory=/opt/unihub/v2/integrations/monitoring
+ExecStart=/opt/unihub/monitor/current/node health/health.js check web/sites.json

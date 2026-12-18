@@ -1,0 +1,11 @@
+[Unit]
+Description=Check UniHub application entry points
+
+[Timer]
+OnActiveSec=10s
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
