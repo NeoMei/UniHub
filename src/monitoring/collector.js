@@ -236,7 +236,12 @@ export function createCollector(config, { fetchImpl = fetch, clock = Date.now } 
     if (!matches(req.headers.authorization, reader)) return reply.code(404).send();
     if (!fresh()) return unavailable(reply);
     const data = store.summary(current.apps, clock());
-    for (const app of data.applications) app.revision = current.settings.get(app.id).revision;
+    for (const app of data.applications) {
+      const { revision, policy } = current.settings.get(app.id);
+      app.revision = revision;
+      // Failed checks are withheld when fault collection is off.
+      if (!policy.runtime || !policy.faults) delete app.site;
+    }
     return data;
   });
   app.get('/ready', async (_req, reply) => fresh() ? reply.code(204).send() : unavailable(reply));

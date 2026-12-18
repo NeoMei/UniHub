@@ -28,6 +28,7 @@ export function runtimeSnapshot(data, id, revision, faults) {
   const rows = data.instances.filter(row => row.appId === id);
   return {
     status: 'ready', total: stats.total, recent: stats.recent, lastSeen: stats.lastSeen,
+    ...(faults && stats.site && { site: stats.site }),
     faults: faults ? stats.faults : null, covered: rows.length,
     platforms: ranking(rows, 'platform'), versions: ranking(rows, 'version'),
     issues: faults ? ranking(rows, 'fault') : [],

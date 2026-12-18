@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { siteProbeVersion } from './protocol.js';
 
 const minute = 60_000;
 const day = 1440 * minute;
@@ -45,11 +46,17 @@ export function openStore(path, key) {
   const ack = statement('DELETE FROM outbox WHERE id IN (SELECT value FROM json_each(?))');
   const batch = statement(`SELECT id,payload FROM outbox WHERE app IN (SELECT value FROM json_each(?))
     ORDER BY created,rowid LIMIT 100`);
+  // Split checks before aggregation and pagination. A new checker installation
+  // supersedes its predecessor without inflating the site's device count.
+  const site = "(source='backend' AND platform='web' AND version=?)";
+  const checks = statement(`SELECT app,last_seen,fault FROM (
+    SELECT app,last_seen,fault,row_number() OVER(PARTITION BY app ORDER BY last_seen DESC,instance) AS rank
+    FROM instances WHERE ${site}) WHERE rank=1`);
   const overview = statement(`SELECT app,count(*) AS total,sum(last_seen>=?) AS recent,
-    count(fault) AS faults,max(last_seen) AS lastSeen FROM instances GROUP BY app`);
+    count(fault) AS faults,max(last_seen) AS lastSeen FROM instances WHERE NOT ${site} GROUP BY app`);
   const list = statement(`SELECT app AS appId,substr(instance,1,12) AS instance,source,platform,version,fault,
     last_seen AS lastSeen FROM instances WHERE app IN (SELECT value FROM json_each(?))
-    ORDER BY last_seen DESC LIMIT 5000`);
+    AND NOT ${site} ORDER BY last_seen DESC LIMIT 5000`);
   const backlog = statement('SELECT count(*) AS n FROM outbox');
   const expireEvents = statement('DELETE FROM outbox WHERE created<?');
   const expireInstances = statement('DELETE FROM instances WHERE last_seen<?');
@@ -126,18 +133,22 @@ export function openStore(path, key) {
   }
 
   function summary(apps, now) {
-    const totals = new Map(overview.all(now - stale).map(r => [r.app, r]));
+    const totals = new Map(overview.all(now - stale, siteProbeVersion).map(r => [r.app, r]));
+    const sites = new Map(checks.all(siteProbeVersion).map(r => [r.app, {
+      lastSeen: new Date(r.last_seen).toISOString(), recent: r.last_seen >= now - stale, fault: r.fault,
+    }]));
     const seen = new Map(latest.all().map(r => [r.app,r]));
     const queued = new Map(byApp.all().map(r => [r.app,r.n]));
     const applications = [...apps].map(([id, name]) => {
       const t = totals.get(id);
       const last = seen.get(id);
       return { id, name, total: t?.total ?? 0, recent: t?.recent ?? 0, faults: t?.faults ?? 0,
+        ...(sites.has(id) && { site: sites.get(id) }),
         pending: queued.get(id) ?? 0, lastEvent: last?.event ?? null,
         lastEventAt: last ? new Date(last.last_seen).toISOString() : null,
         lastSeen: t ? new Date(t.lastSeen).toISOString() : null };
     }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-    const instances = list.all(JSON.stringify([...apps.keys()])).map(r =>
+    const instances = list.all(JSON.stringify([...apps.keys()]), siteProbeVersion).map(r =>
       ({ ...r, name: apps.get(r.appId), lastSeen: new Date(r.lastSeen).toISOString() }));
     return { applications, instances, pending: backlog.get().n + eventTotal.get().n };
   }

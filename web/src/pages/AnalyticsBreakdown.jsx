@@ -4,7 +4,11 @@ import { Activity, ArrowDownWideNarrow, ListFilter, MonitorSmartphone, Repeat2 }
 const names = { page_viewed: '浏览页面', login_succeeded: '登录成功', workspace_opened: '打开工作区',
   message_sent: '发送消息', session_created: '创建会话', app_updated: '更新应用', model_switched: '切换模型',
   app_started: '启动应用', web: 'Web', macos: 'macOS', windows: 'Windows', linux: 'Linux', server: '服务端',
-  android: 'Android', ios: 'iOS', esp32: 'ESP32' };
+  android: 'Android', ios: 'iOS', esp32: 'ESP32', home_viewed: '浏览首页', docs_viewed: '浏览文档',
+  pricing_viewed: '查看价格', download_viewed: '查看下载页', console_viewed: '浏览控制台',
+  workspace_viewed: '浏览工作区', visit_under_10s: '停留不足 10 秒', visit_10_to_60s: '停留 10 至 60 秒',
+  visit_over_60s: '停留至少 60 秒', page_error: '网页异常', app_error: '应用异常', app_resumed: '回到前台',
+  CLIENT_ERROR: '客户端异常', BATTERY_LOW: '电量低', '1.0.0-web': '网页探针 1.0.0' };
 const label = key => Object.hasOwn(names, key) ? names[key] : key;
 const num = n => n == null ? '—' : n.toLocaleString('zh-CN');
 const percent = (n, total) => total ? (n * 100 / total).toFixed(1) + '%' : '—';
@@ -94,6 +98,20 @@ export function Usage({ behavior, apply }) {
       </div>
     </section>
   </>;
+}
+
+export function SiteStatus({ site }) {
+  if (!site) return null;
+  const errors = { SITE_HTTP_ERROR: '响应状态异常', SITE_UNREACHABLE: '连接失败或超时', SITE_NOT_HTML: '页面格式异常' };
+  const label = !site.recent ? '检查已超时' : site.fault ? (errors[site.fault] ?? '检查异常') : '正常';
+  return <section className="ap-panel ap-stack-small" aria-label="网站可用性">
+    <div className="ap-row">
+      <div className="ap-actions"><b>网站可用性</b>
+        <span className="ap-tag" data-tone={site.recent && !site.fault ? 'good' : 'warn'}>{label}</span></div>
+      <span className="ap-muted">最近检查于 {time(site.lastSeen)}</span>
+    </div>
+    <p className="ap-muted">每 5 分钟检查一次首页。检查不计入访客、浏览量或终端数。网页访问需访客同意后才会记录。</p>
+  </section>;
 }
 
 export function Runtime({ data, href }) {

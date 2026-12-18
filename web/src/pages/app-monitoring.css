@@ -1,5 +1,7 @@
 .mon-page h2, .mon-page .admin-action { display: inline-flex; align-items: center; gap: .45rem; }
 .mon-page h2 svg { color: #087b79; }
+.mon-page .mon-app-id { flex-wrap: wrap; font-size: .81rem; }
+.mon-page .mon-app-id code { user-select: all; overflow-wrap: anywhere; }
 .mon-page .ap-note svg { display: inline-block; vertical-align: -.2rem; margin-right: .25rem; }
 .mon-page .mon-metrics { display:grid; grid-template-columns: 1fr .9fr 1fr 1.6fr 1.6fr; gap:1rem; }
 .mon-page small, .mon-page .mon-metrics strong { display: block; font-size: .78rem; }

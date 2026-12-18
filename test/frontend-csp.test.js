@@ -490,10 +490,11 @@ test('Stage 4: SPA 静态产物严格 CSP 托管、白标公开接口与多角�
       const basic = 'Basic ' + Buffer.from(appId + ':' + createdApp.json().clientSecret).toString('base64');
       const issued = await app.inject({ method: 'POST', url: '/api/apps/monitoring/token', headers: { authorization: basic } });
       await collector.refresh();
-      for (const platform of ['esp32', 'server', 'android']) {
+      for (const platform of ['esp32', 'server', 'android', 'web']) {
         const report = await collector.app.inject({ method: 'POST', url: '/api/apps/monitoring/report',
           headers: { authorization: 'Bearer ' + issued.json().token },
-          payload: { installationId: randomUUID(), platform, version: '1.2.0', fault: platform === 'esp32' ? 'WIFI_DOWN' : null } });
+          payload: { installationId: randomUUID(), platform, version: platform === 'web' ? '1.0.0-probe' : '1.2.0',
+            fault: platform === 'esp32' ? 'WIFI_DOWN' : null } });
         assert.equal(report.statusCode, 204);
       }
       const otherId = randomUUID();
