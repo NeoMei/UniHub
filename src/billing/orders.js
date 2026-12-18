@@ -269,8 +269,11 @@ export async function requirePurchasableApp(connection, appId) {
   if (!app.rowCount) throw new BillingError('app_forbidden', 403);
 }
 
+export const CREDIT_PACK_DUPLICATE_COOLDOWN_SECONDS = 15;
+
 export async function createCheckout(pool, {
   accountId, userId, region, currency, input, lagoEnabled = false, device = null,
+  creditPackCooldownSeconds = CREDIT_PACK_DUPLICATE_COOLDOWN_SECONDS,
 }) {
   const normalized = normalizeCheckoutInput(input);
   if (!normalized) throw new BillingError('invalid_checkout', 400);
@@ -293,6 +296,26 @@ export async function createCheckout(pool, {
           throw new BillingError('idempotency_conflict', 409);
         }
         return { order: mapOrder(original), duplicate: true };
+      }
+    } else if (normalized.idempotencyKey) {
+      const { rows: [original] } = await connection.query(`
+        SELECT * FROM commerce_orders WHERE account_id = $1 AND buyer_user_id = $2
+          AND app_id = $3 AND portal_checkout_key = $4`, [accountId, userId, normalized.appId, normalized.idempotencyKey]);
+      if (original) {
+        const sameVersion = normalized.versionId === null || original.commerce_version_id === normalized.versionId;
+        if (!sameVersion || original.card_tier_id !== normalized.tierId
+            || original.quantity !== normalized.quantity || original.order_type === 'upgrade'
+            || Boolean(original.snapshot_json.autoRenew) !== normalized.autoRenew) {
+          throw new BillingError('idempotency_conflict', 409);
+        }
+        const { rows: [currentWallet] } = await connection.query(
+          'SELECT available_minor, arrears_minor FROM wallet_accounts WHERE account_id = $1', [accountId],
+        );
+        return {
+          order: mapOrder(original),
+          ...(currentWallet ? { wallet: { availableMinor: currentWallet.available_minor, arrearsMinor: currentWallet.arrears_minor } } : {}),
+          duplicate: true,
+        };
       }
     }
     await requirePurchasableApp(connection, normalized.appId);
@@ -365,6 +388,26 @@ export async function createCheckout(pool, {
     });
     if (price === null) throw new BillingError('invalid_product_price', 409);
     const total = price * BigInt(normalized.quantity);
+    if (orderType === 'credit_pack' && Number.isFinite(creditPackCooldownSeconds) && creditPackCooldownSeconds > 0) {
+      const { rows: [recentPack] } = await connection.query(`
+        SELECT id, order_no, status,
+          GREATEST(0, CEIL($7 - EXTRACT(EPOCH FROM (statement_timestamp() - created_at))))::int AS retry_after_seconds
+        FROM commerce_orders
+        WHERE account_id = $1 AND buyer_user_id = $2 AND app_id = $3
+          AND order_type = 'credit_pack' AND card_tier_id = $4
+          AND quantity = $5 AND paid_minor = $6
+          AND (status = 'confirmed' OR created_at > statement_timestamp() - make_interval(secs => $7))
+        ORDER BY created_at DESC LIMIT 1`, [
+        accountId, userId, normalized.appId, normalized.tierId, normalized.quantity, total.toString(), creditPackCooldownSeconds,
+      ]);
+      if (recentPack) {
+        throw new BillingError('duplicate_checkout_cooldown', 409, {
+          recentOrderId: recentPack.id,
+          recentOrderNo: recentPack.order_no,
+          retryAfterSeconds: Math.max(1, Number(recentPack.retry_after_seconds) || 1),
+        });
+      }
+    }
     const { rows: [wallet] } = await connection.query(
       'SELECT * FROM wallet_accounts WHERE account_id = $1 FOR UPDATE', [accountId],
     );
@@ -398,12 +441,13 @@ export async function createCheckout(pool, {
     const { rows: [created] } = await connection.query(`
       INSERT INTO commerce_orders (
         id, order_no, account_id, buyer_user_id, app_id, order_type, commerce_version_id,
-        card_tier_id, quantity, region, currency, paid_minor, snapshot_json, status, lago_sync_status, device_checkout_key
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, 'confirmed', $14, $15)
+        card_tier_id, quantity, region, currency, paid_minor, snapshot_json, status, lago_sync_status,
+        device_checkout_key, portal_checkout_key
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, 'confirmed', $14, $15, $16)
       RETURNING *`, [
       id, orderNo(), accountId, userId, normalized.appId, orderType, version.id,
       normalized.tierId, normalized.quantity, region, currency, total.toString(), jsonSafe(snapshot),
-      lagoEnabled ? 'pending' : 'skipped', device?.key ?? null,
+      lagoEnabled ? 'pending' : 'skipped', device?.key ?? null, device ? null : (normalized.idempotencyKey ?? null),
     ]);
     const nextAvailable = available - total;
     await connection.query(`

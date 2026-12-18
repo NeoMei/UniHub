@@ -41,12 +41,24 @@ function checkoutError(error) {
   const messages = {
     app_forbidden: '该应用当前不可购买，钱包余额未扣除。',
     pending_checkout_changed: '这笔待购订单已处理或已变更，请刷新钱包查看最新状态。',
+    duplicate_checkout_cooldown: '刚刚已成功提交同款积分包订单，请勿重复点击；如需再次购买请稍后重试。',
+    idempotency_conflict: '本次下单请求参数与原请求不一致，请刷新页面后重试。',
     membership_required: '该积分包仅供本应用的有效会员购买。',
     membership_tier_too_low: '当前会员档位未达到该积分包的购买门槛。',
     invalid_pack_eligibility: '该积分包的购买条件尚未配置完整，请联系应用运营。',
     payment_channel_disabled: '本区暂无可用的充值渠道，请联系平台运营。',
   };
   return messages[error.code] ?? error.message;
+}
+
+function createCheckoutUuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
 }
 
 const PAYMENT_STATUS_LABELS = {
@@ -475,6 +487,18 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
   const [expandQuote, setExpandQuote] = useState(null);
   const [lowBalanceInfo, setLowBalanceInfo] = useState(null);
   const [statusMsg, setStatusMsg] = useState(null);
+  const [submittingTier, setSubmittingTier] = useState('');
+  const [packCooldownUntil, setPackCooldownUntil] = useState({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const submittingCheckoutRef = useRef(false);
+  const checkoutIntentRef = useRef(null);
+
+  const hasActivePackCooldown = Object.values(packCooldownUntil).some((until) => until > nowMs);
+  useEffect(() => {
+    if (!hasActivePackCooldown) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [hasActivePackCooldown]);
 
   async function loadStore() {
     if (!appId) return;
@@ -488,23 +512,51 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
 
   useEffect(() => {
     setLowBalanceInfo(null);
+    checkoutIntentRef.current = null;
     loadStore().catch((err) => setStatusMsg({ tone: 'error', text: checkoutError(err) }));
   }, [appId, session.activeAccountId]);
 
   const currentSub = subs.find((s) => s.appId === appId && s.status === 'active') ?? null;
 
   async function handleBuy(card, autoRenew) {
+    if (submittingCheckoutRef.current || !storefront?.versionId) return;
+    const cooldownKey = `${appId}:${card.tierId}`;
+    if (card.productType === 'credit_pack' && (packCooldownUntil[cooldownKey] ?? 0) > Date.now()) return;
+    submittingCheckoutRef.current = true;
+    setSubmittingTier(card.tierId);
     setLowBalanceInfo(null);
+    const qty = session.activeAccount?.kind === 'enterprise' && card.productType === 'membership' ? Number(quantity) : 1;
+    const orderType = card.productType === 'credit_pack' ? 'credit_pack' : 'subscribe';
+    const fingerprint = `${session.activeAccountId}:${appId}:${storefront.versionId}:${card.tierId}:${qty}:${autoRenew}:${orderType}`;
+    if (!checkoutIntentRef.current || checkoutIntentRef.current.fingerprint !== fingerprint) {
+      checkoutIntentRef.current = { fingerprint, key: createCheckoutUuid() };
+    }
+    const idempotencyKey = checkoutIntentRef.current.key;
     try {
-      const qty = session.activeAccount?.kind === 'enterprise' && card.productType === 'membership' ? Number(quantity) : 1;
       await apiRequest('/api/billing/checkout', {
         method: 'POST',
         csrf: session.csrf,
-        body: { appId, versionId: storefront.versionId, tierId: card.tierId, quantity: qty, autoRenew, orderType: card.productType === 'credit_pack' ? 'credit_pack' : 'subscribe' },
+        body: { appId, versionId: storefront.versionId, tierId: card.tierId, quantity: qty, autoRenew, orderType, idempotencyKey },
       });
+      checkoutIntentRef.current = null;
+      if (card.productType === 'credit_pack') {
+        const now = Date.now();
+        setNowMs(now);
+        setPackCooldownUntil((prev) => ({ ...prev, [cooldownKey]: now + 15_000 }));
+      }
       setStatusMsg({ tone: 'info', text: `已提交购买「${card.display.name}」，积分权益正在发放。` });
       await loadStore();
     } catch (err) {
+      const status = Number(err?.status ?? 0);
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        checkoutIntentRef.current = null;
+      }
+      if (err.code === 'duplicate_checkout_cooldown') {
+        const retrySec = Math.max(1, Number(err.data?.retryAfterSeconds) || 15);
+        const now = Date.now();
+        setNowMs(now);
+        setPackCooldownUntil((prev) => ({ ...prev, [cooldownKey]: now + retrySec * 1000 }));
+      }
       if (err.status === 402) {
         if (err.data?.canRecharge !== false && err.data?.paymentOrder?.id) {
           onNavigate(walletRecoveryPath(err.data.paymentOrder.id, handoff));
@@ -514,6 +566,9 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
       } else {
         setStatusMsg({ tone: 'error', text: checkoutError(err) });
       }
+    } finally {
+      submittingCheckoutRef.current = false;
+      setSubmittingTier('');
     }
   }
 
@@ -759,16 +814,29 @@ export function StorePage({ session, publicApps, onNavigate, handoff }) {
                   >
                     升级至此档位（计算折算）
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={card.productType === 'membership' && Boolean(currentSub)}
-                    onClick={() => handleBuy(card, autoRenew)}
-                    className="w-full rounded-xl bg-[#087F8C] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#066973] disabled:cursor-not-allowed disabled:bg-[#DEE8EC] disabled:text-[#142B35]/50"
-                  >
-                    {card.productType === 'credit_pack' ? '购买积分包' : currentSub ? (isCurrent ? '使用中' : '已有订阅') : '立即开通'}
-                  </button>
-                )}
+                ) : (() => {
+                  const cooldownKey = `${appId}:${card.tierId}`;
+                  const cooldownSec = card.productType === 'credit_pack'
+                    ? Math.max(0, Math.ceil(((packCooldownUntil[cooldownKey] ?? 0) - nowMs) / 1000))
+                    : 0;
+                  const isBusy = Boolean(submittingTier);
+                  return (
+                    <button
+                      type="button"
+                      disabled={(card.productType === 'membership' && Boolean(currentSub)) || isBusy || cooldownSec > 0}
+                      onClick={() => handleBuy(card, autoRenew)}
+                      className="w-full rounded-xl bg-[#087F8C] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#066973] disabled:cursor-not-allowed disabled:bg-[#DEE8EC] disabled:text-[#142B35]/50"
+                    >
+                      {submittingTier === card.tierId
+                        ? '提交中…'
+                        : cooldownSec > 0
+                          ? `已购买（${cooldownSec}s 后可再购）`
+                          : card.productType === 'credit_pack'
+                            ? '购买积分包'
+                            : currentSub ? (isCurrent ? '使用中' : '已有订阅') : '立即开通'}
+                    </button>
+                  );
+                })()}
               </div>
             </div>
           );

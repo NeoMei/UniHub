@@ -82,11 +82,14 @@ export function normalizeCheckoutInput(body) {
   const tierId = typeof body.tierId === 'string' ? body.tierId.trim() : '';
   const quantity = body.quantity === undefined ? 1 : body.quantity;
   const orderType = body.orderType ?? 'subscribe';
+  const idempotencyKey = body.idempotencyKey === undefined || body.idempotencyKey === null || body.idempotencyKey === ''
+    ? null : typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim().toLowerCase() : '';
   if (!UUID_RE.test(appId) || (versionId !== null && !UUID_RE.test(versionId))) return null;
+  if (idempotencyKey !== null && !UUID_RE.test(idempotencyKey)) return null;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(tierId)) return null;
   if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100_000) return null;
   if (!ORDER_TYPES.has(orderType) || typeof body.autoRenew !== 'undefined' && typeof body.autoRenew !== 'boolean') return null;
-  return { appId, versionId, tierId, quantity, orderType, autoRenew: body.autoRenew === true };
+  return { appId, versionId, tierId, quantity, orderType, autoRenew: body.autoRenew === true, idempotencyKey };
 }
 
 export const BILLING_UNITS_PER_CREDIT = CREDIT_SCALE;
